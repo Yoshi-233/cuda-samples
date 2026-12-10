@@ -49,7 +49,10 @@
 
 __global__ void vecAdd(float* A, float* B, float* C, int vectorLength)
 {
+    // threadIdx.x 在每个块里都从 0 开始。加上前面所有块的线程数，才是数组下标。
     int workIndex = threadIdx.x + blockIdx.x*blockDim.x;
+    // 以 1000 个元素、每块 256 个线程为例：最后一块覆盖下标 768～1023，
+    // 其中 1000～1023 超出数组范围，这 24 个线程必须跳过读写。
     if(workIndex < vectorLength)
     {
         C[workIndex] = A[workIndex] + B[workIndex];
@@ -103,6 +106,7 @@ int main(int argc, char** argv)
     float* comparisonResult = (float*)malloc(vectorLength*sizeof(float));
 
     // Use unified memory to allocate buffers
+    // A、B、C 都用统一内存。CPU 初始化和 GPU 计算可以用同一组指针，无需显式拷贝。
     cudaMallocManaged(&A, vectorLength*sizeof(float));
     cudaMallocManaged(&B, vectorLength*sizeof(float));
     cudaMallocManaged(&C, vectorLength*sizeof(float));
@@ -114,9 +118,11 @@ int main(int argc, char** argv)
     // Launch the kernel. Unified memory will make sure A, B, and C are
     // accessible to the GPU
     int threads = 256;
+    // 块数向上取整。1000 个元素需要 4 个块，取整多出的线程由核函数里的判断处理。
     int blocks = cuda::ceil_div(vectorLength, threads);
     vecAdd<<<blocks, threads>>>(A, B, C, vectorLength);
     // Wait for the kernel to complete execution
+    // 核函数启动后，CPU 可以继续执行。这里先等待 GPU 完成，CPU 随后才能安全读取 C 来校验。
     cudaDeviceSynchronize();
 
     // Perform computation serially on CPU for comparison
