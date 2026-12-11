@@ -195,6 +195,7 @@ int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, con
     checkCudaErrors(cudaMalloc(reinterpret_cast<void **>(&d_B), mem_size_B));
     checkCudaErrors(cudaMalloc(reinterpret_cast<void **>(&d_C), mem_size_C));
     // Allocate CUDA events that we'll use for timing
+    // 创建两个支持计时的事件。稍后 GPU 在同一条流中执行到各自的标记时，才记录相应的时间点。
     cudaEvent_t start, stop;
     checkCudaErrors(cudaEventCreate(&start));
     checkCudaErrors(cudaEventCreate(&stop));
@@ -227,13 +228,16 @@ int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, con
     }
 
     printf("done\n");
+    // 核函数启动是异步的。这里等第一次乘法真正完成，再开始正式计时，把首次运行的开销留在预热阶段。
     checkCudaErrors(cudaStreamSynchronize(stream));
 
     // Record the start event
-    // 预热和输入拷贝已完成。两个事件夹住接下来的 300 次核函数执行，输出拷回在计时结束后进行。
+    // 流中的顺序：拷入 A、B → 预热一次 → start → 正式乘法 300 次 → stop → 拷回 C。
     checkCudaErrors(cudaEventRecord(start, stream));
 
     // Execute the kernel
+    // CPU 连续提交 nIter 次，GPU 在同一条流里依次执行。重复计时可以减小单次运行波动对平均值的影响。
+    // 每次都用同一份 A、B 重新计算完整的 C，并覆盖 d_C。循环结束后保留的是最后一次的结果。
     int nIter = 300;
 
     for (int j = 0; j < nIter; j++) {
@@ -246,20 +250,29 @@ int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, con
     }
 
     // Record the stop event
+    // 把 stop 排在第 300 次乘法之后。CPU 提交这个标记时，GPU 可能还在做前面的乘法。
     checkCudaErrors(cudaEventRecord(stop, stream));
 
     // Wait for the stop event to complete
+    // CPU 等 GPU 执行到 stop，再读取两个事件的时间差。这样量到的是流中这段工作的实际经过时间。
     checkCudaErrors(cudaEventSynchronize(stop));
 
     float msecTotal = 0.0f;
+    // CUDA 通过 &msecTotal 写回总毫秒数。两端的内存拷贝、预热以及后续的 CPU 结果校验都在区间之外。
     checkCudaErrors(cudaEventElapsedTime(&msecTotal, start, stop));
 
     // Compute and print the performance
-    // 每个输出元素做 wA 次乘加，按一次乘法加一次加法计，整次矩阵乘法约 2 * hA * wB * wA 次浮点运算。
+    // Time 是平均每次矩阵乘法的毫秒数。例如总共耗时 300 ms，除以 300 次就是 1 ms/次。
     float  msecPerMatrixMul = msecTotal / nIter;
+    // Size 按浮点运算次数（FLOP）计。C 有 hA × wB 个元素，每个元素是长度为 wA 的点积。
+    // 每步 Csub += a * b 按 1 乘 + 1 加计作 2 FLOP，即使用一条融合乘加指令执行，也沿用这个计数。
+    // 默认 C 有 320 行、640 列，点积长度为 320，所以每次乘法有 320 × 640 × 320 × 2 = 131072000 FLOP。
     double flopsPerMatrixMul =
         2.0 * static_cast<double>(dimsA.x) * static_cast<double>(dimsA.y) * static_cast<double>(dimsB.x);
+    // Performance 是每秒完成多少十亿次浮点运算。分子乘 10^-9 把 FLOP 换成 GFLOP，分母除以 1000 把 ms 换成 s。
+    // 沿用上面假设的 1 ms/次，默认尺寸的吞吐量就是 0.131072 GFLOP ÷ 0.001 s = 131.072 GFLOP/s。
     double gigaFlops = (flopsPerMatrixMul * 1.0e-9f) / (msecPerMatrixMul / 1000.0f);
+    // WorkgroupSize 是每个线程块的线程数。默认 threads.x × threads.y = 32 × 32 = 1024。
     printf("Performance= %.2f GFlop/s, Time= %.3f msec, Size= %.0f Ops,"
            " WorkgroupSize= %u threads/block\n",
            gigaFlops,
