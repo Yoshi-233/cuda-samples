@@ -29,6 +29,9 @@
  * Matrix multiplication: C = A * B.
  * Host code.
  *
+ * 阅读顺序：从文件末尾的 main 看矩阵尺寸，再到 MatrixMultiply 看内存和启动配置，
+ * 最后读 MatrixMulCUDA 看每个线程怎样算出 C 的一个元素。
+ *
  * This sample implements matrix multiplication which makes use of shared memory
  * to ensure data reuse, the matrix multiplication is done using tiling approach.
  * It has been written for clarity of exposition to illustrate various CUDA programming
@@ -61,6 +64,9 @@
  */
 template <int BLOCK_SIZE> __global__ void MatrixMulCUDA(float *C, float *A, float *B, int wA, int wB)
 {
+    // 数组按行连续存储，元素 (row, col) 的下标是 row * width + col。
+    // 一个块负责 C 的一块正方形区域。线程 (tx, ty) 最终写入
+    // 第 by * BLOCK_SIZE + ty 行、第 bx * BLOCK_SIZE + tx 列（行列号从 0 开始）。
     // Block index
     int bx = blockIdx.x;
     int by = blockIdx.y;
@@ -70,6 +76,8 @@ template <int BLOCK_SIZE> __global__ void MatrixMulCUDA(float *C, float *A, floa
     int ty = threadIdx.y;
 
     // Index of the first sub-matrix of A processed by the block
+    // 计算 C 的这个区域，需要 A 中对应的若干行和 B 中对应的若干列。
+    // a 从 A 的这组行的最左端开始，每轮向右移 BLOCK_SIZE 个元素。
     int aBegin = wA * BLOCK_SIZE * by;
 
     // Index of the last sub-matrix of A processed by the block
@@ -79,6 +87,7 @@ template <int BLOCK_SIZE> __global__ void MatrixMulCUDA(float *C, float *A, floa
     int aStep = BLOCK_SIZE;
 
     // Index of the first sub-matrix of B processed by the block
+    // b 从 B 的这组列的顶端开始，每轮向下移 BLOCK_SIZE 行，所以步长要乘行宽 wB。
     int bBegin = BLOCK_SIZE * bx;
 
     // Step size used to iterate through the sub-matrices of B
@@ -86,6 +95,7 @@ template <int BLOCK_SIZE> __global__ void MatrixMulCUDA(float *C, float *A, floa
 
     // Csub is used to store the element of the block sub-matrix
     // that is computed by the thread
+    // 每个线程保有自己的部分和 Csub。每轮只算一段点积，循环结束才得到完整的 C[row, col]。
     float Csub = 0;
 
     // Loop over all the sub-matrices of A and B
@@ -102,15 +112,18 @@ template <int BLOCK_SIZE> __global__ void MatrixMulCUDA(float *C, float *A, floa
         // Load the matrices from device memory
         // to shared memory; each thread loads
         // one element of each matrix
+        // 每个线程各搬一个 A 元素和一个 B 元素。同一块的线程共同填满 As、Bs 两张小表。
         As[ty][tx] = A[a + wA * ty + tx];
         Bs[ty][tx] = B[b + wB * ty + tx];
 
         // Synchronize to make sure the matrices are loaded
+        // 第一次同步等本块所有线程写完 As、Bs，接下来才能读取其他线程搬进来的元素。
         __syncthreads();
 
         // Multiply the two matrices together;
         // each thread computes one element
         // of the block sub-matrix
+        // 取 As 的第 ty 行和 Bs 的第 tx 列做点积。BLOCK_SIZE 编译时已知，允许展开内层循环。
 #pragma unroll
 
         for (int k = 0; k < BLOCK_SIZE; ++k) {
@@ -120,17 +133,20 @@ template <int BLOCK_SIZE> __global__ void MatrixMulCUDA(float *C, float *A, floa
         // Synchronize to make sure that the preceding
         // computation is done before loading two new
         // sub-matrices of A and B in the next iteration
+        // 第二次同步等本块所有线程用完当前数据，避免快线程提前用下一轮数据覆盖 As、Bs。
         __syncthreads();
     }
 
     // Write the block sub-matrix to device memory;
     // each thread writes one element
+    // c 是当前输出块左上角的一维下标。C 和 B 的列数相同，所以这里也用 wB 作行宽。
     int c               = wB * BLOCK_SIZE * by + BLOCK_SIZE * bx;
     C[c + wB * ty + tx] = Csub;
 }
 
 void ConstantInit(float *data, int size, float val)
 {
+    // 在 CPU 上初始化输入。所有元素取同一常数，后面就能直接算出 C 的理论值。
     for (int i = 0; i < size; ++i) {
         data[i] = val;
     }
@@ -142,6 +158,8 @@ void ConstantInit(float *data, int size, float val)
 int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, const dim3 &dimsB)
 {
     // Allocate host memory for matrices A and B
+    // size_A 的单位是元素，mem_size_A 的单位是字节。h_ 开头的缓冲区由 CPU 使用。
+    // cudaMallocHost 分配锁页主机内存，供后面的 cudaMemcpyAsync 传输数据。
     unsigned int size_A     = dimsA.x * dimsA.y;
     unsigned int mem_size_A = sizeof(float) * size_A;
     float       *h_A;
@@ -161,6 +179,7 @@ int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, con
     float *d_A, *d_B, *d_C;
 
     // Allocate host matrix C
+    // C 取 A 的行数、B 的列数。dim3 在这里仅记录形状，取 x 为列数、y 为行数。
     dim3         dimsC(dimsB.x, dimsA.y, 1);
     unsigned int mem_size_C = dimsC.x * dimsC.y * sizeof(float);
     float       *h_C;
@@ -171,6 +190,7 @@ int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, con
         exit(EXIT_FAILURE);
     }
 
+    // d_ 开头的是单独分配的设备缓冲区。GPU 读 d_A、d_B，写 d_C，CPU 通过拷贝取回结果。
     checkCudaErrors(cudaMalloc(reinterpret_cast<void **>(&d_A), mem_size_A));
     checkCudaErrors(cudaMalloc(reinterpret_cast<void **>(&d_B), mem_size_B));
     checkCudaErrors(cudaMalloc(reinterpret_cast<void **>(&d_C), mem_size_C));
@@ -182,10 +202,14 @@ int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, con
     checkCudaErrors(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
 
     // copy host memory to device
+    // 拷贝和后面的核函数被提交到同一个流，GPU 会先完成两次拷入，再执行乘法。
     checkCudaErrors(cudaMemcpyAsync(d_A, h_A, mem_size_A, cudaMemcpyHostToDevice, stream));
     checkCudaErrors(cudaMemcpyAsync(d_B, h_B, mem_size_B, cudaMemcpyHostToDevice, stream));
 
     // Setup execution parameters
+    // threads 指一个块内的线程布局，grid 指整个网格的块数。默认每块 32×32 个线程。
+    // 默认 C 有 640 列、320 行，所以 grid.x = 640/32 = 20，grid.y = 320/32 = 10。
+    // grid 用整数除法，内核也没有给边缘补零。自定义尺寸时，行数、列数和点积长度都要取块边长的正整数倍。
     dim3 threads(block_size, block_size);
     dim3 grid(dimsB.x / threads.x, dimsA.y / threads.y);
 
@@ -193,6 +217,8 @@ int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, con
     printf("Computing result using CUDA Kernel...\n");
 
     // Performs warmup operation using matrixMul CUDA kernel
+    // <32> 选用编译期的块边长。<<<grid, threads, 0, stream>>> 依次指定网格、线程块、
+    // 动态共享内存字节数和流。As、Bs 已按模板大小静态声明，此处额外申请 0 字节。
     if (block_size == 16) {
         MatrixMulCUDA<16><<<grid, threads, 0, stream>>>(d_C, d_A, d_B, dimsA.x, dimsB.x);
     }
@@ -204,6 +230,7 @@ int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, con
     checkCudaErrors(cudaStreamSynchronize(stream));
 
     // Record the start event
+    // 预热和输入拷贝已完成。两个事件夹住接下来的 300 次核函数执行，输出拷回在计时结束后进行。
     checkCudaErrors(cudaEventRecord(start, stream));
 
     // Execute the kernel
@@ -228,6 +255,7 @@ int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, con
     checkCudaErrors(cudaEventElapsedTime(&msecTotal, start, stop));
 
     // Compute and print the performance
+    // 每个输出元素做 wA 次乘加，按一次乘法加一次加法计，整次矩阵乘法约 2 * hA * wB * wA 次浮点运算。
     float  msecPerMatrixMul = msecTotal / nIter;
     double flopsPerMatrixMul =
         2.0 * static_cast<double>(dimsA.x) * static_cast<double>(dimsA.y) * static_cast<double>(dimsB.x);
@@ -240,6 +268,7 @@ int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, con
            threads.x * threads.y);
 
     // Copy result from device to host
+    // 等待这个流的拷回操作完成后，CPU 才能读取 h_C 做校验。
     checkCudaErrors(cudaMemcpyAsync(h_C, d_C, mem_size_C, cudaMemcpyDeviceToHost, stream));
     checkCudaErrors(cudaStreamSynchronize(stream));
 
@@ -250,6 +279,8 @@ int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, con
     //     |<x, y>_cpu - <x,y>_gpu|/<|x|, |y|>  < eps
     double eps = 1.e-6; // machine zero
 
+    // A 元素全是 1，B 元素全是 valB，所以 C 的每个元素理论上都是 wA * valB。
+    // 下面把绝对误差除以结果绝对值和点积长度，再与本示例设定的容差 eps 比较。
     for (int i = 0; i < static_cast<int>(dimsC.x * dimsC.y); i++) {
         double abs_err    = fabs(h_C[i] - (dimsA.x * valB));
         double dot_length = dimsA.x;
@@ -265,6 +296,7 @@ int MatrixMultiply(int argc, char **argv, int block_size, const dim3 &dimsA, con
     printf("%s\n", correct ? "Result = PASS" : "Result = FAIL");
 
     // Clean up memory
+    // 锁页主机缓冲区用 cudaFreeHost 释放，设备缓冲区用 cudaFree 释放，计时事件用 cudaEventDestroy 销毁。
     checkCudaErrors(cudaFreeHost(h_A));
     checkCudaErrors(cudaFreeHost(h_B));
     checkCudaErrors(cudaFreeHost(h_C));
@@ -292,6 +324,9 @@ int main(int argc, char **argv)
 {
     printf("[Matrix Multiply Using CUDA] - Starting...\n");
 
+    // argc 是参数个数（含程序名），argv[0] 是程序名，argv[1] 起是用户输入的各个参数。
+    // checkCmdLineFlag 是 CUDA Samples 的辅助函数（Common/helper_string.h），返回指定选项是否出现。
+    // 例如运行 ./build/matrixMul/matrixMul -help 会进入此分支，打印用法后退出。
     if (checkCmdLineFlag(argc, (const char **)argv, "help") || checkCmdLineFlag(argc, (const char **)argv, "?")) {
         printf("Usage -device=n (n >= 0 for deviceID)\n");
         printf("      -wA=WidthA -hA=HeightA (Width x Height of Matrix A)\n");
@@ -308,10 +343,15 @@ int main(int argc, char **argv)
 
     int block_size = 32;
 
+    // dim3(x, y, z) 只保存三个尺寸值。这里 x 是矩阵宽度（列数），y 是高度（行数），二维矩阵取 z=1。
+    // 默认 A 宽 320、高 320，B 宽 640、高 320。按数学上的“行数 × 列数”写，就是 A(320×320) 乘 B(320×640)。
     dim3 dimsA(5 * 2 * block_size, 5 * 2 * block_size, 1);
     dim3 dimsB(5 * 4 * block_size, 5 * 2 * block_size, 1);
 
     // width of Matrix A
+    // 例如从仓库根目录运行 ./build/matrixMul/matrixMul -wA=96 -hA=64 -wB=128 -hB=96
+    // 对于参数 "-wA=96"，checkCmdLineFlag(..., "wA") 返回 true，getCmdLineArgumentInt 再读出整数 96。
+    // 下面四个 if 分别覆盖 A、B 的宽和高。省略哪个选项，那个尺寸就沿用上面的默认值。
     if (checkCmdLineFlag(argc, (const char **)argv, "wA")) {
         dimsA.x = getCmdLineArgumentInt(argc, (const char **)argv, "wA");
     }
@@ -331,6 +371,8 @@ int main(int argc, char **argv)
         dimsB.y = getCmdLineArgumentInt(argc, (const char **)argv, "hB");
     }
 
+    // 相乘条件是 A 的列数 wA 等于 B 的行数 hB，也就是两个矩阵的内维相等。
+    // 上例按行×列是 (64×96) 乘 (96×128)，得到 C(64×128)。下面的检查只验证公共维度是否相等。
     if (dimsA.x != dimsB.y) {
         printf("Error: outer matrix dimensions must be equal. (%d != %d)\n", dimsA.x, dimsB.y);
         exit(EXIT_FAILURE);
