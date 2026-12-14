@@ -1,5 +1,7 @@
 # CUDA C++ 示例学习指南
 
+**[继续上次的学习](progress.md)** · [知识笔记](knowledge.md) · [问题与自测](questions.md) · [全部示例](#按目录查找)
+
 这份索引覆盖本仓库 `cpp/` 下的 11 个分类、178 个示例目录。NVIDIA 把《CUDA Programming Guide》第 1～3 部分作为学习主线，第 4～5 部分供按专题查阅。Samples 的目录编号表示主题；下面的四步是为单卡 CUDA C++ 入门安排的实践顺序。[官方手册及阅读说明](https://docs.nvidia.com/cuda/cuda-programming-guide/index.html)
 
 ## 建议学习顺序
