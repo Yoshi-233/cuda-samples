@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-14 · 已读到 [simpleVoteIntrinsics 的第三项校验](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVoteIntrinsics.cu#L232) 和 [main 的返回值](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVoteIntrinsics.cu#L409)。** 学习者已确认理解 `.cuh` 中的三个核函数。随后讨论了输入生成、CPU 校验和实际用途。回顾时可以直接查 [50 号线程的三个值](simpleVoteIntrinsics.md#第三项测试每个线程写三列) 和 [四个应用场景](simpleVoteIntrinsics.md#四个应用场景)。
+**2026-12-14 · 已读到 [simpleAWBarrier 核函数的归一化](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L292)。** 两次调用 [reduceBlockData](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L79) 的数值、块内屏障和两处网格同步已写进源码注释。要回顾执行顺序，可以先从 [GPU 入口](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L185) 跟踪块 0 的 0 号线程。
 
-沿用 [示例索引](README.md#0_introduction) 的顺序。下一份是 [simpleAWBarrier 的 reduceBlockData](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L46)。先追踪各个 warp 的 lane 0 把部分和写到 `tmp` 的哪个位置，然后看 [barrier.arrive() 和 barrier.wait()](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L61)。第一个 warp 要读其他 warp 的部分和，为什么单个 warp 内的投票无法保证这些数据已经写好？
+按 [示例索引](README.md#0_introduction) 接下去是 [simpleAttributes](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L97)。讲解时只回答学习者当前问到的代码，等读到下一段再展开。
 
 ## 已有记录
 
@@ -16,7 +16,8 @@
 | 已有异步执行注释 | [asyncAPI](../cpp/0_Introduction/asyncAPI/asyncAPI.cu) 的事件轮询、[simpleMultiCopy](../cpp/0_Introduction/simpleMultiCopy/simpleMultiCopy.cu) 的多流轮换、[simpleCallback](../cpp/0_Introduction/simpleCallback/simpleCallback.cu) 的主机回调。 |
 | 已有内存注释 | [simpleZeroCopy](../cpp/0_Introduction/simpleZeroCopy/simpleZeroCopy.cu) 的主机内存映射、[UnifiedMemoryStreams](../cpp/0_Introduction/UnifiedMemoryStreams/UnifiedMemoryStreams.cu) 的统一内存和多线程任务分配。 |
 | 已有并发与协作注释 | [simpleAtomicIntrinsics](../cpp/0_Introduction/simpleAtomicIntrinsics/simpleAtomicIntrinsics.cu) 的原子操作和 CAS、[systemWideAtomics](../cpp/0_Introduction/systemWideAtomics/systemWideAtomics.cu) 的 CPU/GPU 并发更新、[simpleCooperativeGroups](../cpp/0_Introduction/simpleCooperativeGroups/simpleCooperativeGroups.cu) 的分组归约。 |
-| 已讨论并加注释 | [simpleVoteIntrinsics](simpleVoteIntrinsics.md) 的掩码、组内投票、`tx * 3` 和 `i % 3`、四组输入及三次 CPU 校验。[问题与自测](questions.md#warp-投票) 有折叠答案。 |
+| 已讨论并加注释 | [simpleVoteIntrinsics](simpleVoteIntrinsics.md) 的掩码、组内投票、`tx * 3` 和 `i % 3`、四组输入及三次 CPU 校验。学习者已确认理解 `.cuh` 中的三个核函数。[问题与自测](questions.md#warp-投票) 有折叠答案。 |
+| 已讨论并加注释 | [simpleAWBarrier](knowledge.md#块内归约和网格同步) 的线程编号、两层归约、`arrive` 和 `wait`、[每块的共享内存用量](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L405) 和 [协作式启动参数](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L449)。 |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
@@ -27,7 +28,7 @@
 | --- | --- |
 | `./build/simpleCooperativeGroups/simpleCooperativeGroups` | 整块求和得到 2016，四个小组分别得到 120。 |
 | `./build/simpleVoteIntrinsics/simpleVoteIntrinsics` | 三项投票测试均输出 `OK`。 |
-| `./build/simpleAWBarrier/simpleAWBarrier` | `Result = PASSED`。编译器对原文件第 87 行的 `#pragma` 发出警告，程序运行通过。 |
+| `./build/simpleAWBarrier/simpleAWBarrier` | `Result = PASSED`。原有的 [pragma](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L189) 仍有编译警告。另用临时程序核对了每轮归约和两个数组各 1000 万个输出值，均符合预期。 |
 | `./build/cdpQuadtree/cdpQuadtree` | `Results: OK`。可对照 [35 个点的例子](simpleVoteIntrinsics.md#让一个-warp-分批处理-35-个点)。 |
 | `./build/reduction/reduction -n=65536 -threads=128 -kernel=7` | CPU 和 GPU 结果相同，输出 `Test passed`。 |
 

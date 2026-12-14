@@ -76,3 +76,6 @@ lane 0、1、2 分别读取下标 32、33、34。所有 32 个 lane 都参加投
 | 100 号线程为什么自动和 96～127 号一起投票？`mask` 的每一位代表谁？ | [组内编号与掩码](simpleVoteIntrinsics.md#谁跟谁投票) |
 | 为什么写入用 `tx * 3`，检查用 `i % 3`？为什么阈值是 96、144、192？ | [按行写入与按列检查](simpleVoteIntrinsics.md#第三项测试每个线程写三列) |
 | 图像分割、点集统计、异常上报和迭代收敛中，什么时候要集体判断？ | [四个应用场景](simpleVoteIntrinsics.md#四个应用场景) |
+| 一个 SM 只能运行一个 block 吗？为什么每块动态共享内存按 warp 数量申请？ | [对照 1024 和 256 个线程的配置](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L405) |
+| 一个 warp 的 32 个线程都会写同一个 `tmp` 下标吗？写完谁来读？ | [各 warp 的 lane 0 写入](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L127) 和 [warp 0 读出](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L149) |
+| 块内屏障、两次网格同步和 CPU 等待流分别在等谁？ | [块内归约和网格同步](knowledge.md#块内归约和网格同步) |

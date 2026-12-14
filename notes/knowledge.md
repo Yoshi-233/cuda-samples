@@ -75,3 +75,14 @@
 | 哪些线程要等共享内存写完？ | 同一个 warp 的参与者可用 `__syncwarp`，整个块可用 `__syncthreads()` | [矩阵分块的两次同步](#两次同步各在等什么) |
 
 投票的 `_sync` 让参与者在本次操作会合，不提供其他内存访问的顺序保证。对照 [图像分组](simpleVoteIntrinsics.md#图像分割时标记全背景和全前景) 和 [异常检测](simpleVoteIntrinsics.md#检测推理输出的-nan-和无穷大)，先判断是否需要同组其他线程的信息，再决定用普通 `if` 还是集体投票。
+
+## 块内归约和网格同步
+
+[simpleAWBarrier](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L185) 在 T400 上启动 6 个块，每块 1024 个线程。第一次归约中，块 0 的 32 号线程先算出 6512，作为 warp 1 的 lane 0 汇总出 208384，写到 `tmp[1]`。块内屏障通过后，warp 0 的 1 号线程读取它。再归约一次，块 0 的 0 号线程把 6668288 写进 `partialResults[0]`。
+
+| 等待位置 | 等谁完成哪次写入 |
+| --- | --- |
+| [块内的 arrive 和 wait](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L136) | 全块 1024 个线程到达后，warp 0 才能安全读取本块 32 个 warp 写好的 `tmp`。 |
+| [第一次网格同步](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L260) | 等 6 个块各自写好部分和，块 0 再读这 6 个数。 |
+| [第二次网格同步](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L290) | 等块 0 把 `sqrt(40000000)` 写回第 0 格，所有块再用它作除数。 |
+| [主机等待流](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L465) | 调用线程等流里的拷回操作完成，再读取主机端的 `vecA`。 |
