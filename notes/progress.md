@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-14 · 已读完 [simpleAttributes 的访问策略和应用](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L276)。** 学习者已确认理解 `hitRatio`、`hitProp` 和 `missProp` 的分工。回顾时可跟踪 [线程 (2, 0) 如何算出下标 16450](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L110)，再看[这次访问落在哪个窗口](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L268)。
+**2026-12-14 · 已讲到 [clock.cu 的平均周期计算](../cpp/0_Introduction/clock/clock.cu#L205)。** 可以从 [block 3 的 100 号线程](../cpp/0_Introduction/clock/clock.cu#L82) 回顾两个输入如何参与归约，再看 [0 号线程写回最小值并记录结束时间](../cpp/0_Introduction/clock/clock.cu#L129)。计时数字均为演算示例，本次未编译或运行。
 
-按 [示例索引](README.md#0_introduction) 接下去是 [clock.cu 的 timedReduction](../cpp/0_Introduction/clock/clock.cu#L53)。讲解时只回答学习者当前问到的代码，重复的内容简述即可。
+按 [示例索引](README.md#0_introduction) 接下去是 [fp16ScalarProduct.cu 的 main](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L146)。讲解时只回答学习者当前问到的代码，重复的内容简述即可。
 
 ## 已有记录
 
@@ -18,7 +18,8 @@
 | 已有并发与协作注释 | [simpleAtomicIntrinsics](../cpp/0_Introduction/simpleAtomicIntrinsics/simpleAtomicIntrinsics.cu) 的原子操作和 CAS、[systemWideAtomics](../cpp/0_Introduction/systemWideAtomics/systemWideAtomics.cu) 的 CPU/GPU 并发更新、[simpleCooperativeGroups](../cpp/0_Introduction/simpleCooperativeGroups/simpleCooperativeGroups.cu) 的分组归约。 |
 | 已讨论并加注释 | [simpleVoteIntrinsics](simpleVoteIntrinsics.md) 的掩码、组内投票、`tx * 3` 和 `i % 3`、四组输入及三次 CPU 校验。学习者已确认理解 `.cuh` 中的三个核函数。[问题与自测](questions.md#warp-投票) 有折叠答案。 |
 | 已讨论并加注释 | [simpleAWBarrier](knowledge.md#块内归约和网格同步) 的线程编号、两层归约、`arrive` 和 `wait`、[每块的共享内存用量](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L405) 和 [协作式启动参数](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L449)。 |
-| 已讨论并加注释 | [simpleAttributes](knowledge.md#l2-缓存访问策略) 的 L2 预留空间、访问策略、伪随机下标和[图像查表、矩阵乘法、推理中的复用](knowledge.md#哪些数据值得优先保留)。 |
+| 已讨论并加注释 | [simpleAttributes](knowledge.md#l2-缓存访问策略) 的 L2 预留空间、伪随机下标和[实际应用](knowledge.md#哪些数据值得优先保留)。学习者已确认理解 `hitRatio`、`hitProp` 和 `missProp` 的分工。 |
+| 已讨论并加注释 | [clock](knowledge.md#块内归约和时钟计数) 用 `cub::BlockReduce` 从 512 个数中找最小值，用 `clock()` 分块计时。[自测](questions.md#块内最小值和计时) 跟踪最小值来自 100 号线程的情况。 |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证

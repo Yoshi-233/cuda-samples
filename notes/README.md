@@ -73,7 +73,7 @@ done
 | [simpleVoteIntrinsics](../cpp/0_Introduction/simpleVoteIntrinsics) | 用 `__any_sync` 和 `__all_sync` 在 warp 内投票。[数值推导与四个应用场景](simpleVoteIntrinsics.md) | [main 和校验](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVoteIntrinsics.cu#L274) · [三个核函数](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVote_kernel.cuh#L60) |
 | [simpleAWBarrier](../cpp/0_Introduction/simpleAWBarrier) | 把屏障同步拆成到达和等待两个阶段，观察线程何时可以继续计算。 | [simpleAWBarrier.cu](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu) |
 | [simpleAttributes](../cpp/0_Introduction/simpleAttributes) | 在流上设置 L2 访问策略窗口，区分 `hitRatio` 和缓存命中率。[图像查表等应用](knowledge.md#哪些数据值得优先保留) | [runTest 设置窗口](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L165) · [核函数计算下标](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L82) |
-| [clock](../cpp/0_Introduction/clock) | 每个线程块在并行求最小值前后读取 clock()，记录以时钟周期表示的耗时。 | [clock.cu](../cpp/0_Introduction/clock/clock.cu) |
+| [clock](../cpp/0_Introduction/clock) | 用 CUB 在块内求最小值，再用 `clock()` 计算[每块平均经过的周期数](knowledge.md#块内归约和时钟计数)。 | [初始化和启动](../cpp/0_Introduction/clock/clock.cu#L179) · [timedReduction](../cpp/0_Introduction/clock/clock.cu#L63) · [配对计时读数](../cpp/0_Introduction/clock/clock.cu#L205) |
 | [fp16ScalarProduct](../cpp/0_Introduction/fp16ScalarProduct) | 用半精度数据计算两个向量的点积，观察 half2 如何一次处理一对数据。 | [fp16ScalarProduct.cu](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu) |
 | [simpleTexture](../cpp/0_Introduction/simpleTexture) | 通过纹理对象读取二维图像，观察采样坐标和过滤方式对结果的影响。 | [simpleTexture.cu](../cpp/0_Introduction/simpleTexture/simpleTexture.cu) |
 | [simpleLayeredTexture](../cpp/0_Introduction/simpleLayeredTexture) | 在同一个分层纹理中按层选择二维图像并采样。 | [simpleLayeredTexture.cu](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu) |

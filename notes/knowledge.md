@@ -105,3 +105,19 @@
 一张 16 位灰度校正表有 65536 个 `unsigned short`，占 128 KiB。每处理一帧 3840 × 2160 的图像，`output[i] = lut[input[i]]` 就要查表 8294400 次。每帧输入都换，表却能反复用。可以给 `lut` 设置窗口，把流过的大量像素留在窗口外。[图像查表和连续矩阵乘法](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L334) 都能这样分析。推理中，上层输出很快又会被下层读取，[TensorRT 也支持为中间激活数据设置缓存上限](https://docs.nvidia.com/deeplearning/tensorrt/11.5.0/architecture/how-trt-works.html#l2-persistent-cache-management)。
 
 如果预留 2 MiB，频繁访问的窗口却有 4 MiB，可以从 `hitRatio = 0.5` 开始测试，减少优先保留的数据互相挤占缓存。固定输入和启动参数，对比开关窗口后的核函数耗时。[本例的 Processing time](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L330) 还包含分配、拷贝和回收，单次输出无法判断加速幅度。参考 [NVIDIA 的窗口调优实验](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#tuning-the-access-window-hit-ratio) 和 [L2 缓存控制说明](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/l2-cache-control.html)。
+
+## 块内归约和时钟计数
+
+[timedReduction](../cpp/0_Introduction/clock/clock.cu#L63) 的 64 个块都读同一份 `input[0..511]`。输入下标只用到 `tid` 和 `blockDim.x`，写最小值和两次时钟读数时用 `bid` 区分各块。以 block 3 为例，按原始输入跟踪 [CUB 的归约过程](../cpp/0_Introduction/clock/clock.cu#L103)。
+
+| 谁在做 | 读到了什么 | 结果交给谁 |
+| --- | --- | --- |
+| 100 号线程 | `input[100]` 和 `input[356]` | 在自己的两个数中选出 100，参加 warp 3 的归约。 |
+| warp 3 的 96～127 号线程 | 这一组的 32 个局部最小值 | 96 号线程是这一组的 lane 0，把 96 写进共享内存。 |
+| 块内 0 号线程 | 本组的 0 和其余 7 组的 32、64、96、128、160、192、224 | 合并后将 0 写到 `output[3]`。 |
+
+全块都要调用 [CUB 的 BlockReduce](https://nvidia.github.io/cccl/unstable/cub/api/classcub_1_1BlockReduce.html)，只有块内 0 号线程可以使用最终返回值。即便最小值来自别的线程，负责写回的线程也不变。[换一个输入试算](questions.md#块内最小值和计时)
+
+**如何读计时结果？** 假设 block 3 的 0 号线程[开始时](../cpp/0_Introduction/clock/clock.cu#L70)读到 40000，[全块会合后](../cpp/0_Introduction/clock/clock.cu#L134)读到 41300。CPU 计算 `timer[67] - timer[3] = 1300` 个周期，再对 [64 个差值取平均](../cpp/0_Introduction/clock/clock.cu#L205)。起点没有块内屏障，其他 warp 可能已经开始读取输入。等待访存和调度时，SM 的计数器也会继续走。[CUDA 手册中的 clock 和 clock64](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-support.html#clock-and-clock64)
+
+各块可能同时执行，所以把 64 个周期差相加无法得出整个核函数的耗时。要测同一条流上从启动前到执行完毕经过的毫秒数，可以对照 [matrixMul 的 CUDA 事件计时](#矩阵乘法计时)。
