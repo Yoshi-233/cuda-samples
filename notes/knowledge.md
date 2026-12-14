@@ -86,3 +86,22 @@
 | [第一次网格同步](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L260) | 等 6 个块各自写好部分和，块 0 再读这 6 个数。 |
 | [第二次网格同步](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L290) | 等块 0 把 `sqrt(40000000)` 写回第 0 格，所有块再用它作除数。 |
 | [主机等待流](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L465) | 调用线程等流里的拷回操作完成，再读取主机端的 `vecA`。 |
+
+## L2 缓存访问策略
+
+[simpleAttributes](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L165) 让一半线程反复访问小数组 `data`，另一半访问大数组 `trash`。两个数组都可能进入 L2。缓存空间紧张时，希望硬件优先保留小数组，减少后续从显存读取的次数。
+
+| 按源码顺序看 | 具体决定了什么 |
+| --- | --- |
+| [设置可预留容量](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L214) | `cudaDeviceSetLimit` 请求给持久化访问预留多少 L2 空间。多个流共享这部分容量。 |
+| [选中一段显存](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L268) | `base_ptr` 是小数组的设备地址，`num_bytes` 是它占用的字节数。大数组在窗口外。 |
+| [分配访问策略](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L276) | `hitRatio` 决定窗口内多大比例的内存段使用 `hitProp`，其余部分使用 `missProp`。本例整个小数组都请求优先保留。 |
+| [应用窗口和重置旧缓存行](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L303) | `cudaStreamSetAttribute` 设置后续访问规则。`cudaCtxResetPersistingL2Cache` 将已有的持久缓存行恢复为普通优先级，流上的窗口仍然生效。 |
+
+**用一次读取区分三个概念。** 假设小数组有 32768 个 `int`，块 0 中线程 `(2, 0)` [第一轮算出](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L110) `psRand = 540738`，取余后读写 `data[16450]`。即使 `hitRatio = 1`，第一次访问仍可能需要从显存取数据。下一次请求到达 L2 时能在那里找到它，才算一次缓存命中。[核函数末尾的 hit](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L153) 每轮累加一次，两种情况下都会加 1。[窗口字段定义](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/structcudaAccessPolicyWindow.html)
+
+### 哪些数据值得优先保留
+
+一张 16 位灰度校正表有 65536 个 `unsigned short`，占 128 KiB。每处理一帧 3840 × 2160 的图像，`output[i] = lut[input[i]]` 就要查表 8294400 次。每帧输入都换，表却能反复用。可以给 `lut` 设置窗口，把流过的大量像素留在窗口外。[图像查表和连续矩阵乘法](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L334) 都能这样分析。推理中，上层输出很快又会被下层读取，[TensorRT 也支持为中间激活数据设置缓存上限](https://docs.nvidia.com/deeplearning/tensorrt/11.5.0/architecture/how-trt-works.html#l2-persistent-cache-management)。
+
+如果预留 2 MiB，频繁访问的窗口却有 4 MiB，可以从 `hitRatio = 0.5` 开始测试，减少优先保留的数据互相挤占缓存。固定输入和启动参数，对比开关窗口后的核函数耗时。[本例的 Processing time](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L330) 还包含分配、拷贝和回收，单次输出无法判断加速幅度。参考 [NVIDIA 的窗口调优实验](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#tuning-the-access-window-hit-ratio) 和 [L2 缓存控制说明](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/l2-cache-control.html)。

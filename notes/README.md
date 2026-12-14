@@ -72,7 +72,7 @@ done
 | [simpleCooperativeGroups](../cpp/0_Introduction/simpleCooperativeGroups) | 把线程块划成小组，由组内线程协作归约，并在组内同步。 | [simpleCooperativeGroups.cu](../cpp/0_Introduction/simpleCooperativeGroups/simpleCooperativeGroups.cu) |
 | [simpleVoteIntrinsics](../cpp/0_Introduction/simpleVoteIntrinsics) | 用 `__any_sync` 和 `__all_sync` 在 warp 内投票。[数值推导与四个应用场景](simpleVoteIntrinsics.md) | [main 和校验](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVoteIntrinsics.cu#L274) · [三个核函数](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVote_kernel.cuh#L60) |
 | [simpleAWBarrier](../cpp/0_Introduction/simpleAWBarrier) | 把屏障同步拆成到达和等待两个阶段，观察线程何时可以继续计算。 | [simpleAWBarrier.cu](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu) |
-| [simpleAttributes](../cpp/0_Introduction/simpleAttributes) | 在 CUDA 流上配置 L2 访问策略窗口，给重复访问的数据设置缓存策略。 | [simpleAttributes.cu](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu) |
+| [simpleAttributes](../cpp/0_Introduction/simpleAttributes) | 在流上设置 L2 访问策略窗口，区分 `hitRatio` 和缓存命中率。[图像查表等应用](knowledge.md#哪些数据值得优先保留) | [runTest 设置窗口](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L165) · [核函数计算下标](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L82) |
 | [clock](../cpp/0_Introduction/clock) | 每个线程块在并行求最小值前后读取 clock()，记录以时钟周期表示的耗时。 | [clock.cu](../cpp/0_Introduction/clock/clock.cu) |
 | [fp16ScalarProduct](../cpp/0_Introduction/fp16ScalarProduct) | 用半精度数据计算两个向量的点积，观察 half2 如何一次处理一对数据。 | [fp16ScalarProduct.cu](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu) |
 | [simpleTexture](../cpp/0_Introduction/simpleTexture) | 通过纹理对象读取二维图像，观察采样坐标和过滤方式对结果的影响。 | [simpleTexture.cu](../cpp/0_Introduction/simpleTexture/simpleTexture.cu) |

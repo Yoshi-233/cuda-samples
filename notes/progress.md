@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-14 · 已读到 [simpleAWBarrier 核函数的归一化](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L292)。** 两次调用 [reduceBlockData](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L79) 的数值、块内屏障和两处网格同步已写进源码注释。要回顾执行顺序，可以先从 [GPU 入口](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L185) 跟踪块 0 的 0 号线程。
+**2026-12-14 · 已读完 [simpleAttributes 的访问策略和应用](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L276)。** 学习者已确认理解 `hitRatio`、`hitProp` 和 `missProp` 的分工。回顾时可跟踪 [线程 (2, 0) 如何算出下标 16450](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L110)，再看[这次访问落在哪个窗口](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L268)。
 
-按 [示例索引](README.md#0_introduction) 接下去是 [simpleAttributes](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L97)。讲解时只回答学习者当前问到的代码，等读到下一段再展开。
+按 [示例索引](README.md#0_introduction) 接下去是 [clock.cu 的 timedReduction](../cpp/0_Introduction/clock/clock.cu#L53)。讲解时只回答学习者当前问到的代码，重复的内容简述即可。
 
 ## 已有记录
 
@@ -18,6 +18,7 @@
 | 已有并发与协作注释 | [simpleAtomicIntrinsics](../cpp/0_Introduction/simpleAtomicIntrinsics/simpleAtomicIntrinsics.cu) 的原子操作和 CAS、[systemWideAtomics](../cpp/0_Introduction/systemWideAtomics/systemWideAtomics.cu) 的 CPU/GPU 并发更新、[simpleCooperativeGroups](../cpp/0_Introduction/simpleCooperativeGroups/simpleCooperativeGroups.cu) 的分组归约。 |
 | 已讨论并加注释 | [simpleVoteIntrinsics](simpleVoteIntrinsics.md) 的掩码、组内投票、`tx * 3` 和 `i % 3`、四组输入及三次 CPU 校验。学习者已确认理解 `.cuh` 中的三个核函数。[问题与自测](questions.md#warp-投票) 有折叠答案。 |
 | 已讨论并加注释 | [simpleAWBarrier](knowledge.md#块内归约和网格同步) 的线程编号、两层归约、`arrive` 和 `wait`、[每块的共享内存用量](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L405) 和 [协作式启动参数](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L449)。 |
+| 已讨论并加注释 | [simpleAttributes](knowledge.md#l2-缓存访问策略) 的 L2 预留空间、访问策略、伪随机下标和[图像查表、矩阵乘法、推理中的复用](knowledge.md#哪些数据值得优先保留)。 |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
@@ -29,13 +30,14 @@
 | `./build/simpleCooperativeGroups/simpleCooperativeGroups` | 整块求和得到 2016，四个小组分别得到 120。 |
 | `./build/simpleVoteIntrinsics/simpleVoteIntrinsics` | 三项投票测试均输出 `OK`。 |
 | `./build/simpleAWBarrier/simpleAWBarrier` | `Result = PASSED`。原有的 [pragma](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L189) 仍有编译警告。另用临时程序核对了每轮归约和两个数组各 1000 万个输出值，均符合预期。 |
+| `./build/simpleAttributes/simpleAttributes` | T400 的 `persistingL2CacheMaxSize` 为 0，在[设备检查](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L201)处返回 `EXIT_WAIVED`（2）。核函数未运行，没有实测性能数据。 |
 | `./build/cdpQuadtree/cdpQuadtree` | `Results: OK`。可对照 [35 个点的例子](simpleVoteIntrinsics.md#让一个-warp-分批处理-35-个点)。 |
 | `./build/reduction/reduction -n=65536 -threads=128 -kernel=7` | CPU 和 GPU 结果相同，输出 `Test passed`。 |
 
-首次在一台机器上运行时，先构建示例。只想编译当前一课时，循环里可以只保留 `cpp/0_Introduction/simpleVoteIntrinsics` 这一个路径。下面的 Bash 命令使用 CMake 3.24 或更高版本，在有可见 GPU 的机器上用 `native` 选择当前架构。先让 `cmake` 和 `nvcc` 在命令行可用。
+首次在一台机器上运行时，先构建示例。只想编译其中一个示例时，循环里可以只保留对应路径。下面的 Bash 命令使用 CMake 3.24 或更高版本，在有可见 GPU 的机器上用 `native` 选择当前架构。先让 `cmake` 和 `nvcc` 在命令行可用。
 
 ```bash
-for src in cpp/0_Introduction/{simpleCooperativeGroups,simpleVoteIntrinsics,simpleAWBarrier} \
+for src in cpp/0_Introduction/{simpleCooperativeGroups,simpleVoteIntrinsics,simpleAWBarrier,simpleAttributes} \
            cpp/3_CUDA_Features/cdpQuadtree cpp/2_Concepts_and_Techniques/reduction; do
     out="build/${src##*/}"
     cmake -S "$src" -B "$out" -DCMAKE_CUDA_ARCHITECTURES=native || break

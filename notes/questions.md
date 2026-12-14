@@ -64,6 +64,17 @@ lane 0、1、2 分别读取下标 32、33、34。所有 32 个 lane 都参加投
 
 </details>
 
+## L2 缓存
+
+把 [128 KiB 窗口](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L282) 的 `hitRatio` 改为 0.5，另外两个字段保持原样。约多少数据会优先保留？`trash` 会受 `missProp` 控制吗？能用 `atomicAdd(&hit, 1)` 的结果算出实际命中率吗？
+
+<details>
+<summary>核对窗口内外和计数器的含义</summary>
+
+窗口内约 64 KiB 使用 `Persisting`，另外约 64 KiB 使用 `Normal`，具体选中哪些段由硬件决定。`trash` 在这个窗口外。`hit` 是块内的循环计数器，无论数据来自 L2 还是显存，走完一轮都会加 1，因而无法推算命中率。[跟踪一次具体读取](knowledge.md#l2-缓存访问策略)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
@@ -79,3 +90,5 @@ lane 0、1、2 分别读取下标 32、33、34。所有 32 个 lane 都参加投
 | 一个 SM 只能运行一个 block 吗？为什么每块动态共享内存按 warp 数量申请？ | [对照 1024 和 256 个线程的配置](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L405) |
 | 一个 warp 的 32 个线程都会写同一个 `tmp` 下标吗？写完谁来读？ | [各 warp 的 lane 0 写入](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L127) 和 [warp 0 读出](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L149) |
 | 块内屏障、两次网格同步和 CPU 等待流分别在等谁？ | [块内归约和网格同步](knowledge.md#块内归约和网格同步) |
+| `hitRatio = 1` 时首次访问还会去读显存吗？`hitProp` 和 `missProp` 分别管哪些地址？ | [L2 缓存访问策略](knowledge.md#l2-缓存访问策略) |
+| 图像处理、矩阵乘法和推理中，哪些数据适合优先保留在 L2？ | [从一张 128 KiB 的查找表看复用](knowledge.md#哪些数据值得优先保留) |
