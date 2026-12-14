@@ -8,12 +8,12 @@
 
 ## Warp 投票
 
-先看 [VoteAnyKernel1](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVote_kernel.cuh#L41) 和 [VoteAllKernel2](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVote_kernel.cuh#L53)。同一个 warp 里，32 号线程读到 0，33 号读到 33。这两个线程分别会把什么写进 `result[tx]`？
+先看 [VoteAnyKernel1](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVote_kernel.cuh#L60) 和 [VoteAllKernel2](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVote_kernel.cuh#L93)。同一个 warp 里，32 号线程读到 0，33 号读到 33。这两个线程分别会把什么写进 `result[tx]`？
 
 <details>
 <summary>核对前两项测试</summary>
 
-这里把 0 当成假，非零当成真。32～63 号线程中，偶数号输入都是 0，奇数号输入都是非零。只看 32 号和 33 号就能确定这个 warp 既有假也有真。第一个核函数问“有没有一个为真”，所以两个线程都写入 1。第二个核函数问“是否全部为真”，所以两个线程都写入 0。[输入数据生成位置](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVoteIntrinsics.cu#L56)
+这里把 0 当成假，非零当成真。32～63 号线程中，偶数号输入都是 0，奇数号输入都是非零。只看 32 号和 33 号就能确定这个 warp 既有假也有真。第一个核函数问“有没有一个为真”，所以两个线程都写入 1。第二个核函数问“是否全部为真”，所以两个线程都写入 0。[输入数据生成位置](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVoteIntrinsics.cu#L81)
 
 示例默认只打印每项测试是否通过。下表是在 T400 上用临时测试程序调用原核函数后读到的值。
 
@@ -24,7 +24,7 @@
 
 </details>
 
-再看 [VoteAnyKernel3](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVote_kernel.cuh#L63)。
+再看 [VoteAnyKernel3](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVote_kernel.cuh#L117)。
 
 核函数用 96 个线程组成 3 个 warp，每个 warp 有 32 个线程。每个线程判断 `tx >= 48`。同一个 warp 内的 32 号和 50 号线程，各自的判断、`__any_sync` 和 `__all_sync` 各是什么？如果 32 号线程自己的条件为假，它为什么还能收到真的投票结果？
 
@@ -38,7 +38,29 @@
 | 32 号 | 假 | 真 | 假 |
 | 50 号 | 真 | 真 | 假 |
 
-再对照源码的写入顺序。每个线程占 3 个位置，依次记录 any、自身条件、all。因此 32 号线程对应 `info[96..98]`，内容为真、假、假。50 号线程对应 `info[150..152]`，内容为真、真、假。主机先把结果缓冲区清零，核函数只在 all 为真时写入第三个位置。[主机端初始化与启动](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVoteIntrinsics.cu#L260)
+再对照源码的写入顺序。每个线程占 3 个位置，依次记录 any、自身条件、all。因此 32 号线程对应 `info[96..98]`，内容为真、假、假。50 号线程对应 `info[150..152]`，内容为真、真、假。主机先把结果缓冲区清零，核函数只在 all 为真时写入第三个位置。[主机端初始化与启动](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVoteIntrinsics.cu#L376)
+
+</details>
+
+### CPU 怎样数错误
+
+如果第一次投票拷回后，将 `h_result[32]` 和 `h_result[33]` 都改成 0，会记录几次错误？如果第三项把 `hinfo[150]` 和 `hinfo[151]` 都改成 0 呢？
+
+<details>
+<summary>核对两种统计方式</summary>
+
+第一次只记录 1 次。[checkErrors2](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVoteIntrinsics.cu#L143) 计算区间和 30，表达式 `30 != 32` 为真，转成整数是 1。第三项记录 2 次。50 号线程应写出 `[1, 1, 0]`，现在有两个位置和预期不符，[逐项检查](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVoteIntrinsics.cu#L236) 会累加两次。
+
+</details>
+
+### 最后一批只有三个点
+
+一个 warp 分批处理 35 个点，第二轮只有 32 和 34 号点落在左上区域。哪些 lane 读了点？哪些 lane 参加投票？位图和计数是多少？
+
+<details>
+<summary>先算 lane 编号，再看位图</summary>
+
+lane 0、1、2 分别读取下标 32、33、34。所有 32 个 lane 都参加投票，其中只有 0 和 2 投真，位图为 `0b0101`，即 5。`__popc(5)` 数出两个 1。其余 29 个 lane 必须避免读取范围外的数据。[核函数和三次循环条件判断](simpleVoteIntrinsics.md#让一个-warp-分批处理-35-个点)
 
 </details>
 
@@ -51,3 +73,6 @@
 | 每个线程都按顺序执行循环，为什么还要同步两次？ | [共享数组的读写顺序](knowledge.md#两次同步各在等什么) |
 | 同一流、跨流、CPU 读取结果分别要等谁？ | [流与事件](knowledge.md#流与事件) |
 | 连续算 300 次的时间怎样换成 GFLOP/s？ | [计时和换算](knowledge.md#矩阵乘法计时) |
+| 100 号线程为什么自动和 96～127 号一起投票？`mask` 的每一位代表谁？ | [组内编号与掩码](simpleVoteIntrinsics.md#谁跟谁投票) |
+| 为什么写入用 `tx * 3`，检查用 `i % 3`？为什么阈值是 96、144、192？ | [按行写入与按列检查](simpleVoteIntrinsics.md#第三项测试每个线程写三列) |
+| 图像分割、点集统计、异常上报和迭代收敛中，什么时候要集体判断？ | [四个应用场景](simpleVoteIntrinsics.md#四个应用场景) |

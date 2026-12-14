@@ -70,7 +70,7 @@ done
 | [simpleAtomicIntrinsics](../cpp/0_Introduction/simpleAtomicIntrinsics) | 让大量线程争用同一计数器，对比普通读写、原子加和比较交换的结果。 | [simpleAtomicIntrinsics.cu](../cpp/0_Introduction/simpleAtomicIntrinsics/simpleAtomicIntrinsics.cu) |
 | [systemWideAtomics](../cpp/0_Introduction/systemWideAtomics) | CPU 与 GPU 共同更新共享数据，观察系统作用域原子操作如何协调两端。 | [systemWideAtomics.cu](../cpp/0_Introduction/systemWideAtomics/systemWideAtomics.cu) |
 | [simpleCooperativeGroups](../cpp/0_Introduction/simpleCooperativeGroups) | 把线程块划成小组，由组内线程协作归约，并在组内同步。 | [simpleCooperativeGroups.cu](../cpp/0_Introduction/simpleCooperativeGroups/simpleCooperativeGroups.cu) |
-| [simpleVoteIntrinsics](../cpp/0_Introduction/simpleVoteIntrinsics) | 用 __any_sync 和 __all_sync 汇总一个 warp 中参与线程的真假判断。 | [simpleVote_kernel.cuh](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVote_kernel.cuh) |
+| [simpleVoteIntrinsics](../cpp/0_Introduction/simpleVoteIntrinsics) | 用 `__any_sync` 和 `__all_sync` 在 warp 内投票。[数值推导与四个应用场景](simpleVoteIntrinsics.md) | [main 和校验](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVoteIntrinsics.cu#L274) · [三个核函数](../cpp/0_Introduction/simpleVoteIntrinsics/simpleVote_kernel.cuh#L60) |
 | [simpleAWBarrier](../cpp/0_Introduction/simpleAWBarrier) | 把屏障同步拆成到达和等待两个阶段，观察线程何时可以继续计算。 | [simpleAWBarrier.cu](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu) |
 | [simpleAttributes](../cpp/0_Introduction/simpleAttributes) | 在 CUDA 流上配置 L2 访问策略窗口，给重复访问的数据设置缓存策略。 | [simpleAttributes.cu](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu) |
 | [clock](../cpp/0_Introduction/clock) | 每个线程块在并行求最小值前后读取 clock()，记录以时钟周期表示的耗时。 | [clock.cu](../cpp/0_Introduction/clock/clock.cu) |

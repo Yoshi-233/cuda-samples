@@ -62,3 +62,16 @@
 在 64 线程的 block 中，每 16 个线程分成一组。20 号线程在第二组，组内编号 `lane = 4`。本组共享区从 `workspace[16]` 开始。第一轮它读 `x[12]`，也就是 `workspace[28]`，得到 `4 + 12 = 16`。第二轮它把 16 写进 `x[4]`，由组内 0 号线程读走，后者算出 `8 + 16 = 24`。[归约循环](../cpp/0_Introduction/simpleCooperativeGroups/simpleCooperativeGroups.cu#L90)
 
 `g.sync()` 的同步范围取决于传入的组。传整个块时等 64 个线程，传小组时只等组内 16 个线程。每组都以自己的 0～15 作为输入，因此四组各得到 120。整块用 0～63 作为输入，得到 2016。[分组与共享内存偏移](../cpp/0_Introduction/simpleCooperativeGroups/simpleCooperativeGroups.cu#L245)
+
+## Warp 投票
+
+[simpleVoteIntrinsics](simpleVoteIntrinsics.md) 中，32 号读到 0，33 号读到 33。两人分别投假、真，所在的 warp 有真也有假。因此两人对 `__any_sync` 都得到真，对 `__all_sync` 都得到假。即使只想让 lane 0 写结果，投票也要放在选择 lane 0 的分支之前。
+
+| 要回答的问题 | 用哪个操作 | 对照源码 |
+| --- | --- | --- |
+| 还有人有任务吗？是否全部完成了？ | `__any_sync`、`__all_sync` | [32 个线程处理 35 个点](simpleVoteIntrinsics.md#让一个-warp-分批处理-35-个点) |
+| 哪些 lane 投了真？总共多少个？ | `__ballot_sync` 生成位图，`__popc` 数其中的 1 | [reduce7 选出参与者](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L499) 和 [按象限计数](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L348) |
+| 怎样拿到同组另一个线程手里的值？ | `__shfl_sync` 指定来源，`__shfl_down_sync` 按距离取值 | [取 3 号线程的 103](simpleVoteIntrinsics.md#投票和内存同步) 和 [warpReduceSum](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L75) |
+| 哪些线程要等共享内存写完？ | 同一个 warp 的参与者可用 `__syncwarp`，整个块可用 `__syncthreads()` | [矩阵分块的两次同步](#两次同步各在等什么) |
+
+投票的 `_sync` 让参与者在本次操作会合，不提供其他内存访问的顺序保证。对照 [图像分组](simpleVoteIntrinsics.md#图像分割时标记全背景和全前景) 和 [异常检测](simpleVoteIntrinsics.md#检测推理输出的-nan-和无穷大)，先判断是否需要同组其他线程的信息，再决定用普通 `if` 还是集体投票。
