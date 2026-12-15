@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-15 · 已讨论 [fp16ScalarProduct 的性能和实际应用](knowledge.md#fp16-什么时候能加速)。** 从[最后一轮的 2048 + 1](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L97) 回顾为何要在累加前选好精度，再看[摄像头归一化和神经网络的例子](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L363)。数据量为推算值，本次未编译或运行，没有实测加速比。
+**2026-12-15 · 已讨论 [simpleTexture 的 transformKernel](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L90)。** 最后看到 [tex2D 的两个坐标](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L151)，已讲解从图片中心恢复到左上角 UV 的过程。可用[零旋转自测](questions.md#纹理采样位置)确认能否区分半张图和半个像素。灰度示例取自仓库已有图片，插值结果为推算值，本次未编译或运行。
 
-按 [示例索引](README.md#0_introduction) 接下去是 [simpleTexture.cu 的 main](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L101)。讲解时只回答学习者当前问到的代码，重复的内容简述即可。
+按 [示例索引](README.md#0_introduction) 接下去是 [simpleLayeredTexture.cu 的 main](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L76)。读到核函数时，对照 [tex2DLayered](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L70) 看层号如何选择图片。讲解时只回答学习者当前问到的代码，重复的内容简述即可。
 
 ## 已有记录
 
@@ -21,6 +21,7 @@
 | 已讨论并加注释 | [simpleAttributes](knowledge.md#l2-缓存访问策略) 的 L2 预留空间、伪随机下标和[实际应用](knowledge.md#哪些数据值得优先保留)。学习者已确认理解 `hitRatio`、`hitProp` 和 `missProp` 的分工。 |
 | 已讨论并加注释 | [clock](knowledge.md#块内归约和时钟计数) 用 `cub::BlockReduce` 从 512 个数中找最小值，用 `clock()` 分块计时。[自测](questions.md#块内最小值和计时) 跟踪最小值来自 100 号线程的情况。 |
 | 已讨论并加注释 | [fp16ScalarProduct](knowledge.md#half2-点积) 的两路乘加、共享内存归约、转为 `float` 的位置和两种写法的一致性。[自测](questions.md#每块的共享内存) 区分静态数组与启动时额外申请的字节数。 |
+| 已讨论并加注释 | [simpleTexture](knowledge.md#纹理坐标和双线性插值) 的纹理对象、围绕中心旋转、越界回绕和双线性插值。[两个像素的推导](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L133) 分别跟踪输出位置 `(300, 256)` 和 `(256, 256)`。 |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证

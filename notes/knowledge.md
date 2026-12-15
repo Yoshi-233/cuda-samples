@@ -159,3 +159,29 @@
 | [神经网络矩阵乘法](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L402) | A、B 用 `half`，累加器用 `float`。这个示例用 WMMA 调用 Tensor Core，点积里的 `__hfma2` 则由单个线程计算两个分量。 |
 | [LayerNorm](../cpp/9_CUDA_Tile/tileLayerNorm/tileLayerNorm.cu#L136) | 输入用半精度存储，求均值和方差前转为 `float`。 |
 | [音频频谱分析](https://docs.nvidia.com/cuda/cufft/index.html#half-precision-cufft-transforms) | 使用半精度 cuFFT 前，核对变换长度、设备支持和可接受误差。 |
+
+## 纹理坐标和双线性插值
+
+**每个线程固定写一个输出像素，旋转公式决定它去原图哪里取样。** [runTest](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L196) 把灰度图从主机拷到二维 CUDA 数组 `cuArray`。[创建纹理对象](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L258) 时，`texRes` 关联这张图，`texDescr` 指定坐标单位、过滤方式和越界规则。核函数通过 `tex2D<float>` 读取灰度，写入线性显存 `dData`。
+
+### 为什么旋转后要加回 0.5
+
+这张 PGM 从上往下存放，左上角的**边界**对应 UV 的 `(0, 0)`，U 向右、V 向下。图形学里还会遇到其他原点约定，读代码时要看图像的存放顺序和坐标换算。
+
+跟踪 [transformKernel](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L90) 中块 `(37, 32)` 的线程 `(4, 0)`。每块有 8 × 8 个线程，它负责第 300 列、第 256 行，下标从 0 开始。
+
+| 步骤 | 这一步的坐标 | 单位和原点 |
+| --- | --- | --- |
+| 确定输出位置 | `(300, 256)` | 输出数组的列、行下标 |
+| 减去宽高的一半 | `(44, 0)` | 相对图片中心的像素偏移 |
+| 旋转 0.5 弧度 | `(38.6136, 21.0947)` | 相对原图中心的像素偏移 |
+| 各除以 512 | `(0.075417, 0.041201)` | 相对中心的宽、高比例 |
+| 各加 0.5 | `(0.575417, 0.541201)` | 从原图左上边界量起的 UV |
+
+例如横坐标 `38.6136 / 512 + 0.5` 等于 `(38.6136 + 256) / 512`。这里的 `0.5` 代表**半张图**。线程在这个 UV 采样，结果仍然写回 `dData[256 * 512 + 300]`，即 `dData[131372]`。
+
+### 纹素中心在哪里
+
+第 0 列的中心在距左边界**半个像素**处。第 x 列中心的 U 是 `(x + 0.5) / width`。反推参与[双线性插值](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L133)的邻点时，先算 `X = U * width - 0.5` 和 `Y = V * height - 0.5`。上例得到约 `(294.1136, 276.5947)`，因此要取第 294、295 列和第 276、277 行。小数部分决定向右和向下的插值权重。
+
+换成[输出中心点](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L143)，UV 恰好是 `(0.5, 0.5)`，换算后 `X = Y = 255.5`。原图四个相邻灰度为 196、196、194、196，各占四分之一，平均得到 195.5。GPU 写入约 `195.5 / 255`，[保存为 PGM](../Common/helper_image.h#L109) 时转成 8 位灰度 195。重新读入后，[逐像素比较](../Common/helper_image.h#L518) 使用的是 `195 / 255`。
