@@ -222,3 +222,55 @@
 ### 怎样验证读对了层
 
 [默认校验](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L309)逐项比较五层输出，但原来五层的输入完全相同。即使只把采样层号固定成 0，仍按正确的层号计算和写出，数值也一样。要专门检查选层，可以让 CPU 输入包含层号，例如 `layer × 1000000 + i`，保留原有的[参考公式](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L161)。这样读错层就会产生明显的数值差异。[分层纹理自测](questions.md#分层纹理的读写)
+
+## 立方体贴图
+
+[simpleCubemapTexture](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L80) 演示怎样用一个三维方向查到一张图上的一个纹素。用浏览器打开本地的[立方体贴图交互图](diagrams/simpleCubemapTexture.html)，选中面 0，拖动绿色采样点，再保持列号和行号不变切换到面 2，观察哪个方向分量固定为 1。
+
+### 两个中心和面内坐标
+
+把立方体的边长取为 2，六个面分别落在 `x、y、z` 等于 ±1 的平面上。立方体中心 `O = (0, 0, 0)` 是射线起点。从 O 向 +X 看，面中心位于 `(1, 0, 0)`，用该面自己的二维坐标表示就是 `(u, v) = (0, 0)`。
+
+跟踪 [8 × 8 线程块](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L305)中块号为 `(4, 4)`、块内编号为 `(4, 0)` 的线程。下标从 0 开始，[取纹素中心并变换坐标](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L104)的过程如下。
+
+| 这对数表示什么 | 水平方向 | 竖直方向 |
+| --- | --- | --- |
+| 纹素的列号和行号 | `x = 4 × 8 + 4 = 36` | `y = 4 × 8 + 0 = 32` |
+| 纹素中心在整张图中的位置 | `U = 36.5 / 64` | `V = 32.5 / 64` |
+| 相对面中心的偏移，以半个边长为单位 | `u = 2U − 1 = 9/64` | `v = 2V − 1 = 1/64` |
+
+把第 0 行画在上面，向右列号增大，向下行号增大。乘以正数 2 再减 1 保留了这个方向，只把两条边界从 0 和 1 换成 -1 和 1。实际采样的纹素中心落在 `[-63/64, 63/64]`。正中间两列为 31 和 32，对应 `u = -1/64` 和 `+1/64`。
+
+这里的 `(u, v)` 描述**某个面上离图心多远**，用来拼出采样方向。图形管线中的 NDC（归一化设备坐标）描述**投影后的位置**，由裁剪坐标的 `x、y、z` 分别除以 `w` 得到。单看数值是否落在 `[-1, 1]` 无法判断坐标的含义。
+
+### 面号和展开方式
+
+[分配立方体数组](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L262)时使用 `cudaArrayCubemap`，第三个尺寸是 6。CUDA 规定第 0 到第 5 个面依次对应 `+X、-X、+Y、-Y、+Z、-Z`。[CUDA 手册中的选面和面内坐标表](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#cubemap-textures)
+
+将 +Z 放在展开图中央，可以把 -X 接在它的左边、+X 接在右边、+Y 接在上边、-Y 接在下边，再把 -Z 接在 +X 右边。也可以沿别的棱剪开。拼回去时，各面相邻边的方向要对上。图上从左往右的次序和内存面号是两回事。
+
+只给出视线方向 +X，仍然可以绕这条视线转头。贴图的面内朝向约定补上了这个自由度。按第 0 行在上的画法，+X 面向上时 `v` 减小，`cy = -v` 增大，所以上边接 +Y。这个约定不限制游戏世界选择哪条轴朝上。
+
+### 每个面的向右和向下
+
+[六个分支](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L118)都可以用同一条式子推导。方向等于面中心方向，加上 `u × 向右的单位向量`，再加上 `v × 向下的单位向量`。例如 +X 面的三个向量依次为 `(1, 0, 0)`、`(0, 0, -1)`、`(0, -1, 0)`，相加就得到 `(1, -v, -u)`。
+
+| 面号 | 面中心 | 向右（+u） | 向下（+v） | 传给采样器的方向 | 同一线程的输出下标 | 写入值 |
+| ---: | --- | --- | --- | --- | ---: | ---: |
+| 0 | +X | -Z | -Y | `(1, -v, -u)` | 2084 | -2084 |
+| 1 | -X | +Z | -Y | `(-1, -v, u)` | 6180 | -6180 |
+| 2 | +Y | +X | +Z | `(u, 1, v)` | 10276 | -10276 |
+| 3 | -Y | +X | -Z | `(u, -1, -v)` | 14372 | -14372 |
+| 4 | +Z | +X | -Y | `(u, -v, 1)` | 18468 | -18468 |
+| 5 | -Z | -X | -Y | `(-u, -v, -1)` | 22564 | -22564 |
+
+### 从方向推回纹素
+
+[texCubemap](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L183) 只收到纹理对象和三个方向分量。采样器找出绝对值最大的分量，用它的轴和符号选面，记它的绝对值为 `m`。以表中第一行为例。
+
+1. 方向是 `(1, -1/64, -9/64)`。X 分量绝对值最大，且为正，所以选中 +X 面，`m = 1`。
+2. 按 +X 面的规则，`U = (-cz / m + 1) / 2 = 36.5 / 64`，`V = (-cy / m + 1) / 2 = 32.5 / 64`。即使给方向乘以 2，分子和 `m` 也会一起加倍，采样点保持不变。
+3. 换回纹素下标，`(64U - 0.5, 64V - 0.5) = (36, 32)`。采样位置正好在纹素中心，线性过滤下该纹素的权重为 1。
+4. [CPU 从头到尾连续编号](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L228)，所以读到 `32 × 64 + 36 = 2084`。取负后写入 `g_odata[2084]`。换到面 1，输入值和输出下标都增加 4096，写入值变为 -6180。
+
+[正式计时](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L331)只启动一次核函数，4096 个线程各读六次，共 24576 次采样。[默认校验](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L360)逐项比较六个面。以上数值按源码推算。[立方体贴图自测](questions.md#立方体贴图的方向)

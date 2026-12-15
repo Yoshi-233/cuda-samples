@@ -143,6 +143,26 @@ UV 仍是 `(300.5 / 512, 256.5 / 512)`。原例每层都从 0 开始填数，所
 
 </details>
 
+## 立方体贴图的方向
+
+保持线程的列和行为 `(36, 32)`。把 [面 0](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L120) 换成 [面 2](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L142)，哪一个方向分量固定为 1？沿图向下移动，哪个分量会增大？原位置的输出数组下标是多少？
+
+<details>
+<summary>先固定面内偏移，再换朝向</summary>
+
+面内偏移保持 `u = 9/64、v = 1/64`。面 2 朝 +Y，方向为 `(u, 1, v)`，固定的是 `cy`。向下移动时 `v` 增大，`cz` 随之增大。移动前的输出下标为 `2 × 4096 + 32 × 64 + 36 = 10276`，写入值为 -10276。[用交互图核对](diagrams/simpleCubemapTexture.html)
+
+</details>
+
+假设只把 [+X 面的 `cz = -u`](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L120) 写成 `cz = u`，其他代码保持原样。线程 `(36, 32)` 还会读到 +X 面吗？会把什么值写到哪里？
+
+<details>
+<summary>把输入采样位置与输出下标分开算</summary>
+
+`cx = 1` 仍是绝对值最大的分量，所以仍选 +X。采样器用 `-cz` 还原横向偏移，读到的列变成 `63 - 36 = 27`，行仍为 32。采样值为 `32 × 64 + 27 = 2075`。写地址仍由原来的 `x、y、face` 计算，结果是 `g_odata[2084] = -2075`，与期望的 -2084 不符。[查看正负号的推导](knowledge.md#从方向推回纹素)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
@@ -166,3 +186,6 @@ UV 仍是 `(300.5 / 512, 256.5 / 512)`。原例每层都从 0 开始填数，所
 | 本例的 UV 原点在左上角吗？绕中心旋转后，为什么要在 `tex2D` 里各加 `0.5f`？ | [从输出像素到输入采样位置](knowledge.md#纹理坐标和双线性插值) |
 | 为什么分层二维纹理用 `cudaMalloc3DArray`？行跨度为 2048 字节，为什么拷贝宽度只写 512？ | [层数、深度和行跨度](knowledge.md#同样的三个尺寸怎样区分层和深度) |
 | `simpleTexture` 和 `simpleLayeredTexture` 都加了 0.5，怎样分清半张图和半个像素？ | [图心平移](knowledge.md#为什么旋转后要加回-05) 和[纹素中心](knowledge.md#纹素中心在哪里) |
+| 立方体的中心和面内的原点在哪里？为什么 `2U - 1` 的取值范围和 NDC 一样？ | [两个中心和面内坐标](knowledge.md#两个中心和面内坐标) |
+| 面 0 必须是 +X 吗？十字展开图的排法也固定吗？ | [面号和展开方式](knowledge.md#面号和展开方式) |
+| 看向 +X 时，为什么上面是 +Y？六个分支里 `u、v` 的正负号怎样确定？ | [每个面的向右和向下](knowledge.md#每个面的向右和向下) |

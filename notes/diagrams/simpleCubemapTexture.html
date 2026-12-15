@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>从纹素到方向向量 · simpleCubemapTexture</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f4f6f9, #10151c);
+    --paper: light-dark(#fff, #191f29);
+    --text: light-dark(#172337, #edf1f8);
+    --muted: light-dark(#52627a, #abbbcf);
+    --line: light-dark(#dbe2eb, #354256);
+    --u: light-dark(#155bbb, #82b5ff);
+    --v: light-dark(#ae4b04, #ffae72);
+    --ray: light-dark(#00735c, #63d7be);
+    --tint: color-mix(in srgb, var(--ray) 10%, var(--paper));
+    --code: ui-monospace, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box }
+  body {
+    margin: 0;
+    font: 16px/1.6 system-ui, "Microsoft YaHei", sans-serif;
+    background: var(--page);
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  main { width: min(1160px, 94%); margin: clamp(20px, 5vw, 60px) auto }
+  h1, h2, p { margin: 0 }
+  h1 { font-size: clamp(24px, 3vw, 32px); margin-block: 6px }
+  h2 { font-size: 17px }
+  a, .u { color: var(--u) }
+  .v { color: var(--v) }
+  .ray { color: var(--ray) }
+  code, output { font-family: var(--code); overflow-wrap: anywhere }
+  .source, .hint { color: var(--muted); font-size: 14px }
+  .source { font-family: var(--code); overflow-wrap: anywhere }
+  .diagram {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    margin: 22px 0 14px;
+  }
+  .views { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) }
+  section { padding: 22px; text-align: center }
+  section + section { border-left: 1px solid var(--line) }
+  .plot { display: grid; place-items: center; aspect-ratio: 1.1; width: min(100%, 320px); margin: 6px auto }
+  .net {
+    display: grid;
+    grid-template: repeat(3, 1fr) / repeat(4, 1fr);
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    gap: 3px;
+  }
+  button {
+    display: grid;
+    place-content: center;
+    background: var(--page);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    cursor: pointer;
+    font: 600 18px/1.3 var(--code);
+    padding: 0;
+  }
+  button small { font-size: 12px; font-weight: 400; color: var(--muted) }
+  button:hover { border-color: var(--ray) }
+  button[aria-pressed=true] { color: var(--ray); background: var(--tint); border: 2px solid currentColor }
+  .frame { position: relative; width: 73%; aspect-ratio: 1 }
+  .edge { position: absolute; font: 600 15px var(--code); transform: translate(-50%, -50%) }
+  #top, #bottom { left: 50% }
+  #left, #right { top: 50% }
+  #top { top: -8% } #bottom { top: 108% }
+  #left { left: -10% } #right { left: 110% }
+  #face {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(to right, var(--line) 1px, transparent 1px) 0 0 / 12.5% 100%,
+      linear-gradient(to bottom, var(--line) 1px, transparent 1px) 0 0 / 100% 12.5%;
+    box-shadow: inset 0 0 0 1px var(--muted);
+    cursor: crosshair;
+    touch-action: none;
+    user-select: none;
+  }
+  #face::before, #face::after { position: absolute; content: ""; background: currentColor }
+  #face::before { color: var(--u); top: calc(50% - 1px); left: 0; width: 100%; height: 2px }
+  #face::after { color: var(--v); left: calc(50% - 1px); top: 0; width: 2px; height: 100% }
+  #point {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    width: 14px;
+    height: 14px;
+    background: var(--ray);
+    border: 2px solid var(--paper);
+    box-shadow: 0 0 0 1px var(--ray);
+    z-index: 1;
+  }
+  svg { width: 100%; font: 600 15px var(--code) }
+  .controls, .results { display: grid; gap: 16px 36px; padding: 18px 24px; border-top: 1px solid var(--line) }
+  .controls { grid-template-columns: 1fr 1fr }
+  .results { grid-template-columns: 1.3fr 1fr; font-size: 15px }
+  .controls label { display: flex; justify-content: space-between; gap: 4px; flex-wrap: wrap }
+  input { display: block; width: 100%; margin: 0; height: 32px; accent-color: currentColor; color: inherit }
+  .results output { display: block; font-weight: 600; margin-top: 3px }
+  @media (max-width: 900px) {
+    section { padding: 16px 10px }
+    .views .hint, .results { font-size: 13px }
+  }
+  @media (max-width: 760px) {
+    .views, .controls, .results { grid-template-columns: 1fr }
+    section + section { border-left: 0; border-top: 1px solid var(--line) }
+    .controls, .results { padding: 16px; font-size: 14px; gap: 10px }
+    .controls input { height: 44px }
+    .plot { max-width: 280px }
+    .plot:has(.net) { aspect-ratio: 4 / 3; margin-block: 14px }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="source"><a href="../../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu">simpleCubemapTexture.cu</a> / transformKernel</div>
+  <h1>从纹素到方向向量</h1>
+  <p>选择一个面，拖动绿色采样点或用滑块逐格移动。换面时视角跟着转，线程的列号和行号保持不变。</p>
+  <div class="diagram">
+    <div class="views">
+      <section>
+        <h2>① 选择立方体的面</h2>
+        <div class="plot">
+          <div class="net" role="group" aria-label="按 CUDA 面号选择">
+            <button type="button" style="grid-area:2/3" aria-pressed="true">+X<small>面 0</small></button>
+            <button type="button" style="grid-area:2/1" aria-pressed="false">−X<small>面 1</small></button>
+            <button type="button" style="grid-area:1/2" aria-pressed="false">+Y<small>面 2</small></button>
+            <button type="button" style="grid-area:3/2" aria-pressed="false">−Y<small>面 3</small></button>
+            <button type="button" style="grid-area:2/2" aria-pressed="false">+Z<small>面 4</small></button>
+            <button type="button" style="grid-area:2/4" aria-pressed="false">−Z<small>面 5</small></button>
+          </div>
+        </div>
+        <p class="hint">面号固定，展开方式可以有多种。</p>
+      </section>
+      <section>
+        <h2>② 在 <span id="name" class="ray"></span> 面内定位</h2>
+        <div class="plot">
+          <div class="frame">
+            <span id="top" class="edge v"></span><span id="bottom" class="edge v"></span>
+            <span id="left" class="edge u"></span><span id="right" class="edge u"></span>
+            <div id="face" role="img"><span id="point"></span></div>
+          </div>
+        </div>
+        <p class="hint"><span class="u">向右 +u 沿 <b id="du"></b></span>　<span class="v">向下 +v 沿 <b id="dv"></b></span></p>
+      </section>
+      <section>
+        <h2>③ 从立方体中心 O 发出射线</h2>
+        <div class="plot">
+          <svg viewBox="0 0 304 270" role="img" aria-label="斜投影下的立方体，虚线从中心 O 通向所选面中心，实线指向采样点">
+            <g stroke="var(--muted)" fill="none" stroke-linejoin="round">
+              <path d="M18 119L162 27H286V151L142 243H18Z"/>
+              <path d="M18 119H142V243M142 119L286 27"/>
+              <path d="M18 243L162 151" stroke-dasharray="4 4"/>
+              <rect x="162" y="27" width="124" height="124" fill="var(--tint)" stroke="var(--ray)" stroke-width="1.6"/>
+              <path d="M152 135L224 89" stroke-dasharray="4 4"/>
+              <path d="M162 89H286" stroke="var(--u)" opacity=".5"/>
+              <path d="M224 27V151" stroke="var(--v)" opacity=".5"/>
+            </g>
+            <text x="224" y="17" text-anchor="middle" fill="var(--ray)" id="target"></text>
+            <text x="132" y="155" fill="var(--text)">O</text>
+            <circle cx="224" cy="89" r="3.5" fill="var(--paper)" stroke="var(--muted)"/>
+            <line id="ray" x1="152" y1="135" stroke="var(--ray)" stroke-width="2.5"/>
+            <circle cx="152" cy="135" r="4.5" fill="var(--text)"/>
+            <circle id="hit" r="5.5" fill="var(--ray)" stroke="var(--paper)" stroke-width="1.5"/>
+          </svg>
+        </div>
+        <p><code id="direction"></code></p>
+      </section>
+    </div>
+    <div class="controls">
+      <div class="u">
+        <label for="x">列 x <output id="col" for="x"></output></label>
+        <input type="range" id="x" min="0" max="63" value="36">
+      </div>
+      <div class="v">
+        <label for="y">行 y <output id="row" for="y"></output></label>
+        <input type="range" id="y" min="0" max="63" value="32">
+      </div>
+    </div>
+    <div class="results" aria-live="polite">
+      <div>
+        <span class="hint">采样器按方向选面，读取一个 float</span>
+        <output id="sample"></output>
+      </div>
+      <div>
+        <span class="hint" id="offset"></span>
+        <output id="write"></output>
+      </div>
+    </div>
+  </div>
+  <p class="hint">每面 64 × 64 个纹素，网格每 8 格画一条线。第 0 行在顶部，面中心是 (0, 0)，立方体中心是 O。</p>
+  <p class="hint">这里的 u = 2U − 1 和 v = 2V − 1 表示相对面中心的偏移。渲染管线中的 NDC 由裁剪坐标除以 w 得到。</p>
+  <noscript>请启用浏览器的 JavaScript 来操作示意图。</noscript>
+</main>
+<script>
+  const get = id => document.getElementById(id);
+  const buttons = document.querySelectorAll(".net button");
+  const width = 64;
+  const names = ["+X", "−X", "+Y", "−Y", "+Z", "−Z"];
+
+  // 顺序与 transformKernel 的六个分支一致。每行依次描述 cx、cy、cz。
+  const formulas = [
+    ["1",  "-v", "-u"], ["-1", "-v", "u"],
+    ["u",  "1",  "v"],  ["u",  "-1", "-v"],
+    ["u",  "-v", "1"],  ["-u", "-v", "-1"]
+  ];
+  let face = 0;
+
+  // 比如面 0 的 -u 位于 cz，所以往右沿 -Z，往左沿 +Z。
+  function axis(variable, reverse = false) {
+    const parts = formulas[face];
+    const i = parts.findIndex(part => part.endsWith(variable));
+    const negative = parts[i].startsWith("-") !== reverse;
+    return names[2 * i + Number(negative)];
+  }
+
+  function selectFace(index) {
+    face = index;
+    buttons.forEach((button, i) => button.setAttribute("aria-pressed", i === face));
+    get("name").textContent = get("target").textContent = names[face];
+    get("left").textContent = axis("u", true);
+    get("right").textContent = get("du").textContent = axis("u");
+    get("top").textContent = axis("v", true);
+    get("bottom").textContent = get("dv").textContent = axis("v");
+    get("direction").textContent = "D = (" + formulas[face].join(", ") + ")";
+    update();
+  }
+
+  function update() {
+    const x = get("x").valueAsNumber, y = get("y").valueAsNumber;
+    const U = (x + 0.5) / width, V = (y + 0.5) / width;
+    const u = 2 * U - 1, v = 2 * V - 1;
+    const fraction = n => Math.abs(n) === 1 ? String(n) : (n * width) + "/64";
+    const values = {"1": 1, "-1": -1, u, "-u": -u, v, "-v": -v};
+    // 在函数调用中写出实际数值，避免把 -1/64 这样的数学分数误读成 C++ 整数除法。
+    const direction = formulas[face].map(part => values[part]);
+    get("col").textContent = x + "　U = " + (x + 0.5) + "/64　u = " + fraction(u);
+    get("row").textContent = y + "　V = " + (y + 0.5) + "/64　v = " + fraction(v);
+    get("point").style.left = 100 * U + "%";
+    get("point").style.top = 100 * V + "%";
+    get("face").setAttribute("aria-label", names[face] + " 面，第 " + x + " 列，第 " + y + " 行");
+
+    // 斜投影随所选面一起转动。图中的目标面以 (224, 89) 为中心，边长为 124。
+    const px = 224 + 62 * u, py = 89 + 62 * v;
+    get("hit").setAttribute("cx", px);
+    get("hit").setAttribute("cy", py);
+    get("ray").setAttribute("x2", px);
+    get("ray").setAttribute("y2", py);
+
+    // 纹素按 h_data[i] = i 初始化。方向恰好投回该面的 (x, y)，因此采样值等于下标。
+    const local = y * width + x, i = face * width * width + local;
+    get("sample").textContent = "texCubemap<float>(tex, " + direction.join(", ") + ") → " + i;
+    get("offset").textContent = "输出下标 " + face + " × 4096 + " + local + " = " + i;
+    get("write").textContent = "g_odata[" + i + "] = " + (-i);
+  }
+
+  const plane = get("face");
+  function move(event) {
+    const box = plane.getBoundingClientRect();
+    const clamp = t => Math.min(width - 1, Math.max(0, Math.floor(t * width)));
+    get("x").value = clamp((event.clientX - box.left) / box.width);
+    get("y").value = clamp((event.clientY - box.top) / box.height);
+    update();
+  }
+  plane.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    plane.setPointerCapture(event.pointerId);
+    move(event);
+  });
+  plane.addEventListener("pointermove", event => {
+    if (plane.hasPointerCapture(event.pointerId)) move(event);
+  });
+  buttons.forEach((button, i) => button.addEventListener("click", () => selectFace(i)));
+  get("x").addEventListener("input", update);
+  get("y").addEventListener("input", update);
+  selectFace(0);
+</script>
+</body>
+</html>

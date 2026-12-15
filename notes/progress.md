@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-15 · 已讨论 [simpleLayeredTexture 的 transformKernel](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L69)。** 最后跟踪了层号 2、列 300、行 256 的线程，推算出它读到 131372，写入 `g_odata[655660]` 的值为 -131370。可用[分层纹理自测](questions.md#分层纹理的读写)确认能否区分选层、数值变换与输出偏移。本次只更新注释和笔记，未编译或运行样例。
+**2026-12-15 · 已讨论 [simpleCubemapTexture 的 transformKernel](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L80)。** 学习者已确认理解面内偏移和渲染管线中 NDC 的区别。最后从 [+X 面的三个分量](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L120)推回了第 36 列、第 32 行。可用[立方体贴图自测](questions.md#立方体贴图的方向)检查能否独立判断换面和翻转的结果。本次核对了坐标公式和[交互图](diagrams/simpleCubemapTexture.html)，未编译或运行 CUDA 样例。
 
-按[示例索引](README.md#0_introduction)，下一例从 [simpleCubemapTexture.cu 的 main](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L120) 开始。读到核函数时，跟踪 [face 为 0 时的方向向量](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L74)，看 [texCubemap](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L113) 怎样用方向选择立方体的面。讲解时只回答学习者当前问到的代码，重复的内容简述即可。
+按[示例索引](README.md#0_introduction)，下一例从 [simplePitchLinearTexture.cu 的 main](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L102) 开始。对照 [cudaMallocPitch 返回的行跨度](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L155)和[核函数里的行下标](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L79)，看哪些地方按字节计，哪些地方按元素计。讲解时只回答当前问题。写注释遇到空间关系时，可以在对应代码旁附上离线 HTML 图的相对路径。
 
 ## 已有记录
 
@@ -23,6 +23,7 @@
 | 已讨论并加注释 | [fp16ScalarProduct](knowledge.md#half2-点积) 的两路乘加、共享内存归约、转为 `float` 的位置和两种写法的一致性。[自测](questions.md#每块的共享内存) 区分静态数组与启动时额外申请的字节数。 |
 | 已讨论并加注释 | [simpleTexture](knowledge.md#纹理坐标和双线性插值) 的纹理对象、围绕中心旋转、越界回绕和双线性插值。[两个像素的推导](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L133) 分别跟踪输出位置 `(300, 256)` 和 `(256, 256)`。 |
 | 已讨论并加注释 | [simpleLayeredTexture](knowledge.md#分层二维纹理) 的分层数组、行跨度、半像素偏移和逐层启动。对照[同一位置的五层结果](knowledge.md#同一位置换一层会变什么)，区分层内下标与输出数组下标。 |
+| 已讨论并加注释 | [simpleCubemapTexture](knowledge.md#立方体贴图) 的六面顺序、面内坐标和方向向量。[交互图](diagrams/simpleCubemapTexture.html)可切换面、拖动采样点并对照读写结果。 |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
