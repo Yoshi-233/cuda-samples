@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-14 · 已讲到 [clock.cu 的平均周期计算](../cpp/0_Introduction/clock/clock.cu#L205)。** 可以从 [block 3 的 100 号线程](../cpp/0_Introduction/clock/clock.cu#L82) 回顾两个输入如何参与归约，再看 [0 号线程写回最小值并记录结束时间](../cpp/0_Introduction/clock/clock.cu#L129)。计时数字均为演算示例，本次未编译或运行。
+**2026-12-15 · 已讲完 [fp16ScalarProduct 的点积和结果比较](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L316)，最后回顾了[每块共享内存的范围和大小](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L139)。** 可从 [16 轮乘加](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L160) 跟到 [7 轮归约](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L61) 和 [CPU 汇总](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L297)。固定输入下的数值用于演算，本次未编译或运行。
 
-按 [示例索引](README.md#0_introduction) 接下去是 [fp16ScalarProduct.cu 的 main](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L146)。讲解时只回答学习者当前问到的代码，重复的内容简述即可。
+按 [示例索引](README.md#0_introduction) 接下去是 [simpleTexture.cu 的 main](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L101)。讲解时只回答学习者当前问到的代码，重复的内容简述即可。
 
 ## 已有记录
 
@@ -20,6 +20,7 @@
 | 已讨论并加注释 | [simpleAWBarrier](knowledge.md#块内归约和网格同步) 的线程编号、两层归约、`arrive` 和 `wait`、[每块的共享内存用量](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L405) 和 [协作式启动参数](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L449)。 |
 | 已讨论并加注释 | [simpleAttributes](knowledge.md#l2-缓存访问策略) 的 L2 预留空间、伪随机下标和[实际应用](knowledge.md#哪些数据值得优先保留)。学习者已确认理解 `hitRatio`、`hitProp` 和 `missProp` 的分工。 |
 | 已讨论并加注释 | [clock](knowledge.md#块内归约和时钟计数) 用 `cub::BlockReduce` 从 512 个数中找最小值，用 `clock()` 分块计时。[自测](questions.md#块内最小值和计时) 跟踪最小值来自 100 号线程的情况。 |
+| 已讨论并加注释 | [fp16ScalarProduct](knowledge.md#half2-点积) 的两路乘加、共享内存归约、转为 `float` 的位置和两种写法的一致性。[自测](questions.md#每块的共享内存) 区分静态数组与启动时额外申请的字节数。 |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
