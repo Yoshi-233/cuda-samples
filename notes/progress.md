@@ -4,7 +4,7 @@
 
 ## 下次从这里开始
 
-**2026-12-15 · 已讲完 [fp16ScalarProduct 的点积和结果比较](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L316)，最后回顾了[每块共享内存的范围和大小](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L139)。** 可从 [16 轮乘加](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L160) 跟到 [7 轮归约](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L61) 和 [CPU 汇总](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L297)。固定输入下的数值用于演算，本次未编译或运行。
+**2026-12-15 · 已讨论 [fp16ScalarProduct 的性能和实际应用](knowledge.md#fp16-什么时候能加速)。** 从[最后一轮的 2048 + 1](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L97) 回顾为何要在累加前选好精度，再看[摄像头归一化和神经网络的例子](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L363)。数据量为推算值，本次未编译或运行，没有实测加速比。
 
 按 [示例索引](README.md#0_introduction) 接下去是 [simpleTexture.cu 的 main](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L101)。讲解时只回答学习者当前问到的代码，重复的内容简述即可。
 

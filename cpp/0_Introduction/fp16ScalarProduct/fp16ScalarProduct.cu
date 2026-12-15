@@ -93,6 +93,13 @@ __forceinline__ __device__ void reduceInShared_intrinsics(half2 *const v)
     if (threadIdx.x < 2)
         v[threadIdx.x] = __hadd2(v[threadIdx.x], v[threadIdx.x + 2]);
     __syncthreads();
+    /*
+     * 最后一轮也可能丢精度。换一组输入，假设此时 v[0].x = 2048，v[1].x = 1。
+     * 数学上的和是 2049，但 FP16 从 2048 到 4096 之间相邻可表示数的间距已经是 2。
+     * 2049 恰好在 2048 和 2050 中间，按最近偶数舍入，选有效数最低位为 0 的 2048。
+     * 所以这次 __hadd2 写回的 x 仍为 2048。之后转为 float，只能得到 2048.0f。
+     * 如果在相加前就把这两个分量分别转为 float，FP32 加法可以保留 2049.0f。
+     */
     if (threadIdx.x < 1)
         v[threadIdx.x] = __hadd2(v[threadIdx.x], v[threadIdx.x + 1]);
     __syncthreads();
@@ -147,6 +154,10 @@ scalarProductKernel_intrinsics(half2 const *const a, half2 const *const b, float
      * 第三个启动参数以字节为单位，表示每块额外申请的动态共享内存。两种写法的共享范围和生命周期相同，
      * 都由本块共享，块执行完毕后这部分空间即可复用，无需 cudaFree。
      * 保留原静态数组再传 512，则每块有静态 512 和动态 512 两部分，原数组仍然只有 128 个元素。
+     *
+     * 对照之前的 matrixMul。两张 32 × 32 的小表用 float 时需 2 × 32 × 32 × 4 = 8192 字节，
+     * 同样多的标量改存 half 只需 4096 字节。若原本限制 SM 驻留块数的是共享内存，就有机会多放几个块。
+     * 能放多少还取决于寄存器和线程数等限制。本例的 half2 本身和 float 一样宽，但每格能放两个数。
      */
     __shared__ half2 shArray[NUM_OF_THREADS];
 
@@ -179,6 +190,12 @@ scalarProductKernel_intrinsics(half2 const *const a, half2 const *const b, float
          *  32768       (1,1)   (3,1)    (12,1)         (15,2)
          *
          * 回到文件开头的固定输入，每轮都加 (6, 1)，16 轮后得到 (96, 16)。
+         *
+         * 计算速度可能从哪里提升？在支持的 GPU 上，一条 half2 指令就能完成这两路融合乘加。
+         * 虽然有两路，下一轮依然要等本线程的 value 算好。访存、块内同步等开销也不会因此减半。
+         * 这里每个线程算自己的一对数，使用 __hfma2 并不意味着启用了 Tensor Core。
+         * 对照 cudaTensorCoreGemm，那里由一个 warp 协作，用 wmma::mma_sync 做矩阵块乘加，
+         * A、B 可以用 FP16 存储，累加器用 FP32。这是神经网络矩阵乘法常用的混合精度方案。
          */
         value = __hfma2(a[i], b[i], value);
     }
@@ -190,6 +207,15 @@ scalarProductKernel_intrinsics(half2 const *const a, half2 const *const b, float
 
     // 归约结束，shArray[0] 保存本块的两路总和。此时才分别把低 16 位 x、高 16 位 y 转成 float 相加。
     // 固定输入下为 12288 + 2048 = 14336。每块只有 0 号线程写回，block 3 写到 results[3]。
+    /*
+     * 如果担心长向量累加时丢掉小数值，可以保留 half2 输入，提前用 float 算部分和。
+     * 下面只展示一种替代思路，sum 在线程循环前初始化，两行乘加放在每次循环内部。
+     *   float sum = 0.0f;
+     *   sum += __low2float(a[i])  * __low2float(b[i]);
+     *   sum += __high2float(a[i]) * __high2float(b[i]);
+     * 后续共享数组和块内归约也相应改用 float，避免把部分和又舍入到 half。
+     * 这样输入依旧只占原来 FP32 的一半空间。多出的类型转换和 FP32 运算是否划算，需要计时比较。
+     */
     if (threadIdx.x == 0) {
         half2 result        = shArray[0];
         float f_result      = __low2float(result) + __high2float(result);
@@ -273,6 +299,18 @@ int main(int argc, char *argv[])
 
     // vec[i] 是 half2*，所以 sizeof *vec[i] 即 sizeof(*vec[i])，取一个 half2 的大小 4 字节。
     // 每个向量占 262144 × 4 = 1048576 字节，正好 1 MiB。CPU 申请锁页内存，GPU 申请显存。
+    /*
+     * 比较显存和带宽时先固定标量个数。两个向量各有 524288 个数，合计占用如下。
+     *   FP32    2 × 524288 个 float × 4 字节 = 4 MiB
+     *   FP16    2 × 262144 个 half2 × 4 字节 = 2 MiB
+     * 这里每个输入位置只参与一次点积。每次启动读一遍 A、B，输入字节数减半，
+     * 在主要受显存带宽限制时尤其有用。实际显存流量还受缓存命中和访存方式影响。
+     *
+     * 模型权重也可以这样估算。假设有 70 亿个权重，按十进制 GB 计算，FP32 占 28 GB，
+     * FP16 占 14 GB。这个数字只算权重，推理时的中间结果和临时工作区还要另算。
+     * 若进一步量化为 INT8 或紧密打包的 INT4，权重本身分别约占 7 GB 和 3.5 GB。
+     * 整数量化还要考虑缩放参数、额外存储和模型精度，不能直接把浮点值强转成整数来替代。
+     */
     for (int i = 0; i < 2; ++i) {
         checkCudaErrors(cudaMallocHost((void **)&vec[i], size * sizeof *vec[i]));
         checkCudaErrors(cudaMalloc((void **)&devVec[i], size * sizeof *devVec[i]));
@@ -315,7 +353,25 @@ int main(int argc, char *argv[])
 
     // 两种写法的总和绝对差小于 0.00001 就打印 PASSED。这里比较的是两种实现的一致性。
     // 两者都可能在 FP16 归约时发生舍入，程序没有用更高精度的参考点积评估误差，也没有比较耗时。
+    // 要测 FP16 比 FP32 快多少，可给相同标量输入另写一个 FP32 版本，预热后使用同一条流的 CUDA 事件
+    // 分别计时。两个现有版本都用 FP16，直接比较它们的耗时无法回答这个问题。
     printf("&&&& fp16ScalarProduct %s\n", (fabs(result_intrinsics - result_native) < 0.00001) ? "PASSED" : "FAILED");
+
+    /*
+     * 实际开发中怎样选精度？
+     *
+     * 1. 摄像头预处理。把 8 位 RGB 图像归一化到 [0, 1]，可以用 float 做除法，写出时转成 half。
+     *      output[i] = __float2half(input[i] / 255.0f);
+     *    3840 × 2160 × 3 = 24883200 个通道值。每帧原始数据约 24.88 MB，归一化后若用 float
+     *    需写约 99.53 MB，用 half 需写约 49.77 MB。8 路相机每路每秒 30 帧，仅归一化输出的写入量
+     *    就从约 23.89 GB/s 降为 11.94 GB/s。这里按字节数估算，未计输入读取和后续算子的访存。
+     *
+     * 2. 神经网络。目标检测、车道线识别等模型的卷积和矩阵乘法可用低精度输入、高精度累加。
+     *    归一化也可分开选精度。仓库的 tileLayerNorm 读入 half 数据，转为 float 再求均值和方差。
+     *
+     * 3. 信号处理。对多路音频做频谱分析时，若误差和数值范围允许，可以考虑 cuFFT 的半精度变换。
+     *    先核对 GPU 和变换长度等限制，例如半精度变换要求各维长度为 2 的幂。
+     */
 
     // GPU 的向量和结果用 cudaFree 释放。CPU 的锁页内存用 cudaFreeHost 释放。
     for (int i = 0; i < 2; ++i) {

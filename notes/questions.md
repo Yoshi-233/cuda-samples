@@ -90,12 +90,23 @@ lane 0、1、2 分别读取下标 32、33、34。所有 32 个 lane 都参加投
 
 ## 每块的共享内存
 
-保留 [fp16ScalarProduct 的静态数组](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L139)，只把核函数启动参数改成 `<<<128, 128, 512>>>`。每块共有多少字节共享内存？可以直接用 `shArray[128]` 吗？
+保留 [fp16ScalarProduct 的静态数组](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L146)，只把核函数启动参数改成 `<<<128, 128, 512>>>`。每块共有多少字节共享内存？可以直接用 `shArray[128]` 吗？
 
 <details>
 <summary>核对数组长度和启动参数</summary>
 
 每块原有 `128 × 4 = 512` 字节静态共享内存，另加 512 字节动态空间，共 1024 字节。原数组的合法下标仍是 0～127，访问 `shArray[128]` 会越界。想用额外的空间，可以另行声明 `extern __shared__ half2 scratch[];`。[三种申请方式](knowledge.md#静态和动态共享内存)
+
+</details>
+
+## 半精度累加
+
+假设在最后一轮归约时，`v[0].x = 2048`，`v[1].x = 1`。两种写法都用半精度相加，再转成 `float`。如果其他部分完全相同，程序还能打印 `PASSED` 吗？
+
+<details>
+<summary>区分两种写法一致和结果精确</summary>
+
+可以。两种写法都可能把 2049 舍入为 2048，得到相同的结果。[主机比较的只是两次总和的差](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L354)。要保留这一项，需要在这次相加之前提高精度。[对照 FP32 累加](knowledge.md#fp16-什么时候能加速)
 
 </details>
 
@@ -118,3 +129,4 @@ lane 0、1、2 分别读取下标 32、33、34。所有 32 个 lane 都参加投
 | 图像处理、矩阵乘法和推理中，哪些数据适合优先保留在 L2？ | [从一张 128 KiB 的查找表看复用](knowledge.md#哪些数据值得优先保留) |
 | 归约时为什么只有 0 号线程写 `block_min`？为什么不能用每块平均周期数乘以块数求总耗时？ | [块内归约和时钟计数](knowledge.md#块内归约和时钟计数) |
 | `__shared__` 数组由哪些线程共享？启动参数里的动态共享内存大小也是按每个块计算的吗？ | [静态和动态共享内存](knowledge.md#静态和动态共享内存) |
+| FP16 把输入字节数减半，运行时间也会减半吗？实际有哪些应用？ | [性能、舍入和混合精度的应用](knowledge.md#fp16-什么时候能加速) |

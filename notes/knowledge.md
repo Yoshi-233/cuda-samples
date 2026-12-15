@@ -124,25 +124,38 @@
 
 ## half2 点积
 
-[fp16ScalarProduct](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L245) 把两个半精度数装进一个 4 字节的 `half2`。一个线程同时累加 x、y 两路乘积。每个向量有 262144 个 `half2`，共 524288 个标量。以 [block 3 的 100 号线程](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L160) 为例，起点是 `3 × 128 + 100 = 484`，每次加 16384，第 16 次读下标 246244。
+[fp16ScalarProduct](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L271) 把两个半精度数装进一个 4 字节的 `half2`。一个线程同时累加 x、y 两路乘积。每个向量有 262144 个 `half2`，共 524288 个标量。以 [block 3 的 100 号线程](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L171) 为例，起点是 `3 × 128 + 100 = 484`，每次加 16384，第 16 次读下标 246244。
 
 假设每个位置都是 `a[i] = (2, 1)`、`b[i] = (3, 1)`。实际程序用随机输入，下表只演算这组固定值。
 
 | 计算位置 | 计算过程 | 结果放在哪里 |
 | --- | --- | --- |
-| [线程内的两路乘加](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L171) | 每轮加 `(6, 1)`，16 轮后得到 `(96, 16)` | 先存在私有的 `value` 中，再写到本块的 `shArray[threadIdx.x]`。 |
+| [线程内的两路乘加](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L182) | 每轮加 `(6, 1)`，16 轮后得到 `(96, 16)` | 先存在私有的 `value` 中，再写到本块的 `shArray[threadIdx.x]`。 |
 | [块内的七轮归约](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L61) | 128 个线程的部分和按偏移量 64、32、16、8、4、2、1 合并 | 本块的 `shArray[0]` 得到 `(12288, 2048)`。 |
-| [块内 0 号线程](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L191) | 分别转为 `float`，再计算 `12288 + 2048 = 14336` | 写入 `results[blockIdx.x]`，每块一格。 |
-| [CPU 汇总](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L297) | `14336 × 128 = 1835008`，也可直接算 `262144 × 7` | 两次求和分别存入 `result_native` 和 `result_intrinsics`。 |
+| [块内 0 号线程](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L208) | 分别转为 `float`，再计算 `12288 + 2048 = 14336` | 写入 `results[blockIdx.x]`，每块一格。 |
+| [CPU 汇总](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L335) | `14336 × 128 = 1835008`，也可直接算 `262144 × 7` | 两次求和分别存入 `result_native` 和 `result_intrinsics`。 |
 
-[`__hfma2`](https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH____HALF2__ARITHMETIC.html) 在每个分量上执行融合乘加，最后只舍入一次。[运算符写法](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L215) 是否融合取决于编译结果。两个版本都在半精度下做块内归约，[打印 PASSED](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L316) 只说明两者的总和之差在指定容差内。
+[`__hfma2`](https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH____HALF2__ARITHMETIC.html) 在每个分量上执行融合乘加，最后只舍入一次。[运算符写法](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L241) 是否融合取决于编译结果。两个版本都在半精度下做块内归约，[打印 PASSED](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L354) 只说明两者的总和之差在指定容差内。
 
 ### 静态和动态共享内存
 
-**两种共享内存都由同一个块里的线程共享，每个块各有一份。** [当前代码](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L139) 让 64 号线程写本块的 `shArray[64]`，等全块写完，0 号线程再读这个位置。其他块的同名数组有独立的存储空间。块结束后空间可复用，无需手动释放。
+**两种共享内存都由同一个块里的线程共享，每个块各有一份。** [当前代码](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L146) 让 64 号线程写本块的 `shArray[64]`，等全块写完，0 号线程再读这个位置。其他块的同名数组有独立的存储空间。块结束后空间可复用，无需手动释放。
 
 | 申请方式 | 核函数里的声明 | 启动配置 | 每块共享内存 |
 | --- | --- | --- | --- |
 | 源码中的静态数组 | `__shared__ half2 shArray[128];` | `<<<128, 128>>>` | 静态 512 字节 |
 | 将同一数组改为动态大小 | `extern __shared__ half2 shArray[];` | `<<<128, 128, 512>>>` | 动态 512 字节 |
 | 保留静态数组，另外申请动态空间 | 保留原声明，用另一个名字声明动态数组 | `<<<128, 128, 512>>>` | 合计 1024 字节，原数组长度不变 |
+
+### FP16 什么时候能加速
+
+**先固定要处理的标量个数。** 本例两个向量各有 524288 个数，[用 FP32 共占 4 MiB，用 FP16 共占 2 MiB](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L303)。如果大部分时间花在读输入，减少字节数就可能缩短耗时。支持相应指令的 GPU 还能用 [`__hfma2` 一次做两路乘加](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L194)。每轮对上一轮的依赖和块内同步仍然存在，实际加速比要通过计时获得。本例的两个版本都用 FP16。
+
+**再决定在哪一步提高精度。** [最后一轮归约](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L97) 如果要合并 2048 和 1，数学结果 2049 位于两个相邻的 FP16 数 2048 和 2050 正中间，按最近偶数舍入得到 2048。此时再转成 `float` 已经丢掉了 1。对累加误差敏感时，可以[保留半精度输入，用 FP32 做乘加和块内归约](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L211)。
+
+| 应用 | 怎么分配精度 |
+| --- | --- |
+| [摄像头图像归一化](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L363) | 先用 FP32 计算，再将结果写成 FP16。8 路 4K RGB、每路 30 帧/秒，估算输出写入量从 23.89 GB/s 降到 11.94 GB/s。 |
+| [神经网络矩阵乘法](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L402) | A、B 用 `half`，累加器用 `float`。这个示例用 WMMA 调用 Tensor Core，点积里的 `__hfma2` 则由单个线程计算两个分量。 |
+| [LayerNorm](../cpp/9_CUDA_Tile/tileLayerNorm/tileLayerNorm.cu#L136) | 输入用半精度存储，求均值和方差前转为 `float`。 |
+| [音频频谱分析](https://docs.nvidia.com/cuda/cufft/index.html#half-precision-cufft-transforms) | 使用半精度 cuFFT 前，核对变换长度、设备支持和可接受误差。 |
