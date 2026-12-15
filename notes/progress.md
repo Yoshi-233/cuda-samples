@@ -4,9 +4,11 @@
 
 ## 下次从这里开始
 
-**2026-12-15 · 已讨论 [simpleCubemapTexture 的 transformKernel](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L80)。** 学习者已确认理解面内偏移和渲染管线中 NDC 的区别。最后从 [+X 面的三个分量](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L120)推回了第 36 列、第 32 行。可用[立方体贴图自测](questions.md#立方体贴图的方向)检查能否独立判断换面和翻转的结果。本次核对了坐标公式和[交互图](diagrams/simpleCubemapTexture.html)，未编译或运行 CUDA 样例。
+**2026-12-15 · 已读完 [simplePitchLinearTexture](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L132)。** 学习者已确认理解本例。最后对照 [runTest 中的计时和统计](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L374)，区分有效读写带宽与纹理采样速率。没有待解问题。本次核对了下标推算和[离线交互图](diagrams/simplePitchLinearTexture.html)，未编译或运行 CUDA 样例。
 
-按[示例索引](README.md#0_introduction)，下一例从 [simplePitchLinearTexture.cu 的 main](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L102) 开始。对照 [cudaMallocPitch 返回的行跨度](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L155)和[核函数里的行下标](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L79)，看哪些地方按字节计，哪些地方按元素计。讲解时只回答当前问题。写注释遇到空间关系时，可以在对应代码旁附上离线 HTML 图的相对路径。
+按[示例索引](README.md#0_introduction)，下一例从 [simpleSurfaceWrite.cu 的 main](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L118) 开始。跟到 [runTest](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L150) 创建数组和 surface，再从[核函数启动处](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L213)进入 [surfaceWriteKernel](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L76)，留意 `surf2Dwrite` 的横坐标为什么写成 `x * 4`。
+
+**讲解习惯**　读完整示例时，从 `main()` 开始，沿调用顺序逐行讲。遇到新函数再进入定义，返回后接着调用点往下读。以前讲过的语句简述作用即可。指定了代码片段时优先回答当前问题。写注释遇到空间关系时，可以在对应代码旁附上离线 HTML 图的相对路径。
 
 ## 已有记录
 
@@ -24,6 +26,7 @@
 | 已讨论并加注释 | [simpleTexture](knowledge.md#纹理坐标和双线性插值) 的纹理对象、围绕中心旋转、越界回绕和双线性插值。[两个像素的推导](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L133) 分别跟踪输出位置 `(300, 256)` 和 `(256, 256)`。 |
 | 已讨论并加注释 | [simpleLayeredTexture](knowledge.md#分层二维纹理) 的分层数组、行跨度、半像素偏移和逐层启动。对照[同一位置的五层结果](knowledge.md#同一位置换一层会变什么)，区分层内下标与输出数组下标。 |
 | 已讨论并加注释 | [simpleCubemapTexture](knowledge.md#立方体贴图) 的六面顺序、面内坐标和方向向量。[交互图](diagrams/simpleCubemapTexture.html)可切换面、拖动采样点并对照读写结果。 |
+| 已讨论并加注释 | [simplePitchLinearTexture](knowledge.md#行跨度和纹理回绕) 比较二维线性显存与 CUDA 数组的纹理读取。用[交互图](diagrams/simplePitchLinearTexture.html)切换行跨度，跟踪跨过右边界和下边界的线程。[自测](questions.md#行跨度和回绕寻址) |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证

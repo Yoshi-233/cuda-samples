@@ -163,6 +163,26 @@ UV 仍是 `(300.5 / 512, 256.5 / 512)`。原例每层都从 0 开始填数，所
 
 </details>
 
+## 行跨度和回绕寻址
+
+打开[行跨度交互图](diagrams/simplePitchLinearTexture.html)，仍选 B2，假设 GPU 行跨度从 32 字节变为 24 字节。CPU 与 GPU 两边的 `float` 下标、字节偏移和 [cudaMemcpy2D](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L238) 每行的拷贝量分别是多少？
+
+<details>
+<summary>先算两端各自的行跨度，再看有效宽度</summary>
+
+B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`，偏移 28 字节。GPU 每行跨过 `24 / 4 = 6` 个元素，下标为 `1 × 6 + 2 = 8`，偏移 32 字节。每行仍只复制 5 个 float，即 20 字节，跳过 GPU 行尾的 4 字节填充。[查看单位对照](knowledge.md#宽度和行跨度分别用什么单位)
+
+</details>
+
+在 [shiftPitchLinear](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L105) 中，输出坐标为 `(2043, 2041)` 的线程读取哪个输入纹素？循环执行 100 次后，这个输出位置的值会变吗？
+
+<details>
+<summary>看两轴什么时候刚好越过边界</summary>
+
+两个分量加上偏移后恰好都是 2048，归一化后为 `(1, 1)`。Wrap 将它们都回绕到 0，读到输入 `(0, 0)` 的值 0。每次都从原输入纹理采样并覆盖同一输出位置，最后仍是 0。[查看线程的读写过程](knowledge.md#从输出位置找输入纹素)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

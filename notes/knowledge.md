@@ -274,3 +274,46 @@
 4. [CPU 从头到尾连续编号](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L228)，所以读到 `32 × 64 + 36 = 2084`。取负后写入 `g_odata[2084]`。换到面 1，输入值和输出下标都增加 4096，写入值变为 -6180。
 
 [正式计时](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L331)只启动一次核函数，4096 个线程各读六次，共 24576 次采样。[默认校验](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L360)逐项比较六个面。以上数值按源码推算。[立方体贴图自测](questions.md#立方体贴图的方向)
+
+## 行跨度和纹理回绕
+
+从 [simplePitchLinearTexture 的 main](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L132) 进入 [runTest](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L147)。CPU 给一张 2048 × 2048 的图从 0 开始连续编号，把同一份输入分别上传到两种 GPU 存储中。用浏览器打开本地的[行跨度和纹理回绕交互图](diagrams/simplePitchLinearTexture.html)，可以分别观察显存地址和采样坐标。
+
+| 调用顺序 | 二维线性显存 | CUDA 数组 |
+| --- | --- | --- |
+| 申请输入 | [cudaMallocPitch](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L207) 返回 `float *` 和实际行跨度 | [cudaMallocArray](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L216) 返回数组句柄 |
+| 上传数据 | [cudaMemcpy2D](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L238) 分别指定源、目标跨度 | [cudaMemcpyToArray](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L242) 从数组左上角开始写入 |
+| 描述纹理资源 | [Pitch2D](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L251) 指定指针、格式、宽高和行跨度 | [Array](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L282) 直接提供数组句柄 |
+| 启动核函数 | [shiftPitchLinear](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L316) 用 `texRefPL` 采样 | [shiftArray](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L349) 用 `texRefArray` 采样 |
+
+### 宽度和行跨度分别用什么单位
+
+行跨度与显示缓冲区里的 stride 含义相同，表示相邻两行起始地址相差多远。以每行 5 个 float、显存行跨度假设为 32 字节的小图为例。
+
+| 位置 | 单位 | 小图里的值 |
+| --- | --- | --- |
+| `cudaMallocPitch` 请求的宽度、`cudaMemcpy2D` 每行拷贝量 | 字节 | 20 |
+| `cudaMemcpy2D` 上传时的源跨度、目标跨度 | 字节 | CPU 为 20，GPU 为 32 |
+| `pitch2D.width`、`cudaMallocArray` 的宽度 | 纹素 | 5 |
+| `pitch2D.pitchInBytes` | 输入显存的字节跨度 | 32 |
+| 核函数的 `pitch` 参数 | 输出显存每行跨过的 float 数 | 若输出跨度同为 32 字节，则传 8 |
+
+第 1 行第 2 列的 B2 在 CPU 上是下标 7，在 GPU 上是下标 10。两边的差值正好是前一行末尾 3 个 float 大小的填充。[CUDA 的二维分配与拷贝说明](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__MEMORY.html)
+
+源码每行有效数据为 8192 字节。要看清两处假设。[第二次分配](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L225)覆盖了第一次返回的 `d_pitchBytes`，后续上传依赖输入输出跨度相同。[创建输入纹理时](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L262)又使用了 `h_pitchBytes`，依赖 GPU 输入跨度等于 CPU 行跨度。换尺寸复用时，分别保存 `inPitchBytes`、`outPitchBytes`。输入上传和纹理描述使用前者，输出清零、寻址和拷回使用后者。只有作为 `float *` 的下标跨度时才除以 `sizeof(float)`。
+
+### 从输出位置找输入纹素
+
+[CPU 参考计算](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L302)对列、行分别取模。[shiftPitchLinear](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L105) 和 [shiftArray](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L121) 用归一化坐标和 Wrap 实现同样的回绕。以块 `(127, 127)` 中的线程 `(14, 13)` 为例，块内有 16 × 16 个线程。
+
+1. 输出列为 `127 × 16 + 14 = 2046`，输出行为 `127 × 16 + 13 = 2045`。
+2. 在输出列号上加 5，行号上加 7。将 `(2051, 2052)` 分别除以 2048，Wrap 保留每个坐标的小数部分，得到 `(3/2048, 4/2048)`。
+3. Point 采样读取输入纹素 `(3, 4)`，数值为 `4 × 2048 + 3 = 8195`。写入 `odata[2045 × pitch + 2046]`。若输出跨度为 8192 字节，数组下标为 4190206。
+
+固定输出位置向右、向下取数，图像内容就向左循环移动 5 列、向上循环移动 7 行。[CUDA 的纹理寻址规则](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#texture-memory)
+
+### 怎样读测试结果
+
+每条路径都用原输入执行 100 次，输出反复覆盖。事件只包住核函数循环。单次有效读写量为两张图共 32 MiB，单次采样量为 4194304 个纹素。分别除以单次平均耗时，再换算成 [GB/s](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L374) 和 [Mpix/s](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L381)。
+
+[本例的校验参数](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L333)需要结合 [compareData 的实现](../Common/helper_image.h#L518)看。逐元素比较要求绝对误差为 0，整体通过的条件是错误元素占比小于 15%。只看最终的 `OK` 无法断定所有元素都相同。[行跨度和回绕寻址自测](questions.md#行跨度和回绕寻址)
