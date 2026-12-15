@@ -123,6 +123,26 @@ lane 0、1、2 分别读取下标 32、33、34。所有 32 个 lane 都参加投
 
 </details>
 
+## 分层纹理的读写
+
+仍看 [transformKernel 的最后一行](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L102)。把层号从 2 换成 3，观察同一位置 `(300, 256)`。传给纹理的 UV、读到的值、写入的值和输出下标，哪些发生了变化？
+
+<details>
+<summary>先固定层内位置，再计算整层偏移</summary>
+
+UV 仍是 `(300.5 / 512, 256.5 / 512)`。原例每层都从 0 开始填数，所以两次都读到 `256 × 512 + 300 = 131372`。层号加 1，写入值也加 1，从 -131370 变成 -131369。输出位置向后移动一整层，数组下标由 655660 变成 `655660 + 262144 = 917804`。[查看五层推算表](knowledge.md#同一位置换一层会变什么)
+
+</details>
+
+如果只把 `tex2DLayered` 的最后一个参数固定为 0，另外两处 `layer` 保留原样，[默认校验](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L309)能发现读错了层吗？怎样改变输入让这个错误暴露出来？
+
+<details>
+<summary>给每层同一位置填入不同的值</summary>
+
+原例的五层内容完全相同，读错层也能通过比较。假设把[输入值](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L148)换成 `layer × 1000000 + i`。在层号 2、层内下标 100 处，CPU 期望 `-2000100 + 2 = -2000098`。误读第 0 层只会得到 `-100 + 2 = -98`。这两个值足以让校验失败。[对照输入初始化和校验规则](knowledge.md#怎样验证读对了层)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
@@ -144,3 +164,5 @@ lane 0、1、2 分别读取下标 32、33、34。所有 32 个 lane 都参加投
 | `__shared__` 数组由哪些线程共享？启动参数里的动态共享内存大小也是按每个块计算的吗？ | [静态和动态共享内存](knowledge.md#静态和动态共享内存) |
 | FP16 把输入字节数减半，运行时间也会减半吗？实际有哪些应用？ | [性能、舍入和混合精度的应用](knowledge.md#fp16-什么时候能加速) |
 | 本例的 UV 原点在左上角吗？绕中心旋转后，为什么要在 `tex2D` 里各加 `0.5f`？ | [从输出像素到输入采样位置](knowledge.md#纹理坐标和双线性插值) |
+| 为什么分层二维纹理用 `cudaMalloc3DArray`？行跨度为 2048 字节，为什么拷贝宽度只写 512？ | [层数、深度和行跨度](knowledge.md#同样的三个尺寸怎样区分层和深度) |
+| `simpleTexture` 和 `simpleLayeredTexture` 都加了 0.5，怎样分清半张图和半个像素？ | [图心平移](knowledge.md#为什么旋转后要加回-05) 和[纹素中心](knowledge.md#纹素中心在哪里) |

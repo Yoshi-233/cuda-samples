@@ -185,3 +185,40 @@
 第 0 列的中心在距左边界**半个像素**处。第 x 列中心的 U 是 `(x + 0.5) / width`。反推参与[双线性插值](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L133)的邻点时，先算 `X = U * width - 0.5` 和 `Y = V * height - 0.5`。上例得到约 `(294.1136, 276.5947)`，因此要取第 294、295 列和第 276、277 行。小数部分决定向右和向下的插值权重。
 
 换成[输出中心点](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L143)，UV 恰好是 `(0.5, 0.5)`，换算后 `X = Y = 255.5`。原图四个相邻灰度为 196、196、194、196，各占四分之一，平均得到 195.5。GPU 写入约 `195.5 / 255`，[保存为 PGM](../Common/helper_image.h#L109) 时转成 8 位灰度 195。重新读入后，[逐像素比较](../Common/helper_image.h#L518) 使用的是 `195 / 255`。
+
+## 分层二维纹理
+
+**用整数 `layer` 选图，用 `(u, v)` 在图内采样。** [simpleLayeredTexture](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L108) 让 5 张 512 × 512 的单通道浮点图共用一个纹理对象。可以把每层想成一路摄像头的画面。在某一路画面中做双线性过滤时，采样值只来自该路的邻近纹素。
+
+### 同样的三个尺寸怎样区分层和深度
+
+关键在 [cudaMalloc3DArray 的标志](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L186)。下表假设尺寸均为 `(512, 512, 5)`，并开启线性过滤。
+
+| 资源 | 第三个尺寸的含义 | 采样方式 |
+| --- | --- | --- |
+| 加上 `cudaArrayLayered` 的二维分层数组 | 5 张独立图片 | `tex2DLayered(tex, u, v, 2)` 固定读取编号 2 的图，过滤限于这一层。 |
+| 使用默认标志的三维数组 | 体数据沿深度方向有 5 个切片 | `tex3D(tex, u, v, w)` 用连续的深度坐标定位，可以在相邻切片间插值。 |
+
+[源指针的 pitch](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L199) 与显示缓冲区的行跨度含义相同。这里每行紧密排列，下一行起点相距 `512 × 4 = 2048` 字节，下一层起点相距 `2048 × 512 = 1048576` 字节。
+
+[拷贝范围](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L205)的宽度填 512，因为目标是 CUDA 数组，宽度按该数组的元素计。若两端都是线性指针，同一行的拷贝宽度就填 2048 字节。[CUDA 手册中的 cudaMemcpy3D 参数说明](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__MEMORY.html#group__cudart__memory_1gafec7ee5257d48c8528a709ffad48d208)
+
+### 同一位置换一层会变什么
+
+沿用上一例的块 `(37, 32)`、线程 `(4, 0)`，它负责第 300 列、第 256 行。这里[先加半个像素再归一化](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L89)，得到 `(300.5 / 512, 256.5 / 512)`。反推纹素下标恰好是 `(300, 256)`。对照上一例的[半张图偏移](#为什么旋转后要加回-05)，看清 0.5 加在除法的哪一侧。
+
+[CPU 初始化](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L148)在每层重置 `i`，所以该处输入始终为 `256 × 512 + 300 = 131372`。[核函数](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L102)把层号同时用于选择输入图、计算输出值和定位输出地址。以下是按源码推算的结果。
+
+| 层号 | 采样值 | 输出值 `-采样值 + layer` | 输出下标 `layer × 262144 + 131372` |
+| ---: | ---: | ---: | ---: |
+| 0 | 131372 | -131372 | 131372 |
+| 1 | 131372 | -131371 | 393516 |
+| 2 | 131372 | -131370 | 655660 |
+| 3 | 131372 | -131369 | 917804 |
+| 4 | 131372 | -131368 | 1179948 |
+
+[正式计时的循环](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L271)按层提交 5 次核函数，每次用 64 × 64 个块，每块 8 × 8 个线程。层数和启动次数可以分开设计。例如改用一个 `grid(64, 64, 5)` 时，可以在核函数中从 `blockIdx.z` 取层号，主机只启动一次。
+
+### 怎样验证读对了层
+
+[默认校验](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L309)逐项比较五层输出，但原来五层的输入完全相同。即使只把采样层号固定成 0，仍按正确的层号计算和写出，数值也一样。要专门检查选层，可以让 CPU 输入包含层号，例如 `layer × 1000000 + i`，保留原有的[参考公式](../cpp/0_Introduction/simpleLayeredTexture/simpleLayeredTexture.cu#L161)。这样读错层就会产生明显的数值差异。[分层纹理自测](questions.md#分层纹理的读写)
