@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>从四次 Surface 写入到一次纹理采样 · simpleSurfaceWrite</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f4f6f9, #10151c);
+    --paper: light-dark(white, #191f29);
+    --ink: light-dark(#172337, #edf1f8);
+    --muted: light-dark(#506078, #b4c2d4);
+    --line: light-dark(#d2dbe7, #425065);
+    --write: light-dark(#006c55, #63d7be);
+    --read: light-dark(#1757ae, #92bfff);
+    --mono: ui-monospace, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box }
+  body {
+    margin: 0;
+    color: var(--ink);
+    background: var(--page);
+    font: 16px/1.6 system-ui, "Microsoft YaHei", sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  main { width: min(1080px, 94%); margin: clamp(14px, 3vw, 36px) auto }
+  h1, h2, p { margin: 0 }
+  h1 { font-size: clamp(23px, 3.2vw, 32px); margin: 6px 0 }
+  h2 { font-size: 19px; margin-bottom: 6px }
+  code, output, .mono { font-family: var(--mono); overflow-wrap: anywhere }
+  a { color: var(--read) }
+  small, .hint { font-size: 14px; color: var(--muted) }
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 18px 0 12px }
+  section {
+    min-width: 0;
+    padding: clamp(15px, 2vw, 24px);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--paper);
+  }
+  .write { color: var(--write) }
+  .read { color: var(--read) }
+  .pixels { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 14px 0 }
+  button {
+    cursor: pointer;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 5px 12px;
+    color: var(--ink);
+    background: var(--page);
+    font: inherit;
+  }
+  button:hover { border-color: var(--write) }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--read); outline-offset: 2px }
+  .pixels button { display: grid; justify-items: center; padding: 10px 2px; gap: 2px }
+  .pixels [aria-pressed=true] {
+    background: color-mix(in srgb, var(--write) 9%, var(--paper));
+    box-shadow: inset 0 0 0 2px var(--write);
+    border-color: var(--write);
+  }
+  .value { display: flex; align-items: center; gap: 9px; font: 600 24px/1.4 var(--mono) }
+  .chip { display: inline-block; width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 5px }
+  .row { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between }
+  .info { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px }
+  .detail { font-size: 15px; line-height: 1.85 }
+  input[type=range] { display: block; width: 100%; margin: 8px 0; height: 24px; accent-color: var(--write) }
+  .math { background: var(--page); border-radius: 9px; padding: 12px 14px; margin: 14px 0 }
+  .math output { display: block; color: var(--read); margin: 2px 0 8px }
+  .math output:last-child { margin: 0 }
+  .result { display: flex; gap: 14px; align-items: center; margin: 16px 0 8px }
+  #outputChip { width: 60px; height: 60px; flex-shrink: 0; border-radius: 9px }
+  #pgm { font-size: 23px; font-weight: 650 }
+  @media (max-width: 880px) {
+    main { max-width: 580px }
+    .panels { grid-template-columns: 1fr }
+  }
+  @media (max-width: 420px) {
+    .pixels small, .math output { font-size: 13px }
+    .detail { font-size: 14px }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="hint"><a href="../../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu">simpleSurfaceWrite.cu</a> / main → runTest</div>
+  <h1>从四次 Surface 写入到一次纹理采样</h1>
+  <p>两个核函数先后访问同一个 <code>cuArray</code>。点选左上格，把灰度从 194 拖到 0，观察输出像素 (300, 256) 会变亮还是变暗。</p>
+  <div class="panels">
+    <section>
+      <h2 class="write">① Surface 写入原图的四个邻点</h2>
+      <p class="hint">每格对应一个线程。括号里是原图的列号和行号，百分比是这个纹素在后续采样中的权重。</p>
+      <div id="pixels" class="pixels" role="group" aria-label="选择写入的纹素"></div>
+      <div class="detail" id="thread"></div>
+      <div class="detail mono" id="source"></div>
+      <div class="detail mono write" id="address"></div>
+      <div class="info">
+        <div class="row">
+          <label for="gray">模拟写入灰度 <output id="level" for="gray"></output></label>
+          <button type="button" id="reset">恢复原图</button>
+        </div>
+        <input id="gray" type="range" min="0" max="255" step="1" value="194">
+        <div id="store" class="detail mono write"></div>
+        <p class="hint">源码原样写入。滑动时假设在写入前调整了灰度，原图文件保持不变。</p>
+      </div>
+    </section>
+    <section>
+      <h2 class="read">② Texture 从同一张图采样</h2>
+      <p class="hint">块 (37, 32) 的线程 (4, 0) 负责输出 (300, 256)。将偏移量旋转 0.5 弧度，再把坐标原点移回左上角。</p>
+      <div class="info detail mono" id="uv"></div>
+      <div class="detail mono" id="xy"></div>
+      <div class="math">
+        <small id="horizontal"></small>
+        <output id="topRow"></output>
+        <output id="bottomRow"></output>
+        <small id="vertical"></small>
+        <output id="blend"></output>
+      </div>
+      <div class="detail mono read" id="result"></div>
+      <div class="result" aria-live="polite">
+        <span class="chip" id="outputChip" aria-hidden="true"></span>
+        <div>
+          <div id="pgm"></div>
+          <div class="hint">参考图这一格的灰度为 194</div>
+        </div>
+      </div>
+      <p class="hint">第一个核函数已读完原图，第二个核函数可以把旋转结果写回同一块 <code>dData</code>。</p>
+    </section>
+  </div>
+  <footer class="hint">数据取自 512 × 512 的 teapot512.pgm。图中用 0～255 灰度推算双线性插值，实际数组存的是灰度除以 255 后的 float。硬件的权重精度有限，结果可能有细微差异。</footer>
+  <noscript>请在浏览器中启用 JavaScript 来查看四个纹素和插值过程。</noscript>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const setText = (id, text) => { byId(id).textContent = text; };
+const swatch = value => `rgb(${value}, ${value}, ${value})`;
+const original = [194, 193, 196, 193];
+const gray = [...original];
+const u = 300 / 512 - 0.5;
+const tu = u * Math.cos(0.5) + 0.5; // 输出 y = 256，故 v = 0。
+const tv = u * Math.sin(0.5) + 0.5;
+const x = tu * 512 - 0.5, y = tv * 512 - 0.5;
+const dx = x - Math.floor(x), dy = y - Math.floor(y);
+let selected = 0;
+
+setText("uv", `UV ≈ (${tu.toFixed(6)}, ${tv.toFixed(6)})`);
+setText("xy", `UV × 512 − 0.5 ≈ (${x.toFixed(4)}, ${y.toFixed(4)})`);
+setText("horizontal", `先沿两行分别向右插值，右侧权重为 ${dx.toFixed(4)}`);
+setText("vertical", `再对两行的结果做纵向插值，下方权重为 ${dy.toFixed(4)}`);
+
+const cells = original.map((value, i) => {
+  const col = Math.floor(x) + i % 2, row = Math.floor(y) + Math.floor(i / 2);
+  const weight = (i % 2 ? dx : 1 - dx) * (i < 2 ? 1 - dy : dy);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.innerHTML = `<small class="mono">(${col}, ${row})</small>
+    <span class="value"><span class="chip" aria-hidden="true"></span><span class="number"></span></span>
+    <small>权重 ${(100 * weight).toFixed(2)}%</small>`;
+  button.addEventListener("click", () => { selected = i; draw(); });
+  byId("pixels").append(button);
+  return { button, col, row };
+});
+
+function interpolate(id, a, b, t) {
+  const result = a * (1 - t) + b * t;
+  const fmt = v => Number(v.toFixed(4));
+  setText(id, `${fmt(a)} × ${(1-t).toFixed(4)} + ${fmt(b)} × ${t.toFixed(4)} ≈ ${result.toFixed(4)}`);
+  return result;
+}
+
+function draw() {
+  cells.forEach(({ button }, i) => {
+    button.setAttribute("aria-pressed", String(i === selected));
+    button.querySelector(".number").textContent = gray[i];
+    button.querySelector(".chip").style.background = swatch(gray[i]);
+  });
+  const { col, row } = cells[selected];
+  const value = gray[selected];
+  byId("gray").value = value;
+  setText("level", value);
+  setText("thread", `块 (${Math.floor(col / 8)}, ${Math.floor(row / 8)}) 中的线程 (${col % 8}, ${row % 8})`);
+  setText("source", `读取 dData[${row * 512 + col}] = ${original[selected]} / 255`);
+  setText("address", `第 ${row} 行，偏移 ${col} × 4 = ${col * 4} 字节`);
+  setText("store", `写入 cuArray 的值 ≈ ${(value / 255).toFixed(6)}`);
+
+  const upper = interpolate("topRow", gray[0], gray[1], dx);
+  const lower = interpolate("bottomRow", gray[2], gray[3], dx);
+  const result = interpolate("blend", upper, lower, dy);
+  const byte = Math.trunc(result);
+  setText("result", `dData[131372] ≈ ${(result / 255).toFixed(6)}`);
+  setText("pgm", `输出灰度 ${byte}`);
+  byId("outputChip").style.background = swatch(byte);
+}
+
+byId("gray").addEventListener("input", event => {
+  gray[selected] = Number(event.target.value);
+  draw();
+});
+byId("reset").addEventListener("click", () => {
+  gray.splice(0, gray.length, ...original);
+  selected = 0;
+  draw();
+});
+draw();
+</script>
+</body>
+</html>

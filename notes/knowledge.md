@@ -317,3 +317,32 @@
 每条路径都用原输入执行 100 次，输出反复覆盖。事件只包住核函数循环。单次有效读写量为两张图共 32 MiB，单次采样量为 4194304 个纹素。分别除以单次平均耗时，再换算成 [GB/s](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L374) 和 [Mpix/s](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L381)。
 
 [本例的校验参数](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L333)需要结合 [compareData 的实现](../Common/helper_image.h#L518)看。逐元素比较要求绝对误差为 0，整体通过的条件是错误元素占比小于 15%。只看最终的 `OK` 无法断定所有元素都相同。[行跨度和回绕寻址自测](questions.md#行跨度和回绕寻址)
+
+## Surface 和 Texture 共用一个数组
+
+从 [simpleSurfaceWrite 的 main](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L176) 进入 [runTest](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L211)。像素保存在 `cuArray` 中。[分配时](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L270) 加上 `cudaArraySurfaceLoadStore`，允许核函数通过 Surface 读写。对照 [surfRes](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L283) 和 [texRes](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L305)，两处都把同一个 `cuArray` 交给 CUDA，因此后一个核函数可以直接从这张图采样。
+
+| 默认路径的执行顺序 | 从哪里读 | 写到哪里 |
+| --- | --- | --- |
+| `cudaMemcpy` | CPU 原图 `hData` | GPU 线性显存 `dData` |
+| [surfaceWriteKernel](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L91) | `gIData` 指向 `dData` | 通过 `outputSurface` 写入 `cuArray` |
+| [transformKernel](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L127) | 通过 `tex` 采样 `cuArray` | `gOData` 指向原来的 `dData`，现在存旋转结果 |
+
+[两次启动用同一个默认流](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L330)。GPU 先把原图全部写入数组，再让旋转核函数采样并覆盖 `dData`。预热和计时各旋转一次，输入始终是 `cuArray` 中的原图。若在同一次核函数调用中对刚写入的位置做纹理采样，读到的值没有保证，块内同步也无法解决这个问题。[CUDA 读写一致性说明](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#read-write-coherency)
+
+### 四个写入线程怎样影响一个输出像素
+
+打开本地[交互图](diagrams/simpleSurfaceWrite.html)，点选原图的 `(294, 276)`。同一个位置在三个步骤中有三种写法，下标从 0 开始。
+
+1. [线性显存读取](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L102)用 `float` 元素下标。块 `(36, 34)` 中的线程 `(6, 4)` 读取 `dData[276 × 512 + 294]`，即 `dData[141606]`，得到 `194 / 255`。
+2. [surf2Dwrite](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L120) 的横坐标用行内字节偏移，纵坐标用行号。第 294 列从字节 `294 × 4 = 1176` 开始，传入 `(1176, 276)`。CUDA 负责定位到该行。[Surface 寻址规则](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#surface-object-api)
+3. [tex2D](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L164) 用归一化 UV。输出 `(300, 256)` 反查得到 UV 约为 `(0.575417, 0.541201)`，换算到[纹素中心坐标](#纹素中心在哪里)为 `(294.113633, 276.594724)`。刚才写入的纹素是[四个邻点](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L153)中的左上角，权重约为 `(1 − 0.113633) × (1 − 0.594724) ≈ 35.92%`。
+
+在交互图中仅把左上角的写入灰度由 194 调为 0。采样位置没变，插值灰度会降低约 `194 × 0.359224 ≈ 69.69`，从 194.94 降至 125.25。截去小数后，输出灰度从 194 变为 125。这是用原图数据做的推算，示例源码本身原样写入。
+
+### 什么时候直接写入数组
+
+- **摄像头处理**可以在去噪核函数中把计算结果写到 `cuArray`。后续做畸变校正、缩放和鸟瞰图映射的核函数都能从这里采样，各算各的 UV。
+- **可分离高斯模糊**可以让第一遍横向滤波写入中间数组，第二遍从这个数组采样相邻行，完成纵向滤波并写到另一块输出。这样省去一次把线性中间结果搬到 CUDA 数组的拷贝。
+
+只上传现成图片时，[simpleTexture 的直接拷贝](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L256)更简单。已有符合要求的二维线性显存时，也可参考 [Pitch2D 纹理](#行跨度和纹理回绕)。[对照源码中的场景](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L321) · [自测](questions.md#surface-写入和纹理读取)

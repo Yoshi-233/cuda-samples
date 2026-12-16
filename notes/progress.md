@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-15 · 已读完 [simplePitchLinearTexture](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L132)。** 学习者已确认理解本例。最后对照 [runTest 中的计时和统计](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L374)，区分有效读写带宽与纹理采样速率。没有待解问题。本次核对了下标推算和[离线交互图](diagrams/simplePitchLinearTexture.html)，未编译或运行 CUDA 样例。
+**2026-12-16 · 已讨论并注释 [simpleSurfaceWrite](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L176)。** 从 `main` 跟到 [runTest 的资源释放](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L393)，最后讨论了 [Surface 写入和 Texture 采样如何共用一张图](knowledge.md#surface-和-texture-共用一个数组)及摄像头处理、两遍滤波的用法。当前没有明确遗留的问题，行内字节偏移可用[自测](questions.md#surface-写入和纹理读取)复习。交互图用已有 PGM 数据推算，本次未编译或运行 CUDA 样例。
 
-按[示例索引](README.md#0_introduction)，下一例从 [simpleSurfaceWrite.cu 的 main](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L118) 开始。跟到 [runTest](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L150) 创建数组和 surface，再从[核函数启动处](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L213)进入 [surfaceWriteKernel](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L76)，留意 `surf2Dwrite` 的横坐标为什么写成 `x * 4`。
+按[示例索引](README.md#0_introduction)，下一例是 `simpleTexture3D`。从 [simpleTexture3D.cpp 的 main](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L350) 跟到 [loadVolumeData](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L328)，再进入 [simpleTexture3D_kernel.cu 的 initCuda](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L86)。看到 [d_render 中的 tex3D](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L52) 时，对照分层纹理的整数层号，观察这里的 `w` 如何选择切片。
 
 **讲解习惯**　读完整示例时，从 `main()` 开始，沿调用顺序逐行讲。遇到新函数再进入定义，返回后接着调用点往下读。以前讲过的语句简述作用即可。指定了代码片段时优先回答当前问题。写注释遇到空间关系时，可以在对应代码旁附上离线 HTML 图的相对路径。
 
@@ -26,7 +26,8 @@
 | 已讨论并加注释 | [simpleTexture](knowledge.md#纹理坐标和双线性插值) 的纹理对象、围绕中心旋转、越界回绕和双线性插值。[两个像素的推导](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L133) 分别跟踪输出位置 `(300, 256)` 和 `(256, 256)`。 |
 | 已讨论并加注释 | [simpleLayeredTexture](knowledge.md#分层二维纹理) 的分层数组、行跨度、半像素偏移和逐层启动。对照[同一位置的五层结果](knowledge.md#同一位置换一层会变什么)，区分层内下标与输出数组下标。 |
 | 已讨论并加注释 | [simpleCubemapTexture](knowledge.md#立方体贴图) 的六面顺序、面内坐标和方向向量。[交互图](diagrams/simpleCubemapTexture.html)可切换面、拖动采样点并对照读写结果。 |
-| 已讨论并加注释 | [simplePitchLinearTexture](knowledge.md#行跨度和纹理回绕) 比较二维线性显存与 CUDA 数组的纹理读取。用[交互图](diagrams/simplePitchLinearTexture.html)切换行跨度，跟踪跨过右边界和下边界的线程。[自测](questions.md#行跨度和回绕寻址) |
+| 已确认理解并加注释 | [simplePitchLinearTexture](knowledge.md#行跨度和纹理回绕) 比较二维线性显存与 CUDA 数组的纹理读取。用[交互图](diagrams/simplePitchLinearTexture.html)切换行跨度，跟踪跨过右边界和下边界的线程。[自测](questions.md#行跨度和回绕寻址) |
+| 已讨论并加注释 | [simpleSurfaceWrite](knowledge.md#surface-和-texture-共用一个数组) 通过 Surface 写入 CUDA 数组，再通过 Texture 旋转采样。[交互图](diagrams/simpleSurfaceWrite.html)可改变四个线程写入的灰度，观察输出像素 `(300, 256)` 的变化。 |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
