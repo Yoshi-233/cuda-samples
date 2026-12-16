@@ -203,6 +203,26 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 </details>
 
+## 三维采样和像素缓冲区
+
+在[交互图](diagrams/simpleTexture3D.html)里保持 `w = 0.5`，从 Linear 切到 Point。输出像素 `(128, 128)` 对应哪个体素？PBO 的四个字节和写入偏移怎么变？
+
+<details>
+<summary>先选体素，再按小端字节序排列</summary>
+
+点采样对 `(0.25, 0.25, 0.5) × 32` 各分量向下取整，得到 `(8, 8, 16)`，读到的原始值为 115。输出从十六进制 `63 00 00 00` 变为 `73 00 00 00`，偏移仍是 `(128 × 512 + 128) × 4 = 262656` 字节。线程和输出位置都没变。[八个邻点的原始值](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L65)
+
+</details>
+
+[render](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L164) 和 [runAutoTest](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L379) 都把 `d_output` 传给同一个 `render_kernel`。为什么只有自动测试调用 `cudaFree(d_output)`？下一帧能直接复用上次得到的指针吗？
+
+<details>
+<summary>找出两条路径中分配缓冲区的 API</summary>
+
+交互模式由 GL 的 `glBufferData` 分配存储，CUDA 每帧映射后取指针，解除映射后就不能再用这个指针。下一次映射返回的地址可能不同。退出时先注销资源，再调用 `glDeleteBuffers`。自动测试由 `cudaMalloc` 分配，所以使用 `cudaFree`。[查看资源归属和同步顺序](knowledge.md#一块-pbo-由谁访问和释放)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
@@ -230,3 +250,4 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 | 面 0 必须是 +X 吗？十字展开图的排法也固定吗？ | [面号和展开方式](knowledge.md#面号和展开方式) |
 | 看向 +X 时，为什么上面是 +Y？六个分支里 `u、v` 的正负号怎样确定？ | [每个面的向右和向下](knowledge.md#每个面的向右和向下) |
 | Surface 写进去的数据，普通 Texture 能直接采样吗？实际在哪些场景会共用这张图？ | [共用同一个 CUDA 数组](knowledge.md#surface-和-texture-共用一个数组) 和[摄像头、图像模糊的例子](knowledge.md#什么时候直接写入数组) |
+| `simpleTexture3D.cpp` 和 `_kernel.cu` 怎样跨文件调用？GLUT 在何时触发绘制和清理？ | [跟踪一帧的调用顺序](knowledge.md#从两个文件跟踪一帧) 和 [OpenGL 如何读取 PBO](knowledge.md#一块-pbo-由谁访问和释放) |

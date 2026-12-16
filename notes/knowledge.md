@@ -346,3 +346,36 @@
 - **可分离高斯模糊**可以让第一遍横向滤波写入中间数组，第二遍从这个数组采样相邻行，完成纵向滤波并写到另一块输出。这样省去一次把线性中间结果搬到 CUDA 数组的拷贝。
 
 只上传现成图片时，[simpleTexture 的直接拷贝](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L256)更简单。已有符合要求的二维线性显存时，也可参考 [Pitch2D 纹理](#行跨度和纹理回绕)。[对照源码中的场景](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L321) · [自测](questions.md#surface-写入和纹理读取)
+
+## 三维纹理切片与 OpenGL 显示
+
+**一次上传 32 × 32 × 32 个体素，每帧画一张 512 × 512 的切片。** 输入保存在三维 CUDA 数组 `d_volumeArray`，占 32 KiB 的体素数据。交互模式下，输出写进 OpenGL 的像素缓冲对象（PBO），RGBA 每个分量一字节，共 1 MiB。同一帧共用一个深度坐标 `w`，所以二维网格就能为每个输出像素分配一个线程。
+
+### 从两个文件跟踪一帧
+
+[CMake](../cpp/0_Introduction/simpleTexture3D/CMakeLists.txt#L34) 把两个文件链接到同一程序。[跨文件声明](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L135) 的 `initCuda`、`render_kernel`、`setTextureFilterMode` 和 `cleanupCuda` 都是 CPU 函数。只有 [d_render](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L53) 在 GPU 上执行。
+
+| 触发时机 | simpleTexture3D.cpp | simpleTexture3D_kernel.cu |
+| --- | --- | --- |
+| 初始化 | [main](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L442) 调用 [initGL](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L357) 注册回调，[initGLBuffers](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L317) 建立输出，再由 [loadVolumeData](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L416) 读入原始数据 | [initCuda](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L128) 上传体数据，建立三维纹理 |
+| 窗口重绘 | GLUT 调用 [display](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L193)，进入 [render](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L164) 映射 PBO 并取得指针 | [render_kernel](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L178) 把这个指针和当前纹理句柄传给 [d_render](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L53) |
+| 显示结果 | 回到 [render 解除映射](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L187)，再由 [glDrawPixels](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L217) 将像素画进后缓冲，最后交换前后缓冲 | 下一帧仍从同一个三维数组取样 |
+| 改变切片或过滤方式 | [idle](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L229) 和 [keyboard](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L239) 可以改变 `w` 并请求重绘。空格暂停，`+`、`-` 步进，`f` 切换过滤 | 只有切换过滤模式时，才调用 [setTextureFilterMode](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L100) 重建纹理对象 |
+| 关闭窗口 | [cleanup](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L297) 必要时先解除映射，再注销 CUDA 资源、删除 GL 缓冲区 | [cleanupCuda](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L186) 先销毁纹理句柄，再释放输入数组 |
+
+### 从八个体素到一个红色像素
+
+用浏览器打开本地[交互图](diagrams/simpleTexture3D.html)。固定块 `(8, 8)` 的线程 `(0, 0)`，改变深度，观察参与采样的体素和右侧四个输出字节。
+
+1. [计算线程坐标](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L53) 得到 `x = y = 8 × 16 = 128`。除以输出宽高 512，得到 `u = v = 0.25`。
+2. [三线性过滤](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L65) 按输入尺寸和体素中心定位。`w = 0.5` 时坐标为 `(7.5, 7.5, 15.5)`。两个相邻切片上各有四个体素参与计算，层内平均值分别为 72.5 和 126，深度方向等权得到 99.25。对照[整数层号和连续深度](#同样的三个尺寸怎样区分层和深度)。
+3. [归一化读取](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L172) 返回约 `99.25 / 255`。[写入](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L95) 时乘回 255 并转为 `uint`，所以 `d_output[128 × 512 + 128]` 的值为 99。
+4. [GL 读取像素](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L217) 时，小端内存中从字节 262656 开始的 `63 00 00 00`（十六进制）对应 RGBA `(99, 0, 0, 0)`。未启用 Alpha 混合，画面显示红色。仓库参考文件在这里的四个字节与推算一致。
+
+### 一块 PBO 由谁访问和释放
+
+OpenGL 用 `pbo` 绑定缓冲区，CUDA 用 `cuda_pbo_resource` 管理注册关系。每帧 [Map 后获取的 d_output](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L171) 只在本次映射期间有效。映射保证先前的 GL 操作完成后，指定流的后续 CUDA 工作才开始。解除映射保证该流先前的写入完成后，后续 GL 工作才开始。实时处理摄像头图像时，这种方式可以省去每帧拷回 CPU 再上传给 GL 的步骤。[CUDA 图形互操作说明](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__INTEROP.html)
+
+绑定 `GL_PIXEL_UNPACK_BUFFER` 后，[`glDrawPixels` 的最后一个参数](https://docs.gl/gl2/glDrawPixels) 是 PBO 内的字节偏移。0 表示从头读取。[reshape 的正交投影](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L280) 和 `glRasterPos2i(0, 0)` 把绘制起点放在窗口左下角。PBO 提供像素，前后缓冲负责绘制和显示。
+
+[自动测试](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L379) 中的 `-file` 指定参考结果。程序跳过窗口，用 `cudaMalloc` 分配输出，完成后用 `cudaFree` 释放。这里还要留意[比较函数](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L399)会把 [4 字节按 float 读取](../Common/helper_image.h#L754)，而核函数写的是整数位模式。即使测试通过，也不能据此断定红色通道逐像素匹配。[自测](questions.md#三维采样和像素缓冲区)

@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>一个像素怎样从 CUDA 到达 OpenGL · simpleTexture3D</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f4f6f9, #10151c);
+    --paper: light-dark(white, #191f29);
+    --ink: light-dark(#172337, #edf1f8);
+    --muted: light-dark(#506078, #b4c2d4);
+    --line: light-dark(#d2dbe7, #425065);
+    --cuda: light-dark(#006c55, #63d7be);
+    --gl: light-dark(#1757ae, #92bfff);
+  }
+  * { box-sizing: border-box }
+  body {
+    margin: 0;
+    color: var(--ink);
+    background: var(--page);
+    font: 16px/1.6 system-ui, "Microsoft YaHei", sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  main { width: min(1080px, 94%); margin: clamp(14px, 3vw, 36px) auto }
+  h1, h2, p { margin: 0 }
+  h1 { font-size: clamp(22px, 3vw, 32px); margin: 6px 0 }
+  h2 { font-size: 19px; margin-bottom: 6px }
+  a, .gl { color: var(--gl) }
+  .cuda { color: var(--cuda) }
+  .hint { color: var(--muted); font-size: 14px }
+  code, output { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere }
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 16px 0 }
+  section { min-width: 0; padding: clamp(14px, 2vw, 24px); border: 1px solid var(--line); border-radius: 14px; background: var(--paper) }
+  .row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin: 12px 0 6px }
+  input, select { accent-color: var(--cuda); font: inherit }
+  input { width: 100%; margin: 0; min-height: 32px }
+  select { color: inherit; background: var(--paper); padding: 5px; border: 1px solid var(--line); border-radius: 6px }
+  #planes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0 }
+  table { width: 100%; border-spacing: 3px; text-align: center }
+  th { color: var(--muted); font-size: 13px; font-weight: 500 }
+  td { padding: 5px 1px; border-radius: 4px; background: var(--page) }
+  td.used { background: color-mix(in srgb, var(--cuda) 14%, var(--paper)); font-weight: 650; color: var(--cuda) }
+  .result { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line) }
+  .path { padding-left: 22px; margin: 12px 0 }
+  li { margin-bottom: 12px }
+  .bytes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin: 8px 0 }
+  .bytes span { background: var(--page); border-radius: 6px; text-align: center; padding: 5px }
+  .bytes code { display: block; font-size: 20px; font-weight: 600 }
+  #swatch { display: inline-block; width: 36px; height: 36px; border-radius: 6px; border: 1px solid var(--line) }
+  @media (max-width: 880px) { main { max-width: 600px } .panels { grid-template-columns: 1fr } }
+  @media (max-width: 420px) { #planes { gap: 4px } td { font-size: 14px } th { font-size: 12px } }
+</style>
+<main>
+  <div class="hint">
+    <a href="../../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp">simpleTexture3D.cpp</a> ·
+    <a href="../../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu">simpleTexture3D_kernel.cu</a>
+  </div>
+  <h1>一个像素怎样从 CUDA 到达 OpenGL</h1>
+  <p>跟踪块 (8, 8) 的线程 (0, 0)，它负责窗口像素 (128, 128)。拖动深度或切换过滤方式，观察哪些体素参与计算。</p>
+  <div class="panels">
+    <section>
+      <h2 class="cuda">三维纹理 · d_render</h2>
+      <p class="hint">输出坐标除以 512 后，u 和 v 都是 0.25。输入每个方向有 32 个体素，线性过滤时 X 和 Y 都是 7.5。</p>
+      <div class="row">
+        <label for="depth">深度 w　<output id="w" for="depth">0.50</output></label>
+        <select id="filter" aria-label="纹理过滤方式">
+          <option value="linear">Linear · 三线性</option>
+          <option value="point">Point · 点采样</option>
+        </select>
+      </div>
+      <input id="depth" type="range" min="0" max="100" value="50" step="1">
+      <div><output id="z"></output></div>
+      <div id="planes"></div>
+      <p class="hint">粗体标出参与采样的体素。每次沿深度移动 0.01，越过边界时在第 31 层和第 0 层之间回绕。</p>
+      <div class="result">
+        <output id="interpolation"></output><br>
+        <output id="voxel" class="cuda"></output>
+      </div>
+    </section>
+    <section>
+      <h2 class="gl">一帧的调用顺序 · display</h2>
+      <p class="hint">初始化时 initGLBuffers 已创建一个 1 MiB 的 PBO，并把它注册给 CUDA。下面每帧复用这个缓冲区。</p>
+      <ol class="path">
+        <li><b>映射</b>　<code>render()</code> 先 Map 再取指针。此时 CUDA 可以通过 <code>d_output</code> 写入，GL 要等解除映射。</li>
+        <li><b>写入</b>　<code>render_kernel()</code> 启动 <code>d_render</code>。采样值乘 255 后转为无符号整数。<br>
+          <output id="write" class="cuda"></output></li>
+        <li><b>解除映射</b>　回到 <code>render()</code> 执行 Unmap，保证先前的 CUDA 写入先于后续 GL 读取完成。</li>
+        <li><b>绘制</b>　回到 <code>display()</code>，<code>glDrawPixels</code> 从偏移 0 开始读。此像素从字节 262656 开始，按小端顺序显示十六进制。</li>
+      </ol>
+      <div class="bytes"><span>R<code id="red"></code></span><span>G<code>00</code></span><span>B<code>00</code></span><span>A<code>00</code></span></div>
+      <div class="row" aria-live="polite"><output id="rgba" class="gl"></output><span id="swatch" aria-hidden="true"></span></div>
+      <p class="hint">混合关闭，色块按 RGB 显示。画面写入后缓冲，glutSwapBuffers 交换前后缓冲。</p>
+    </section>
+  </div>
+  <footer class="hint">数据取自 Bucky.raw 的 32 个切片，每片只用 x、y 为 7 和 8 的四个字节。这里按数学公式推算，硬件插值精度可能导致细微差异。</footer>
+</main>
+<script>
+// 每层依次列出 (7,7)、(8,7)、(7,8)、(8,8)，原文件字节偏移为 z * 1024 + y * 32 + x。
+const planes = [
+  [1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1], [1, 2, 1, 2],
+  [2, 3, 2, 3], [5, 7, 5, 8], [11, 17, 13, 20], [25, 41, 32, 50],
+  [50, 90, 73, 121], [80, 144, 124, 180], [89, 167, 133, 180], [72, 162, 89, 169],
+  [53, 115, 49, 97], [42, 96, 31, 60], [43, 95, 28, 51], [63, 117, 44, 66],
+  [117, 181, 91, 115], [181, 204, 187, 183], [151, 43, 240, 176], [179, 189, 196, 195],
+  [119, 187, 102, 135], [61, 116, 50, 87], [38, 89, 33, 74], [27, 70, 30, 74],
+  [21, 51, 31, 70], [16, 33, 27, 56], [10, 19, 20, 35], [6, 10, 11, 19],
+  [3, 5, 6, 9], [2, 3, 3, 4], [1, 1, 2, 2], [1, 1, 1, 1]
+];
+const el = id => document.getElementById(id);
+const wrap = i => (i + 32) % 32;
+
+function draw() {
+  const w = el('depth').valueAsNumber / 100;
+  const linear = el('filter').value === 'linear';
+  const pos = w * 32 - 0.5;
+  const left = Math.floor(pos);
+  const t = linear ? pos - left : Math.floor(w * 32) - left;
+  el('w').textContent = w.toFixed(2);
+  el('z').textContent = linear ? 'Z = w × 32 − 0.5 = ' + pos.toFixed(2) : '取体素 (8, 8, ' + wrap(Math.floor(w * 32)) + ')';
+  el('planes').replaceChildren();
+  const values = [left, left + 1].map((rawIndex, k) => {
+    const index = wrap(rawIndex);
+    const p = planes[index];
+    const weight = k ? t : 1 - t;
+    const table = document.createElement('table');
+    table.innerHTML = `<caption>z = ${index} · ${Math.round(weight * 100)}%</caption>
+      <thead><tr><th></th><th>x=7</th><th>x=8</th></tr></thead>`;
+    const body = table.createTBody();
+    for (const y of [7, 8]) {
+      const row = body.insertRow();
+      const label = document.createElement('th');
+      label.scope = 'row';
+      label.textContent = 'y=' + y;
+      row.append(label);
+      for (const x of [7, 8]) {
+        const cell = row.insertCell();
+        cell.textContent = p[2 * (y - 7) + x - 7];
+        if (weight > 0 && (linear || (x === 8 && y === 8))) cell.className = 'used';
+      }
+    }
+    el('planes').append(table);
+    return linear ? p.reduce((sum, v) => sum + v, 0) / 4 : p[3];
+  });
+  const strength = values[0] * (1 - t) + values[1] * t;
+  const red = Math.trunc(strength);
+  const hex = red.toString(16).padStart(2, '0').toUpperCase();
+  el('interpolation').textContent = linear
+    ? `${values[0]} × ${(1 - t).toFixed(2)} + ${values[1]} × ${t.toFixed(2)} = ${Number(strength.toFixed(4))}`
+    : '原始值 ' + strength;
+  el('voxel').textContent = 'tex3D<float> ≈ ' + (strength / 255).toFixed(6);
+  el('write').textContent = 'd_output[65664] = ' + red;
+  el('red').textContent = hex;
+  el('rgba').textContent = 'RGBA = (' + red + ', 0, 0, 0)';
+  el('swatch').style.background = 'rgb(' + red + ', 0, 0)';
+}
+el('depth').addEventListener('input', draw);
+el('filter').addEventListener('change', draw);
+draw();
+</script>
+</html>

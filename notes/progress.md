@@ -4,11 +4,11 @@
 
 ## 下次从这里开始
 
-**2026-12-16 · 已讨论并注释 [simpleSurfaceWrite](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L176)。** 从 `main` 跟到 [runTest 的资源释放](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L393)，最后讨论了 [Surface 写入和 Texture 采样如何共用一张图](knowledge.md#surface-和-texture-共用一个数组)及摄像头处理、两遍滤波的用法。当前没有明确遗留的问题，行内字节偏移可用[自测](questions.md#surface-写入和纹理读取)复习。交互图用已有 PGM 数据推算，本次未编译或运行 CUDA 样例。
+**2026-12-16 · 已读完 [simpleTexture3D](knowledge.md#三维纹理切片与-opengl-显示)，学习者已确认理解。** 从两个文件跟踪一帧，最后读到 [cleanup](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L297) 调用 [cleanupCuda](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L186)。当前没有明确遗留的问题。已对照原始体数据和参考文件核对像素 `(128, 128)` 的推算，本次未编译或运行 CUDA 样例。
 
-按[示例索引](README.md#0_introduction)，下一例是 `simpleTexture3D`。从 [simpleTexture3D.cpp 的 main](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L350) 跟到 [loadVolumeData](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L328)，再进入 [simpleTexture3D_kernel.cu 的 initCuda](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L86)。看到 [d_render 中的 tex3D](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L52) 时，对照分层纹理的整数层号，观察这里的 `w` 如何选择切片。
+按[示例索引](README.md#0_introduction)，下一例是 `simpleCUDA2GL`。从 [main.cpp 的 generateCUDAImage](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L228) 看默认 PBO 路径，跟进 [launch_cudaProcess](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.cu#L61)，再回到 [glTexSubImage2D](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L259)。对照本例的 [glDrawPixels](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L217)，观察 CUDA 写完后，OpenGL 怎样使用这批像素。
 
-**讲解习惯**　读完整示例时，从 `main()` 开始，沿调用顺序逐行讲。遇到新函数再进入定义，返回后接着调用点往下读。以前讲过的语句简述作用即可。指定了代码片段时优先回答当前问题。写注释遇到空间关系时，可以在对应代码旁附上离线 HTML 图的相对路径。
+**讲解习惯**　优先回答指定的代码片段。读完整示例时按最容易理解的顺序选入口，多数可以从 `main()` 开始。涉及多个文件或回调时，可以先看数据流和关键对象，再沿一次调用走完，标明从哪里进入、返回到哪里。已讲过的语句简述作用即可。写注释遇到空间关系时，可以在对应代码旁附上离线 HTML 图的相对路径。
 
 ## 已有记录
 
@@ -28,6 +28,7 @@
 | 已讨论并加注释 | [simpleCubemapTexture](knowledge.md#立方体贴图) 的六面顺序、面内坐标和方向向量。[交互图](diagrams/simpleCubemapTexture.html)可切换面、拖动采样点并对照读写结果。 |
 | 已确认理解并加注释 | [simplePitchLinearTexture](knowledge.md#行跨度和纹理回绕) 比较二维线性显存与 CUDA 数组的纹理读取。用[交互图](diagrams/simplePitchLinearTexture.html)切换行跨度，跟踪跨过右边界和下边界的线程。[自测](questions.md#行跨度和回绕寻址) |
 | 已讨论并加注释 | [simpleSurfaceWrite](knowledge.md#surface-和-texture-共用一个数组) 通过 Surface 写入 CUDA 数组，再通过 Texture 旋转采样。[交互图](diagrams/simpleSurfaceWrite.html)可改变四个线程写入的灰度，观察输出像素 `(300, 256)` 的变化。 |
+| 已确认理解并加注释 | [simpleTexture3D](knowledge.md#三维纹理切片与-opengl-显示) 的三线性插值、跨文件调用、PBO 映射与 GL 双缓冲显示。[交互图](diagrams/simpleTexture3D.html)可切换深度和过滤方式，查看输出字节。[自测](questions.md#三维采样和像素缓冲区) |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
