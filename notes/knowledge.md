@@ -379,3 +379,40 @@ OpenGL 用 `pbo` 绑定缓冲区，CUDA 用 `cuda_pbo_resource` 管理注册关�
 绑定 `GL_PIXEL_UNPACK_BUFFER` 后，[`glDrawPixels` 的最后一个参数](https://docs.gl/gl2/glDrawPixels) 是 PBO 内的字节偏移。0 表示从头读取。[reshape 的正交投影](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L280) 和 `glRasterPos2i(0, 0)` 把绘制起点放在窗口左下角。PBO 提供像素，前后缓冲负责绘制和显示。
 
 [自动测试](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L379) 中的 `-file` 指定参考结果。程序跳过窗口，用 `cudaMalloc` 分配输出，完成后用 `cudaFree` 释放。这里还要留意[比较函数](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L399)会把 [4 字节按 float 读取](../Common/helper_image.h#L754)，而核函数写的是整数位模式。即使测试通过，也不能据此断定红色通道逐像素匹配。[自测](questions.md#三维采样和像素缓冲区)
+
+## CUDA 生成图像与 OpenGL 纹理
+
+先读 [display](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L422) 的两次调用。第一步 [generateCUDAImage](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L269) 生成像素并更新纹理，第二步 [displayImage](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L344) 把整张纹理贴在全屏四边形上。上一例 [simpleTexture3D](#一块-pbo-由谁访问和释放) 直接画 PBO 里的像素，这里得到的纹理还可以贴到场景中的模型上。
+
+### 一个线程写出的四个字节
+
+从 [CPU 启动函数](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.cu#L93) 进入 [cudaProcess](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.cu#L56)。在[离线交互图](diagrams/simpleCUDA2GL.html)中保留默认方向，跟踪窗口左下方的蓝色像素 `(37, 10)`。所有坐标和下标从 0 开始。
+
+1. 块 `(2, 0)` 中的线程 `(5, 10)` 得到列 `2 × 16 + 5 = 37`、行 `0 × 16 + 10 = 10`。线程只用坐标计算颜色，无须读入图片。
+2. [掩码 0x20](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.cu#L71) 检查二进制的第 5 位。`37 & 32 = 32`，`10 & 32 = 0`，得到 `c4 = (100, 0, 0, 0)`。这两位分别控制蓝色和红色，每 32 个像素切换一次。每个色块覆盖 `2 × 2` 个线程块。
+3. [传参顺序](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.cu#L87) 是 `c4.z, c4.y, c4.x`。[rgbToInt](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.cu#L46) 把 `(0, 0, 100)` 打包成 `0x00640000`，写到 `g_odata[10 × 512 + 37]`。下标 5157 对应字节偏移 20628。小端字节序为 `00 00 64 00`，按 RGBA 读出 `(0, 0, 100, 0)`。本例关闭混合，画面显示蓝色。
+
+### 映射缓冲区和映射纹理
+
+[USE_TEXSUBIMAGE2D](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L47) 在编译时选路径。常规显示都在 GPU 上交接像素。两条路径的核函数都写线性缓冲区，区别在于 CUDA 映射哪个 GL 对象，以及谁把缓冲区内容送进纹理。
+
+| 一帧中要找的操作 | 默认分支 | `#else` 分支 |
+| --- | --- | --- |
+| 初始化时注册一次 | GL 创建 PBO 和 `GL_RGBA8` 纹理，CUDA [注册 PBO](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L201) | GL 创建整数纹理，CUDA [注册纹理](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L552)并[另申请 1 MiB 显存](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L729) |
+| 核函数往哪里写 | [映射 PBO 并取得设备指针](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L278) | [直接使用 cuda_dest_resource](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L286) |
+| 谁更新纹理 | [解除映射](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L307)后，GL 从 PBO 读取，用 [glTexSubImage2D](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L315) 更新纹理 | CUDA [映射纹理并取得第 0 层、第 0 级的数组句柄](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L324)，用 [cudaMemcpyToArray](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L336) 拷贝 1 MiB，再解除映射 |
+| 蓝色通道的 100 怎样变为约 0.392157 | `GL_RGBA8` 采样时自动归一化 | [片段着色器](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L238) 用 `usampler2D` 取得整数，手动除以 255 |
+
+同样写 `NULL`，含义取决于当时的 GL 绑定。[创建纹理](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L543)时尚未绑定像素解包缓冲区，表示不提供初始数据。[更新纹理](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L309)前绑定了 PBO，末尾的 `NULL` 表示从缓冲区的字节偏移 0 开始读取。[glTexSubImage2D 参数说明](https://docs.gl/gl2/glTexSubImage2D)
+
+每帧 Map 后，指定流的后续 CUDA 工作要等先前 GL 操作完成。Unmap 后，后续 GL 工作要等该流先前的 CUDA 写入完成。映射取得的指针或数组句柄只在本次映射期间有效。[退出清理](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L618)时要区分 `cudaFree` 释放的独立显存和 GL 管理的纹理。原例 `#else` 分支在删除纹理前少了对 `cuda_tex_result_resource` 的显式注销。[CUDA 图形互操作说明](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__INTEROP.html)
+
+### 顶点位置和 UV 原点
+
+**先看顶点投影到哪里，再看这个顶点配了哪组 UV。** 默认分支的 [glOrtho](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L354) 把相机坐标变到裁剪空间。顶点 `(-1, -1, 0.5)` 对应裁剪坐标 `(-1, -1, -0.5, 1)`，将 xyz 除以 w 得到 NDC `(-1, -1, -0.5)`。[视口变换](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L371)将 NDC 的左下角映射到窗口边界 `(0, 0)`，中心映射到 `(256, 256)`。另一分支的[顶点着色器](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L229)直接输出 `gl_Vertex`，NDC 的 z 为 `+0.5`，xy 相同。
+
+[四对顶点与 UV](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L383) 中，第一对把 `(u, v) = (0, 0)` 贴到左下角。顶点着色器把 UV 写进 [`gl_TexCoord[0].xy`](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L232)，光栅化时插值。这里的 0 选择第 0 组坐标。[`glUniform1i(id, 0)`](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L379) 里的 0 选择采样器要读的纹理单元。
+
+窗口和纹理都是 512 × 512 时，窗口像素 `(37, 10)` 的中心是 `(37.5, 10.5)`。插值得到 `UV = (37.5/512, 10.5/512)`，最近点采样读到纹素 `(37, 10)`。在[交互图](diagrams/simpleCUDA2GL.html)里只把四角的 v 改成 `1 − v`，同一个窗口像素就会读到 `(37, 501)`，颜色从蓝变紫。
+
+另一个容易混淆的翻转发生在[保存 PPM](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L454) 时。[保存函数](../Common/rendercheck_gl.h#L192)反转行序，所以原画面从下数第 10 行的蓝色像素保存在文件从上数第 501 行。这里仅改变文件行序，窗口中的颜色保持原样。[自测](questions.md#从窗口反查纹素和线程)

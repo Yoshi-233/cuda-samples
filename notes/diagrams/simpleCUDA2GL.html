@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>从窗口像素反查 CUDA 线程 · simpleCUDA2GL</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f4f6f9, #10151c);
+    --paper: light-dark(white, #191f29);
+    --ink: light-dark(#172337, #edf1f8);
+    --muted: light-dark(#506078, #bcc7d6);
+    --line: light-dark(#d2dbe7, #425065);
+    --cuda: light-dark(#006c55, #63d7be);
+    --gl: light-dark(#1757ae, #92bfff);
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.55 system-ui, "Microsoft YaHei", sans-serif; font-variant-numeric: tabular-nums }
+  main { width: min(1060px, 94%); margin: clamp(14px, 3vw, 36px) auto }
+  h1, h2, p, dl, dd { margin: 0 }
+  h1 { font-size: clamp(22px, 3vw, 32px); margin: 6px 0 }
+  h2 { font-size: 18px; margin-bottom: 8px }
+  a, .gl { color: var(--gl) }
+  .cuda { color: var(--cuda) }
+  nav, footer, .hint, .corners, dt { color: var(--muted); font-size: 14px }
+  code, output, dd { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere }
+  .panels { display: grid; grid-template-columns: 4fr 5fr; gap: 16px; margin: 16px 0 }
+  section { min-width: 0; padding: clamp(14px, 2vw, 24px); border: 1px solid var(--line); border-radius: 14px; background: var(--paper) }
+  .view { max-width: 360px; margin: auto }
+  .corners, .bar, dl div { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap }
+  .corners { font-size: 13px; margin: 6px 0; line-height: 1.45 }
+  .corners span:last-child, dd { text-align: right }
+  .corners b { font-weight: 600; color: var(--gl) }
+  svg { display: block; width: 100%; overflow: visible }
+  input, select { accent-color: var(--cuda); font: inherit; margin: 0 }
+  select { background: var(--paper); color: var(--ink); padding: 5px; border: 1px solid var(--line); border-radius: 6px; max-width: 100% }
+  input[type="range"] { width: 100%; display: block; min-height: 32px }
+  .toggle { display: flex; gap: 8px; align-items: center; min-height: 40px }
+  input[type="checkbox"] { width: 17px; height: 17px }
+  .sliders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 14px }
+  .step { margin: 14px 0; border-top: 1px solid var(--line); padding-top: 14px }
+  dl div { padding: 4px 0 }
+  .formula { border-radius: 7px; padding: 9px 12px; background: var(--page); margin: 8px 0 }
+  #swatch { display: inline-block; vertical-align: middle; width: 24px; height: 24px; margin-right: 6px; border-radius: 5px; border: 1px solid var(--line) }
+  @media (max-width: 820px) { .panels { grid-template-columns: 1fr } main { max-width: 560px } }
+  @media (max-width: 420px) { .sliders { gap: 8px } .corners { font-size: 12px } dd { font-size: 14px } }
+</style>
+<main>
+  <nav><a href="../../cpp/0_Introduction/simpleCUDA2GL/main.cpp">main.cpp</a> ·
+    <a href="../../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.cu">simpleCUDA2GL.cu</a></nav>
+  <h1>窗口里的这个点，是哪个 CUDA 线程画的？</h1>
+  <p>先固定窗口像素 (37, 10)，翻转 V 看它采到哪一行。再换一条显示路径，观察颜色在哪里除以 255。</p>
+  <div class="panels">
+    <section>
+      <h2 class="gl">窗口与四个顶点</h2>
+      <p class="hint">黑色与彩色方格各占 32 × 32 像素。四角标出顶点的 NDC 和对应的 UV，黄圈标出窗口像素。</p>
+      <div class="view">
+        <div class="corners">
+          <span>NDC (−1, 1)<br><b id="tl"></b></span>
+          <span>NDC (1, 1)<br><b id="tr"></b></span>
+        </div>
+        <svg viewBox="0 0 512 512" role="img" aria-label="按 CUDA 颜色公式绘制的窗口，横坐标向右，纵坐标向上">
+          <defs>
+            <pattern id="tiles" width="64" height="64" patternUnits="userSpaceOnUse">
+              <rect width="32" height="32"/>
+              <rect x="32" width="32" height="32"/>
+              <rect y="32" width="32" height="32"/>
+              <rect x="32" y="32" width="32" height="32"/>
+            </pattern>
+          </defs>
+          <rect width="512" height="512" fill="url(#tiles)" shape-rendering="crispEdges"/>
+          <g id="marker" stroke="#ffe36b" stroke-width="3" fill="none">
+            <circle r="10"/><path d="M-18 0H-7 M7 0H18 M0 -18V-7 M0 7V18"/>
+          </g>
+        </svg>
+        <div class="corners">
+          <span><b id="bl"></b><br>NDC (−1, −1)</span>
+          <span><b id="br"></b><br>NDC (1, −1)</span>
+        </div>
+      </div>
+      <div class="sliders">
+        <label>窗口 x　<output id="wx" for="x"></output><input id="x" type="range" min="0" max="511" value="37"></label>
+        <label>窗口 y　<output id="wy" for="y"></output><input id="y" type="range" min="0" max="511" value="10"></label>
+      </div>
+      <label class="toggle"><input id="flip" type="checkbox">四个角都改用 1 − v</label>
+      <p id="origin" class="hint"></p>
+    </section>
+    <section>
+      <div class="bar">
+        <label for="route">显示路径</label>
+        <select id="route">
+          <option value="pbo">默认 · 映射 PBO</option>
+          <option value="image">#else · 映射 GL 纹理</option>
+        </select>
+      </div>
+      <div class="step">
+        <h2 class="gl">从像素中心找到纹素</h2>
+        <p id="projection" class="hint"></p>
+        <dl>
+          <div><dt>像素中心</dt><dd id="center"></dd></div>
+          <div><dt>插值后的 UV</dt><dd id="uv"></dd></div>
+          <div><dt>GL_NEAREST 取到的纹素</dt><dd id="texel"></dd></div>
+        </dl>
+      </div>
+      <div class="step">
+        <h2 class="cuda">找到生成这个像素的线程</h2>
+        <dl>
+          <div><dt>blockIdx / threadIdx</dt><dd id="thread"></dd></div>
+          <div><dt>与 0x20 按位与</dt><dd id="mask"></dd></div>
+          <div><dt>c4 的四个分量</dt><dd id="c4"></dd></div>
+        </dl>
+        <div class="formula"><code id="packed"></code></div>
+        <p class="hint" id="offset"></p>
+      </div>
+      <div class="step">
+        <h2 class="gl">从显存读到屏幕</h2>
+        <p id="copy"></p>
+        <div class="formula"><code id="sample"></code></div>
+        <p class="bar" aria-live="polite"><span><span id="swatch"></span><b id="name"></b></span><output id="rgba"></output></p>
+      </div>
+    </section>
+  </div>
+  <footer>按源码公式推算。窗口和纹理均为 512 × 512，坐标从 0 开始。Alpha 为 0，未启用混合，按 RGB 显示。切换仅用于对照，源码在编译时选择路径。</footer>
+</main>
+<script>
+  const el = id => document.getElementById(id);
+  const put = (id, text) => { el(id).textContent = text; };
+  const pair = (a, b) => '(' + a + ', ' + b + ')';
+  const hex = (value, digits) => value.toString(16).padStart(digits, '0');
+  const channel = n => (n & 0x20) ? 100 : 0;
+  const color = (x, y) => 'rgb(' + channel(y) + ', 0, ' + channel(x) + ')';
+
+  function draw() {
+    const x = el('x').valueAsNumber, y = el('y').valueAsNumber;
+    const flip = el('flip').checked, pbo = el('route').value === 'pbo';
+    const u = (x + 0.5) / 512, v = flip ? 1 - (y + 0.5) / 512 : (y + 0.5) / 512;
+    const tx = Math.floor(u * 512), ty = Math.floor(v * 512);
+    put('wx', x);
+    put('wy', y);
+    put('origin', flip ? 'UV 原点在左上角。现在读第 511 − y 行。' : '源码把 UV 原点贴在左下角。现在读第 y 行。');
+    for (const [id, a, b] of [['tl',0,1], ['tr',1,1], ['bl',0,0], ['br',1,0]]) {
+      put(id, 'UV ' + pair(a, flip ? 1 - b : b));
+    }
+    // SVG 从上往下编号。取 64 × 64 周期内四块的代表点，依照 OpenGL 的窗口方向着色。
+    document.querySelectorAll('#tiles rect').forEach(tile => {
+      const row = Number(tile.getAttribute('y'));
+      tile.setAttribute('fill', color(Number(tile.getAttribute('x')), flip ? row : 63 - row));
+    });
+    el('marker').setAttribute('transform', 'translate(' + (x + 0.5) + ' ' + (511.5 - y) + ')');
+    put('projection', pbo ? '固定管线用 glOrtho 投影。左下顶点的 NDC 为 (−1, −1, −0.5)。'
+                          : '顶点着色器直接输出 gl_Vertex。左下顶点的 NDC 为 (−1, −1, 0.5)。');
+    put('center', pair(x + 0.5, y + 0.5));
+    put('uv', pair((tx + 0.5) + '/512', (ty + 0.5) + '/512'));
+    put('texel', pair(tx, ty));
+    put('thread', pair(tx >> 4, ty >> 4) + ' / ' + pair(tx & 15, ty & 15));
+    put('mask', 'x → ' + (tx & 32) + '，y → ' + (ty & 32));
+    const r = channel(ty), b = channel(tx), index = ty * 512 + tx;
+    put('c4', '(' + [b, 0, r, 0].join(', ') + ')');
+    put('packed', 'g_odata[' + index + '] = 0x' + hex((b << 16) | r, 8));
+    put('offset', '线性缓冲区偏移 ' + (index * 4) + ' 字节。小端 RGBA 为 ' + hex(r, 2) + ' 00 ' + hex(b, 2) + ' 00。');
+    put('copy', pbo ? 'CUDA 写 PBO 并解除映射。GL 用 glTexSubImage2D 更新 RGBA8 纹理，采样时自动归一化。'
+                    : 'CUDA 写线性显存，映射纹理，用 cudaMemcpyToArray 拷入并解除映射。片段着色器读取整数再归一化。');
+    const normalized = n => n ? (n / 255).toFixed(6) : '0';
+    const rgb = '(' + [normalized(r), 0, normalized(b)].join(', ') + ')';
+    put('sample', (pbo ? 'RGBA8 采样的 RGB' : '整数 RGB ÷ 255') + ' ≈ ' + rgb);
+    el('swatch').style.background = color(tx, ty);
+    put('name', r ? (b ? '紫色' : '红色') : (b ? '蓝色' : '黑色'));
+    put('rgba', 'RGBA (' + [r, 0, b, 0].join(', ') + ')');
+  }
+  for (const id of ['x', 'y', 'flip', 'route']) el(id).addEventListener('input', draw);
+  draw();
+</script>
+</html>

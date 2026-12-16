@@ -223,6 +223,35 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 </details>
 
+## 从窗口反查纹素和线程
+
+在[交互图](diagrams/simpleCUDA2GL.html)里保留窗口像素 `(37, 10)`，只勾选四个角都改用 `1 − v`。现在是哪一个线程生成了这个位置显示的颜色？四边形左下角在窗口中的位置会变吗？
+
+<details>
+<summary>先算纹素行号，再除以块高</summary>
+
+新 v 为 `1 − 10.5/512 = 501.5/512`，最近点采样读到纹素 `(37, 501)`。`37 = 2 × 16 + 5`，`501 = 31 × 16 + 5`，所以是块 `(2, 31)` 的线程 `(5, 5)`。它写入下标 `501 × 512 + 37 = 256549`。两个坐标的第 5 位都是 1，红、蓝各为 100，显示紫色。只改 UV 时顶点位置不变，四边形左下角仍在窗口边界 `(0, 0)`。[对照顶点与 UV](knowledge.md#顶点位置和-uv-原点)
+
+</details>
+
+在 [generateCUDAImage](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L269) 的 `#else` 分支中，如果已经拿到 `texture_ptr`，此时纹理里有本帧的颜色了吗？能否直接用 `texture_ptr[5157]` 读取像素？
+
+<details>
+<summary>区分取得访问权限与拷贝数据</summary>
+
+此时核函数的输出目标是 `cuda_dest_resource`。取到 `texture_ptr` 只获得本次映射的 CUDA 数组句柄，不能用普通指针下标读取。随后 `cudaMemcpyToArray` 才把线性显存中的像素拷入纹理，解除映射后 GL 可以使用它。[两种资源的交接顺序](knowledge.md#映射缓冲区和映射纹理)
+
+</details>
+
+[`gl_TexCoord[0].xy`](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L232) 与 [`glUniform1i(id, 0)`](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L379) 都有一个 0。如果换用纹理单元 1，还能继续用第 0 组 UV 吗？
+
+<details>
+<summary>区分采样坐标与纹理来源</summary>
+
+可以。第一个 0 选第 0 组纹理坐标，第二个 0 让采样器从纹理单元 0 读取。将目标纹理绑定到单元 1，并把采样器的值设为 1，仍能用原来的第 0 组 UV 决定采样位置。[着色器如何传递 UV](knowledge.md#顶点位置和-uv-原点)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
@@ -251,3 +280,5 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 | 看向 +X 时，为什么上面是 +Y？六个分支里 `u、v` 的正负号怎样确定？ | [每个面的向右和向下](knowledge.md#每个面的向右和向下) |
 | Surface 写进去的数据，普通 Texture 能直接采样吗？实际在哪些场景会共用这张图？ | [共用同一个 CUDA 数组](knowledge.md#surface-和-texture-共用一个数组) 和[摄像头、图像模糊的例子](knowledge.md#什么时候直接写入数组) |
 | `simpleTexture3D.cpp` 和 `_kernel.cu` 怎样跨文件调用？GLUT 在何时触发绘制和清理？ | [跟踪一帧的调用顺序](knowledge.md#从两个文件跟踪一帧) 和 [OpenGL 如何读取 PBO](knowledge.md#一块-pbo-由谁访问和释放) |
+| 为什么本例的 `(-1, -1)` 在左下角，UV 原点也恰好贴在那里？NDC 之前是什么坐标？ | [相机坐标、裁剪坐标、NDC 和 UV](knowledge.md#顶点位置和-uv-原点) |
+| 同一个 CUDA 核函数怎样分别配合 PBO 与映射纹理？为什么只有一条路径手动除以 255？ | [两条显示路径的对照](knowledge.md#映射缓冲区和映射纹理) |
