@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-17 · 已掌握并注释 [cudaOpenMP](knowledge.md#主机线程选卡和数组分段)。** 从 [main](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L65) 的 OpenMP 并行区跟到[回传分段结果](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L181)和 [correctResult](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L54)。按两张卡、两个主机线程推算，GPU 1 中块 1 的线程 5 将 `a[8325]` 从 8325 加到 8328。已核对分段和下标公式，未编译或运行样例。
+**2026-12-17 · 已讲解并注释 [simpleMPI](knowledge.md#按进程分发数据和汇总局部和)。** 从 [main](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L63) 的数据分发跟到 [GPU 逐元素开平方](../cpp/0_Introduction/simpleMPI/simpleMPI.cu#L55)、[CPU 局部求和](../cpp/0_Introduction/simpleMPI/simpleMPI.cu#L117)和 [MPI_Reduce](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L139)，最后读到[计算平均值](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L143)与 [MPI_Finalize](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L150)。已按两个进程核对下标和算例，未编译或运行样例。
 
-目前没有明确遗留问题。下一例从 [simpleMPI.cpp 的 main](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L61) 开始，先看 [MPI 进程总数和编号](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L73)，再跟一段数据从 [MPI_Scatter](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L92) 到 [computeGPU](../cpp/0_Introduction/simpleMPI/simpleMPI.cu#L70)，最后看 [MPI_Reduce](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L106) 汇总了什么。
+目前没有明确遗留问题。按示例索引，下一例进入 `1_Utilities`，从 [deviceQuery.cpp 的 main](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L66) 开始。先看 [cudaGetDeviceCount](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L75) 如何返回可见设备数，再看 [cudaGetDeviceProperties](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L96) 读出的属性怎样对应前面用过的线程块限制和 SM 数量。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -45,6 +45,7 @@
 | 已讨论并加注释 | [simpleP2P](knowledge.md#跨卡拷贝和远端读取) 用 UVA 判断拷贝方向，用 P2P 让核函数直接读取另一张卡上的输入。[交互图](../cpp/0_Introduction/simpleP2P/simpleP2P.html) · [自测](questions.md#谁在读另一张卡的显存) |
 | 已讨论并加注释 | [simpleIPC](knowledge.md#跨进程共享显存和事件) 通过主机共享内存传递 CUDA 句柄，区分子进程提交工作和 GPU 完成写入。[自测](questions.md#进程屏障和跨进程事件) |
 | 已掌握并加注释 | [cudaOpenMP](knowledge.md#主机线程选卡和数组分段) 用 OpenMP 让每个主机线程选卡、分配显存并处理自己的数组段，区分单段回传和所有线程汇合。[自测](questions.md#主机线程和分段下标) |
+| 已讨论并加注释 | [simpleMPI](knowledge.md#按进程分发数据和汇总局部和) 用两个进程追踪原始数组下标 2560773，区分 GPU 开平方、CPU 局部求和和进程间归约。[自测](questions.md#进程编号和局部和) |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证

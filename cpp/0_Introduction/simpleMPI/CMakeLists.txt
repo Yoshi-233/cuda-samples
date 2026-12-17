@@ -15,9 +15,11 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# 查找 MPI 的头文件和库。未找到时跳过本例，下面的 else 会打印原因。
 find_package(MPI)
 
 if(${MPI_FOUND})
+    # 将负责进程通信的 .cpp 和包含 CUDA 计算的 .cu 编译成同一个程序，供各进程执行。
     add_executable(simpleMPI simpleMPI.cpp simpleMPI.cu)
     target_compile_options(simpleMPI PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
     target_compile_features(simpleMPI PRIVATE cxx_std_17 cuda_std_17)

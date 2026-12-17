@@ -932,3 +932,23 @@ PTX 是虚拟指令集，SASS 是目标 GPU 机器码的汇编表示。这次 [t
 4. [并行区结束](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L185)时，CPU 线程在隐式屏障汇合。各段都已回传，主线程可以直接[检查整个数组](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L197)，无需拼接结果。
 
 [块数公式](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L169)使用整数除法，核函数没有处理尾部。完整覆盖要求 `n` 能被 `128 × 实际 CPU 线程数` 整除。按默认配置每卡一个线程时每段 64 块，改成每卡两个线程时每段 32 块。实际分工可以对照[每个线程打印的编号和设备号](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L157)。[自测](questions.md#主机线程和分段下标)
+
+## 按进程分发数据和汇总局部和
+
+[simpleMPI.cpp 的 main](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L63) 在每个进程里各执行一次。[commSize 和 commRank](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L84) 分别表示通信器内的进程总数和当前进程编号。假设有两个进程，它们的 `commSize` 都是 2，`commRank` 分别是 0 和 1。源码打印的 `nodes` 统计进程数，两个进程可以在同一台机器上。
+
+[每个进程的输入长度](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L72)固定为 `10000 × 256 = 2560000` 个 float。只有 rank 0 [创建完整数组](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L97)，每个进程都[创建自己的接收数组](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L103)。两个进程都调用下面两个集合通信接口。
+
+| 接口 | 每个进程参与的数据量 | rank 0 的职责 |
+| --- | --- | --- |
+| [MPI_Scatter](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L116) | 每个进程接收 2560000 个 float，包括 rank 0 自己 | 将 5120000 个元素按 rank 顺序分成两段。其他进程的发送指针可以为 `NULL`。[发送缓冲区与计数](https://docs.open-mpi.org/en/main/man-openmpi/man3/MPI_Scatter.3.html) |
+| [MPI_Reduce](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L139) | 每个进程贡献 1 个 float，即本地的 `sumNode` | 用 `MPI_SUM` 汇总，只有 rank 0 的 `sumRoot` 保存最终结果。[归约和接收缓冲区](https://docs.open-mpi.org/en/main/man-openmpi/man3/MPI_Reduce.3.html) |
+
+### 从原始下标到段内下标
+
+1. 假设原始 `dataRoot[2560773]` 为 0.25。rank 1 的起点是 2560000，分发后这个数位于它的 `dataNode[773]`。根进程从阻塞式分发返回后就能[释放完整数组](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L121)。
+2. [computeGPU](../cpp/0_Introduction/simpleMPI/simpleMPI.cu#L79) 把本段数据[上传到显存](../cpp/0_Introduction/simpleMPI/simpleMPI.cu#L100)。[块 3 的线程 5](../cpp/0_Introduction/simpleMPI/simpleMPI.cu#L62) 算出 `tid = 3 × 256 + 5 = 773`，读取 `input[773]`，把平方根 0.5 写入 `output[773]`。
+3. [拷回主机](../cpp/0_Introduction/simpleMPI/simpleMPI.cu#L109)后，rank 1 的 `dataNode[773]` 变成 0.5。[sum](../cpp/0_Introduction/simpleMPI/simpleMPI.cu#L117) 虽然定义在 `.cu` 文件中，仍由 CPU 累加本段结果。每个进程只需交出一个局部和。
+4. rank 0 把总和[除以全部元素数](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L143)，得到所有平方根的平均值。原例[打印 PASSED](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L154) 前没有和数值参考结果比较。
+
+前一例 [cudaOpenMP 显式选卡](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L154)。本例没有调用 `cudaSetDevice`，每个进程默认使用自己可见的设备 0。同机进程若看到相同的设备列表，可能共用同一张 GPU。[CUDA 默认设备](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html) · [自测](questions.md#进程编号和局部和)

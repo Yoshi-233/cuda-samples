@@ -526,6 +526,26 @@ CPU 线程 0 从[设备到主机的拷贝](../cpp/0_Introduction/cudaOpenMP/cuda
 
 </details>
 
+## 进程编号和局部和
+
+两个进程使用同样的网格，块 3 的线程 5 都得到 `tid = 773`。它们会处理原数组里的同一个数吗？rank 1 一定在 GPU 1 上执行吗？
+
+<details>
+<summary>先看接收数组的起点，再看是否选卡</summary>
+
+rank 0 处理原数组下标 773，rank 1 处理下标 `2560000 + 773 = 2560773`。MPI 已经分好段。源码没有按 rank 选卡，同一台机器上的两个进程可能都使用 GPU 0。[跟踪段内下标](knowledge.md#从原始下标到段内下标)
+
+</details>
+
+假设 rank 0 收到的 256 万个数全是 0.25，rank 1 收到的 256 万个数全是 1。[MPI_Reduce](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L139) 的计数为什么是 1？最后输出的平均值是多少？
+
+<details>
+<summary>分别算平方根、局部和与平均值</summary>
+
+GPU 开平方后两段的元素分别为 0.5 和 1。每个进程的 CPU 已经把整段累加为一个 float，局部和分别为 1280000 和 2560000。归约得到 3840000，最后除以 5120000 得到 0.75。[对照分发和归约的计数](knowledge.md#按进程分发数据和汇总局部和)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
