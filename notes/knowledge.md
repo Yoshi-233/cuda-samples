@@ -186,7 +186,7 @@
 
 第 0 列的中心在距左边界**半个像素**处。第 x 列中心的 U 是 `(x + 0.5) / width`。反推参与[双线性插值](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L133)的邻点时，先算 `X = U * width - 0.5` 和 `Y = V * height - 0.5`。上例得到约 `(294.1136, 276.5947)`，因此要取第 294、295 列和第 276、277 行。小数部分决定向右和向下的插值权重。
 
-换成[输出中心点](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L143)，UV 恰好是 `(0.5, 0.5)`，换算后 `X = Y = 255.5`。原图四个相邻灰度为 196、196、194、196，各占四分之一，平均得到 195.5。GPU 写入约 `195.5 / 255`，[保存为 PGM](../Common/helper_image.h#L109) 时转成 8 位灰度 195。重新读入后，[逐像素比较](../Common/helper_image.h#L518) 使用的是 `195 / 255`。
+换成[输出中心点](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L143)，UV 恰好是 `(0.5, 0.5)`，换算后 `X = Y = 255.5`。原图四个相邻灰度为 196、196、194、196，各占四分之一，平均得到 195.5。GPU 写入约 `195.5 / 255`，[保存为 PGM](../Common/helper_image.h#L112) 时转成 8 位灰度 195。重新读入后，[逐像素比较](../Common/helper_image.h#L525) 使用的是 `195 / 255`。
 
 ## 分层二维纹理
 
@@ -318,7 +318,7 @@
 
 每条路径都用原输入执行 100 次，输出反复覆盖。事件只包住核函数循环。单次有效读写量为两张图共 32 MiB，单次采样量为 4194304 个纹素。分别除以单次平均耗时，再换算成 [GB/s](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L374) 和 [Mpix/s](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L381)。
 
-[本例的校验参数](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L333)需要结合 [compareData 的实现](../Common/helper_image.h#L518)看。逐元素比较要求绝对误差为 0，整体通过的条件是错误元素占比小于 15%。只看最终的 `OK` 无法断定所有元素都相同。[行跨度和回绕寻址自测](questions.md#行跨度和回绕寻址)
+[本例的校验参数](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L333)需要结合 [compareData 的实现](../Common/helper_image.h#L525)看。逐元素比较要求绝对误差为 0，整体通过的条件是错误元素占比小于 15%。只看最终的 `OK` 无法断定所有元素都相同。[行跨度和回绕寻址自测](questions.md#行跨度和回绕寻址)
 
 ## Surface 和 Texture 共用一个数组
 
@@ -380,7 +380,7 @@ OpenGL 用 `pbo` 绑定缓冲区，CUDA 用 `cuda_pbo_resource` 管理注册关�
 
 绑定 `GL_PIXEL_UNPACK_BUFFER` 后，[`glDrawPixels` 的最后一个参数](https://docs.gl/gl2/glDrawPixels) 是 PBO 内的字节偏移。0 表示从头读取。[reshape 的正交投影](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L280) 和 `glRasterPos2i(0, 0)` 把绘制起点放在窗口左下角。PBO 提供像素，前后缓冲负责绘制和显示。
 
-[自动测试](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L379) 中的 `-file` 指定参考结果。程序跳过窗口，用 `cudaMalloc` 分配输出，完成后用 `cudaFree` 释放。这里还要留意[比较函数](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L399)会把 [4 字节按 float 读取](../Common/helper_image.h#L754)，而核函数写的是整数位模式。即使测试通过，也不能据此断定红色通道逐像素匹配。[自测](questions.md#三维采样和像素缓冲区)
+[自动测试](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L379) 中的 `-file` 指定参考结果。程序跳过窗口，用 `cudaMalloc` 分配输出，完成后用 `cudaFree` 释放。这里还要留意[比较函数](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L399)会把 [4 字节按 float 读取](../Common/helper_image.h#L764)，而核函数写的是整数位模式。即使测试通过，也不能据此断定红色通道逐像素匹配。[自测](questions.md#三维采样和像素缓冲区)
 
 ## CUDA 生成图像与 OpenGL 纹理
 
@@ -819,3 +819,34 @@ Turing 每个 SM 有 4 个 warp 调度器。如果某条指令仍在等输入，
 上表是 T400 上的对照结果。这张卡每个 SM 最多驻留 32 个 warp，单个块的 1024 个线程已经占满这个额度。缩减寄存器数也放不进第二块。每个版本的 24576 项输出一致，未测速度。一般还要考虑寄存器分配粒度、共享内存和溢出访存。每线程 30 个、该指令处活跃 25 个、PTX 声明 100 个浮点虚拟名字，分别回答了三个不同的问题。
 
 本次通过 CUPTI 的模块加载回调拿到原例 JIT 生成的 CUBIN，使用 `cuobjdump` 和 `nvdisasm` 读取同一份机器码，用 CUDA-GDB 记录寄存器。仓库保留文本和相对偏移，换卡或驱动版本后应重新核对寄存器和偏移。[PTX 指令集](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) · [反汇编工具](https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html) · [CUDA-GDB](https://docs.nvidia.com/cuda/cuda-gdb/index.html) · [自测](questions.md#从入口到寄存器)
+
+## Driver API 纹理采样
+
+`simpleTextureDrv` 和 [Runtime 版](#纹理坐标和双线性插值)用相同的茶壶图、角度和采样公式。先看 [runTest](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L119) 怎样准备输入和输出，再到 [transformKernel](../cpp/0_Introduction/simpleTextureDrv/simpleTexture_kernel.cu#L38) 追一个像素。
+
+### 纹理数据和采样规则
+
+| 用途 | Runtime 版 | 本例的 Driver API |
+| --- | --- | --- |
+| 给原图分配二维数组 | `cudaMallocArray` | [cuArrayCreate](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L174) 创建单通道 float 数组 `cu_array`，宽和高都按纹素数填 512。 |
+| 上传原图 | `cudaMemcpyToArray` | [cuMemcpy2D](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L187) 从 `h_data` 拷 512 行。行首间距和每行有效数据长度恰好都是 2048 字节。 |
+| 创建采样所需的句柄 | `cudaCreateTextureObject` | [ResDesc](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L194) 指定数组，[TexDesc](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L202) 指定回绕、双线性过滤和归一化 UV。[cuTexObjectCreate](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L211) 将句柄写回 `TexObject`，随后作为第五个参数传给核函数。 |
+| 写入并取回结果 | `cudaMalloc`、`cudaMemcpy` | [cuMemAlloc](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L163) 分配线性输出 `d_data`，核函数写入后由 [cuMemcpyDtoH](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L318) 拷回 `h_odata`。 |
+
+[读图时除以 255](../Common/helper_image.h#L87)改变灰度值的范围。[归一化坐标标志](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L208)决定 UV 的单位，增量 `1/512` 对应一个纹素。使用结束后[先销毁纹理对象](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L348)，再释放它引用的数组。两份设备存储各有自己的释放接口。[NVIDIA 纹理对象文档](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__TEXOBJECT.html)
+
+### 跟踪一个茶壶像素
+
+块 `(37, 32)` 的线程 `(4, 0)` 写输出 `(300, 256)`，下标从 0 开始。[旋转后的 UV](#为什么旋转后要加回-05) 约为 `(0.575417, 0.541201)`。[四个邻点](../cpp/0_Introduction/simpleTextureDrv/simpleTexture_kernel.cu#L59)落在原图第 294、295 列与第 276、277 行，对应灰度为上排 194、193，下排 196、193。
+
+本次 T400 回读的 `h_odata[131372]` 约为 `0.76447612`。[保存时乘 255 并截去小数](../Common/helper_image.h#L112)，得到灰度 194。[重读输出文件](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L337)后，比较的是 `194/255`。[compareData](../Common/helper_image.h#L525) 先统计绝对误差超过 0.005 的像素，再判断其占比是否严格小于 15%。本次额外用 `cmp` 核对过，输出文件与参考文件逐字节一致。
+
+结合上一课看 [CMake 的生成选项](../cpp/0_Introduction/simpleTextureDrv/CMakeLists.txt#L41)。配置架构 75 时，构建阶段已把 `sm_75` 机器码放进 fatbin。[查找并读取文件](../Common/helper_cuda_drvapi.h#L390)后，[cuModuleLoadData](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L404) 加载该模块，[cuModuleGetFunction](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L408) 按名字查找入口。
+
+PTX 是虚拟指令集，SASS 是目标 GPU 机器码的汇编表示。这次 [tex2D 和写回](../cpp/0_Introduction/simpleTextureDrv/simpleTexture_kernel.cu#L73)对应 `0x16a0` 处的 `TEX` 和 `0x16e0` 处的 `STG.E.SYS [R2], R5`。R5 暂存采样结果，偏移和寄存器号取决于具体构建。
+
+### 手工打包纹理句柄
+
+默认走 [args 数组](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L226)，驱动按形参布局读取五个值。用 `cuFuncGetParamInfo` 查询本次 64 位构建的核函数，`d_data`、`width`、`height`、`angle`、`TexObject` 的起始字节偏移依次为 0、8、12、16、24。`angle` 结束于偏移 19，随后需要 4 字节填充，8 字节的纹理句柄才符合对齐要求。
+
+[原例的 else](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L270) 直接把句柄写在偏移 20，合计 28 字节，正确长度应为 32。[缓冲区大小参数](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L274)还需要传 `size_t *`，原例给的是 `int *`。这条分支未执行，保留原代码作为对照。[NVIDIA 启动参数规范](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__EXEC.html) · [自测](questions.md#纹理句柄和灰度值)

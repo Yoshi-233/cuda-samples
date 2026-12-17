@@ -426,6 +426,26 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 </details>
 
+## 纹理句柄和灰度值
+
+[手工打包分支](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L266)写完 `angle` 后，`offset` 等于 20。接下来要写 8 字节的 `TexObject`，为什么不能直接写到 20？这一点对默认运行有影响吗？
+
+<details>
+<summary>对照核函数实际的参数偏移</summary>
+
+本次核函数要求句柄从偏移 24 开始，20～23 留给对齐填充，整段参数占 32 字节。手工传递大小还需要 `size_t *`。默认走 `if (1)` 中的参数地址数组，驱动会安排布局。[参数对齐](knowledge.md#手工打包纹理句柄)
+
+</details>
+
+[线程 (4, 0)](../cpp/0_Introduction/simpleTextureDrv/simpleTexture_kernel.cu#L43) 在块 `(37, 32)` 内写出约 `0.76447612`。保存再重读后，为什么同一位置的值变了？这和 `CU_TRSF_NORMALIZED_COORDINATES` 有关系吗？
+
+<details>
+<summary>把坐标、浮点灰度和文件灰度分开看</summary>
+
+这个标志决定 UV 的单位。该线程写到 `256 × 512 + 300 = 131372`。保存时将浮点灰度乘 255 得到约 194.9414，转字节得到 194，重读时再除以 255。变化来自文件量化。[查看四个邻点和读写过程](knowledge.md#跟踪一个茶壶像素)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
@@ -472,3 +492,4 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 | 实际开发有现成的 CUDA 矩阵乘法吗？怎样把本例的行主序数据传给它？ | [cuBLAS 的 cublasSgemm 和三组跨度](knowledge.md#工程中怎样调用现成的矩阵乘法) |
 | 本例是 C++ 自己编译 PTX 吗？运行时会去读 `extras` 中的文件吗？ | [动态加载、内嵌数组与驱动 JIT](knowledge.md#动态加载和即时编译各做什么) |
 | PTX 如何变成 SASS？寄存器号如何分配，GPU 怎样执行这些指令？ | [R9 复用的实测记录](knowledge.md#从一条乘加读懂寄存器复用)和 [warp 调度与驻留限制](knowledge.md#一个块怎样在-sm-上执行) |
+| PTX 和 SASS 有什么关系？怎样在纹理示例中找到 GPU 实际执行的采样指令？ | [PTX 与目标机器码](knowledge.md#从-ptx-到-sass)和[茶壶图的 TEX 与 STG](knowledge.md#跟踪一个茶壶像素) |

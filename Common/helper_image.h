@@ -82,6 +82,8 @@ struct ConverterFromUByte<float> {
   //! @return converted value
   //! @param  val  value to convert
   float operator()(const unsigned char &val) {
+    // sdkLoadPGM 读入 float 灰度图时在 CPU 上完成此转换。例如字节 196 对应约 0.768627。
+    // 它改变像素值的范围。纹理描述中的归一化坐标则决定用什么单位表示采样位置。
     return static_cast<float>(val) / 255.0f;
   }
 };
@@ -106,6 +108,7 @@ struct ConverterToUByte<float> {
   //! @return converted value
   //! @param  val  value to convert
   unsigned char operator()(const float &val) {
+    // 对 [0, 1] 的输入，乘 255 后转成字节会截去小数。simpleTextureDrv 中约 0.76447612 对应 194。
     return static_cast<unsigned char>(val * 255.0f);
   }
 };
@@ -223,6 +226,8 @@ inline bool sdkLoadPGM(const char *file, T **data, unsigned int *w,
 
   // initialize mem if necessary
   // the correct size is checked / set in loadPGMc()
+  // simpleTextureDrv 首次读取输入图时 *data 为空，由这里分配并写回地址，调用方负责 free。
+  // 读参考图和重读输出图时复用已有缓冲区。调用方需要保证它能容纳本次读到的全部元素。
   if (NULL == *data) {
     *data = reinterpret_cast<T *>(malloc(sizeof(T) * size));
   }
@@ -289,6 +294,7 @@ inline bool __savePPM(const char *file, unsigned char *data, unsigned int w,
 
   fh << w << "\n" << h << "\n" << 0xff << std::endl;
 
+  // 按缓冲区顺序逐字节写出，这段代码不会交换上下两行。
   for (unsigned int i = 0; (i < (w * h * channels)) && fh.good(); ++i) {
     fh << data[i];
   }
@@ -311,6 +317,7 @@ inline bool sdkSavePGM(const char *file, T *data, unsigned int w,
   unsigned int size = w * h;
   unsigned char *idata = (unsigned char *)malloc(sizeof(unsigned char) * size);
 
+  // 量化结果写进临时字节数组 idata。传入 float 图像时，调用者的 data 仍保留原始浮点值。
   std::transform(data, data + size, idata,
                  helper_image_internal::ConverterToUByte<T>());
 
@@ -518,6 +525,8 @@ template <class T, class S>
 inline bool compareData(const T *reference, const T *data,
                         const unsigned int len, const S epsilon,
                         const float threshold) {
+  // len 按元素计。simpleTextureDrv 比较 512 × 512 个 float，每个元素对应一个像素。
+  // epsilon 限制单个元素的绝对误差。灰度差 1 级约为 1/255，小于本例的 0.005，差 2 级就会计错。
   assert(epsilon >= 0);
 
   bool result = true;
@@ -542,6 +551,7 @@ inline bool compareData(const T *reference, const T *data,
 #endif
   }
 
+  // threshold 为 0 时要求每个元素都满足误差限制。非零时，错误比例必须严格小于 threshold 才能通过。
   if (threshold == 0.0f) {
     return (result) ? true : false;
   } else {
