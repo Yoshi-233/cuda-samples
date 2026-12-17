@@ -252,6 +252,35 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 </details>
 
+## 跨 API 启动向量加法
+
+读 [args 数组](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L214)。在这次 64 位环境里，`args[0]` 和 `args[3]` 都占 8 字节。驱动从这两个地址分别读取多少字节？哪一步搬运 A 的 200000 字节？
+
+<details>
+<summary>把指针数组和核函数形参分开看</summary>
+
+驱动从 `&d_A` 读 8 字节，得到 A 的设备首地址。从 `&N` 读 4 字节，得到整数 50000。两个地址存放在主机端的数组里。A 的数据由之前提交的 [cudaMemcpyAsync](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L192) 搬运。[对照最后一个有效线程的读写](knowledge.md#从主机参数到最后一个线程)
+
+</details>
+
+保持当前上下文不变，A、B 的拷入和 C 的拷回仍在原来的非阻塞流上，只有 [cuLaunchKernel](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L229) 换到另一条非阻塞流。只在最后等待原来的流，结果可靠吗？
+
+<details>
+<summary>找出两处需要跨流等待的地方</summary>
+
+不可靠。计算流要等输入流完成两次拷入，拷贝流还要等计算流写完 C 才能拷回。可以在两次拷入后记录一个事件，让计算流等它，再在核函数之后记录另一个事件，让拷贝流等它。最后由 CPU 等待拷回完成。[上下文和流各管什么](knowledge.md#上下文和流各管什么)
+
+</details>
+
+在这次 T400 的构建目录里保留可执行文件和 `vectorAdd_kernel64.fatbin`，只修改源文件中的加法，直接再次启动程序会执行新算法吗？如果换成 [vectorAdd_nvrtc](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L54) 呢？
+
+<details>
+<summary>先找程序启动时实际读取的文件</summary>
+
+`simpleDrvRuntime` 加载的是之前构建的 fatbin，需要重新生成它才会用上新代码。`vectorAdd_nvrtc` 运行时读取它自己的 `vectorAdd_kernel.cu`。如果改的是它实际读到的那份源码，且编译成功，就会执行改后的代码。若 CPU 仍按加法校验，改变运算还可能导致校验失败。[动态加载和运行时编译](knowledge.md#动态加载和运行时编译)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
@@ -282,3 +311,7 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 | `simpleTexture3D.cpp` 和 `_kernel.cu` 怎样跨文件调用？GLUT 在何时触发绘制和清理？ | [跟踪一帧的调用顺序](knowledge.md#从两个文件跟踪一帧) 和 [OpenGL 如何读取 PBO](knowledge.md#一块-pbo-由谁访问和释放) |
 | 为什么本例的 `(-1, -1)` 在左下角，UV 原点也恰好贴在那里？NDC 之前是什么坐标？ | [相机坐标、裁剪坐标、NDC 和 UV](knowledge.md#顶点位置和-uv-原点) |
 | 同一个 CUDA 核函数怎样分别配合 PBO 与映射纹理？为什么只有一条路径手动除以 255？ | [两条显示路径的对照](knowledge.md#映射缓冲区和映射纹理) |
+| Runtime 能理解成驱动上层的封装吗？Driver API 和 Linux 的 `ioctl` 有什么关系？生产项目怎样选？ | [Runtime 和 Driver 怎么选](knowledge.md#runtime-和-driver-怎么选) |
+| `cudaMalloc` 分配的指针和 Runtime 创建的流，为什么能直接交给 `cuLaunchKernel`？ | [当前上下文与流的执行顺序](knowledge.md#上下文和流各管什么) |
+| PTX、CUBIN 和 fatbin 哪些地方像 `.so`？运行时加载代码包会调用 NVRTC 吗？ | [设备代码与 Linux 共享库](knowledge.md#设备代码与-linux-共享库) 和 [NVRTC 编译源码的步骤](knowledge.md#动态加载和运行时编译) |
+| 游戏显示“正在准备着色器”时，也在动态编译吗？ | [对照上一例的 GLSL 编译、链接和游戏管线缓存](knowledge.md#游戏为什么要准备着色器) |

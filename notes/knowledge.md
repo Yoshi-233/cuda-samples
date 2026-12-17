@@ -416,3 +416,96 @@ OpenGL 用 `pbo` 绑定缓冲区，CUDA 用 `cuda_pbo_resource` 管理注册关�
 窗口和纹理都是 512 × 512 时，窗口像素 `(37, 10)` 的中心是 `(37.5, 10.5)`。插值得到 `UV = (37.5/512, 10.5/512)`，最近点采样读到纹素 `(37, 10)`。在[交互图](diagrams/simpleCUDA2GL.html)里只把四角的 v 改成 `1 − v`，同一个窗口像素就会读到 `(37, 501)`，颜色从蓝变紫。
 
 另一个容易混淆的翻转发生在[保存 PPM](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L454) 时。[保存函数](../Common/rendercheck_gl.h#L192)反转行序，所以原画面从下数第 10 行的蓝色像素保存在文件从上数第 501 行。这里仅改变文件行序，窗口中的颜色保持原样。[自测](questions.md#从窗口反查纹素和线程)
+
+## Runtime 与 Driver 混用
+
+[simpleDrvRuntime](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L102) 仍然只算 `C[i] = A[i] + B[i]`。和 [vectorAdd 的直接启动](../cpp/0_Introduction/vectorAdd/vectorAdd.cu#L123) 对照，最值得跟踪的是 CPU 如何找到核函数，以及它如何把已有的指针和流交给这个核函数。
+
+### Runtime 和 Driver 怎么选
+
+把 Runtime 理解成驱动之上的一层封装很贴切。两套 API 都可以在 CPU 程序中调用。[本例的链接配置](../cpp/0_Introduction/simpleDrvRuntime/CMakeLists.txt#L33) 同时引入了两个库。本次在 Linux 下用 `readelf -d` 查看主程序，能看到 `libcudart.so.13` 和 `libcuda.so.1`。
+
+| 所在位置 | 本例中的例子 | 它负责什么 |
+| --- | --- | --- |
+| Runtime API，`libcudart.so` | `cudaMalloc`、`cudaStreamCreateWithFlags`、`cudaMemcpyAsync` | 提供常用操作，可以自动管理主上下文和随程序编译的核函数。 |
+| Driver API，`libcuda.so` | `cuCtxCreate`、`cuModuleGetFunction`、`cuLaunchKernel` | 用户态驱动提供的接口，允许程序显式选择上下文、加载模块、按名字取得入口。 |
+| Linux 用户态与内核态之间 | `ioctl(fd, request, ...)` | 通过文件描述符向设备驱动发控制请求。仅从一行 `cuLaunchKernel` 无法推断底层调用了几次 `ioctl`。 |
+
+注意区分两种“内核”。Linux 内核中的驱动负责操作系统这一侧的设备管理，CUDA kernel 是在 GPU 线程上执行的函数。可对照 [NVIDIA 的用户态和内核态驱动说明](https://docs.nvidia.com/deploy/cuda-compatibility/latest/why-cuda-compatibility.html) 与 [Linux ioctl 手册](https://man7.org/linux/man-pages/man2/ioctl.2.html)。
+
+生产代码按需要控制的对象来选。即便熟悉底层，写固定的计算流程时也常用 Runtime。同一份 GPU 机器码采用相同的启动配置，换一套主机 API 本身并不会减少核函数的计算量。
+
+- **相机每帧做固定处理**。去畸变、缩放和归一化的核函数在构建时就已确定。用 Runtime 预分配缓冲区，在流中按帧提交任务即可。换图像通常只需更新数据。
+- **程序在运行中才知道要用哪个算子**。例如插件带来一份设备代码和一个入口名。可以沿用现有的 Runtime 缓冲区和流，只在加载及启动时用本例的 Driver 接口。较新的 Runtime 也提供 [`cudaLibraryLoadData` 和 `cudaLibraryGetKernel`](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__LIBRARY.html)。
+- **框架要管理资源归属**。多个插件共享主上下文时，一个插件擅自调用 `cudaDeviceReset` 可能让别的插件丢失资源。需要单独管理上下文时可用 Driver API，但多建上下文有内存和切换开销。只想让几条任务流水线并发时，通常先考虑同一上下文中的多条流。[两套 API 的取舍](https://docs.nvidia.com/cuda/cuda-runtime-api/driver-vs-runtime-api.html)
+- **需要控制 GPU 虚拟地址映射**。例如 [vectorAddMMAP](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L99) 先保留连续虚拟地址，再把各段物理分配映射进去。这类需求可以直接查看 Driver 的虚拟内存接口。
+
+### 上下文和流各管什么
+
+本例中有一块 GPU、一个执行 `main` 的 CPU 线程，但先后出现了两个上下文。用 `P` 表示主上下文，`C` 表示程序自己创建的上下文。
+
+| 顺着代码读 | 这个 CPU 线程当前使用谁 | 对接下来的影响 |
+| --- | --- | --- |
+| [cuInit(0)](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L118) | 初始化 Driver | 0 是保留标志，选设备在下一步。 |
+| [findCudaDevice](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L122) | `P` | 走默认选卡分支时，辅助函数调用 [cudaSetDevice](../Common/helper_cuda.h#L905)，在当前环境中使该设备的主上下文成为当前上下文。 |
+| [cuCtxCreate](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L133) | `C` | 把新上下文压到当前线程的上下文栈顶。后面加载的模块、分配的显存和创建的流都属于 `C`。 |
+| [cuCtxDestroy](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L282) | 恢复到 `P` | 自建上下文已经销毁，原模块的函数句柄和这条流不能继续使用。 |
+
+在临时副本中用 `cuCtxGetCurrent` 跟踪当前上下文，用 `cuPointerGetAttribute` 和 `cuStreamGetCtx` 核对三个设备指针和流，都指向 `C`。另一次对照实验直接复用 `P`，用完后显式销毁流，保留借用的主上下文，结果也为 `PASS`。这说明混用 API 时可以选择复用已有上下文。[NVIDIA 对当前上下文的说明](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__DRIVER.html)
+
+上下文相同还需要保证读写顺序。这里把 [A 和 B 拷入](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L192)、[启动核函数](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L229)、[C 拷回](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L235) 都排在同一个 `stream` 上，最后由当前 CPU 线程等待 `cudaStreamSynchronize(stream)` 返回才校验 `h_C`。如果把计算移到另一条独立的非阻塞流，就要同时考虑输入就绪和计算完成这两处依赖。
+
+### 从主机参数到最后一个线程
+
+[参数数组](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L214) 里的 `&d_A` 和 [cudaMalloc](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L183) 用到的地址相同。分配时 Runtime 往这里**写入设备首地址**。启动时 Driver 从这里**读取设备首地址**，让核函数的形参 `A` 得到它。数组内容由拷贝命令单独传输。
+
+在这次 64 位环境里，`args` 存四个主机指针，每个占 8 字节。用 [cuFuncGetParamInfo](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__EXEC.html) 查询设备端参数布局，三个指针参数各占 8 字节，偏移为 0、8、16。第四个参数从偏移 24 开始，只占 4 字节。因为 `args[3]` 指向的 `N` 是 `int`，GPU 收到整数 50000。
+
+[VecAdd_kernel](../cpp/0_Introduction/simpleDrvRuntime/vectorAdd_kernel.cu#L46) 启动 196 × 256 = 50176 个线程。最后一块从下标 49920 开始。
+
+| 块号 | 块内线程号 | 下标 i | 这个线程做什么 |
+| --- | --- | --- | --- |
+| 195 | 79 | 49999 | 从 A、B 各自首地址后 199996 字节处读取一个 `float`，相加后写 C 的最后 4 字节。 |
+| 195 | 80 | 50000 | `i < N` 为假，跳过读写。一直到线程 255，共有 176 个线程跳过。 |
+
+在 T400 上用临时副本检查拷回的数据，最后一项是 `0.649626732 + 0.307642996 ≈ 0.957269728`。数值受 `rand()` 实现影响，固定的是下标和每个数组 200000 字节的边界。
+
+### 设备代码与 Linux 共享库
+
+最像 Linux 共享库的是**加载模块、按名找入口**这两步。主机程序用 `dlopen` 打开 `.so`，用 `dlsym` 找到 CPU 能调用的函数。本例先把文件读到内存，再用 [cuModuleLoadData](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L163) 加载设备模块，用 [cuModuleGetFunction](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L168) 查到 `"VecAdd_kernel"`。得到的 `CUfunction` 要交给 `cuLaunchKernel`，实际执行加法的是 GPU 线程。
+
+| 看到的文件 | 里面装了什么 | 以本例的加法为例 |
+| --- | --- | --- |
+| `.ptx` | 面向虚拟指令集的文本，执行前需要目标 GPU 的机器码 | 另用 `nvcc -ptx` 生成后能读到 `.entry VecAdd_kernel` 和 `add.f32`。驱动可以即时编译（JIT）并缓存结果。 |
+| `.cubin` | 面向某个真实 GPU 架构的设备二进制 | 用 `nvcc -cubin -arch=sm_75` 生成的文件是 ELF 格式，目标是 NVIDIA GPU。即使能看到函数符号，CPU 也无法把它当作本机共享库调用。 |
+| `.fatbin` | 能容纳多个目标架构的 CUBIN 或 PTX 的容器 | [本例的构建规则](../cpp/0_Introduction/simpleDrvRuntime/CMakeLists.txt#L49) 对每个架构只指定 `code=sm_...`。只传 75 时，包里是给 `sm_75` 用的机器码，没有额外的 PTX。 |
+
+看编译选项时注意 `arch=compute_75,code=sm_75` 两部分。前者决定编译时采用的虚拟架构，后者决定这份输出中保留的代码。只带 `sm_75` 的包换到不兼容的显卡上时，需要为新目标重新构建。[NVIDIA 对 CUBIN、fatbin 和兼容性的说明](https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/cuda-platform.html)
+
+### 动态加载和运行时编译
+
+判断程序做了哪一步，先看它运行时读进来的文件。
+
+- **本例读现成的设备代码包**。[CMake](../cpp/0_Introduction/simpleDrvRuntime/CMakeLists.txt#L64) 在构建时调用 `nvcc -fatbin`。运行时 [findModulePath](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L294) 读入 `vectorAdd_kernel64.fatbin`。T400 可以直接使用其中的 `sm_75` 代码，整个流程没有调用 NVRTC。
+- **[vectorAdd_nvrtc](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L54) 读取 CUDA C++ 源码**。辅助函数把源码交给 [nvrtcCreateProgram 和 nvrtcCompileProgram](../Common/nvrtc_helper.h#L150)，用 [nvrtcGetCUBIN](../Common/nvrtc_helper.h#L176) 取出编译结果，最后仍用 [cuModuleLoadData](../Common/nvrtc_helper.h#L206) 加载。换用虚拟架构编译时，[NVRTC](https://docs.nvidia.com/cuda/nvrtc/index.html) 也能输出 PTX。
+
+例如每帧只改亮度系数 `gain`，可以把它作为参数传给同一份核函数。若图像框架要等用户选好一串运算后，才决定把哪些步骤合到一个核函数里，就可以生成对应的 CUDA C++ 字符串，用 NVRTC 编译一次，缓存后供后续帧复用。
+
+### 游戏为什么要准备着色器
+
+上一例 `simpleCUDA2GL` 就有运行时编译 GLSL 的代码。在未定义 `USE_TEXSUBIMAGE2D` 的分支，[初始化](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L759) 传入顶点和片段着色器源码，依次经过 [glShaderSource 和 glCompileShader](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L663)、[glLinkProgram](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L707)。后面每帧绘制时用 [glUseProgram](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L377) 选中已有程序。这和 NVRTC 的共同点是程序运行后才把源码交给编译器，编译结果可以反复使用。
+
+游戏里的“正在准备着色器”还可能包括从已有的中间代码生成本机代码、创建图形管线状态对象（PSO）或读取缓存。例如同一份着色器搭配不同的混合和深度测试状态，可能对应不同的 PSO。提前准备能减少第一次画到某种材质时的卡顿。只看进度条，无法判断游戏是否正在从源码重新编译。[Unreal Engine 的 PSO 预缓存说明](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine)
+
+### 构建和运行 simpleDrvRuntime
+
+以下命令从仓库根目录执行，使用本次 T400 对应的数字架构 75。换 GPU 时按计算能力调整。这里的自定义命令会直接拼接架构名，传 `native` 会拼出 `compute_native`。
+
+```bash
+cmake -S cpp/0_Introduction/simpleDrvRuntime -B build/simpleDrvRuntime \
+    -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build/simpleDrvRuntime --parallel 2
+(cd build/simpleDrvRuntime && ./simpleDrvRuntime)
+```
+
+[sdkFindFilePath](../Common/helper_string.h#L288) 先查当前工作目录。本次在仓库根目录直接运行 `./build/simpleDrvRuntime/simpleDrvRuntime` 时没有找到配套的 fatbin。进入构建目录后，输出中出现 `./vectorAdd_kernel64.fatbin`，最后一行是 `Result = PASS`。[回到自测](questions.md#跨-api-启动向量加法)

@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-16 · 已讨论并注释 [simpleCUDA2GL](knowledge.md#cuda-生成图像与-opengl-纹理) 的两条显示路径。** 学习者已确认理解默认投影下 `(-1, -1)` 为什么落在窗口左下角。最后从 [generateCUDAImage 的纹理映射分支](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L324) 读到 [displayImage](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L344) 使用的[顶点和片段着色器](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L229)。没有明确遗留的问题，可用[自测](questions.md#从窗口反查纹素和线程)复习坐标组与纹理单元。按源码公式推算的 262144 个像素与参考 PPM 的 RGB 一致。本次未编译或运行 CUDA 样例。
+**2026-12-17 · 已讨论并注释 [simpleDrvRuntime](knowledge.md#runtime-与-driver-混用)，原样例已在 T400 上跑通。** 从 [cuCtxCreate](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L133) 和 [cuModuleLoadData](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L163) 读到 [cuLaunchKernel](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L229)，跟踪 [VecAdd_kernel](../cpp/0_Introduction/simpleDrvRuntime/vectorAdd_kernel.cu#L46) 最后一块的线程 79 和 80，再回到 CPU 校验和 [CleanupNoFailure](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L257)。最后讨论了 [NVRTC 和动态加载](knowledge.md#动态加载和运行时编译) 以及[游戏准备着色器](knowledge.md#游戏为什么要准备着色器)。目前没有明确遗留的问题。参数传递和跨流依赖可用[自测](questions.md#跨-api-启动向量加法)确认。
 
-按[示例索引](README.md#0_introduction)，下一例是 `simpleDrvRuntime`。从 [main](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L80) 的 50000 个元素开始，看 [cuModuleLoadData 和 cuModuleGetFunction](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L115) 怎样找到 [VecAdd_kernel](../cpp/0_Introduction/simpleDrvRuntime/vectorAdd_kernel.cu#L37)。再对照 [cudaMalloc 和 cuLaunchKernel](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L130)，跟踪 Runtime API 分配的指针如何作为参数交给 Driver API。
+按[示例索引](README.md#0_introduction)，下一例是 [vectorAddDrv.cpp](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L75)。先看 [cuMemAlloc 和 cuMemcpyHtoD](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L122) 如何替换刚学的 Runtime 调用，再读实际走到的 [args 和 cuLaunchKernel](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L141)。重点看传流的位置为什么写了 `NULL`，以及 [cuMemcpyDtoH](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L175) 返回后 CPU 何时能读结果。
 
 **讲解习惯**　优先回答指定的代码片段。读完整示例时按最容易理解的顺序选入口，多数可以从 `main()` 开始。涉及多个文件或回调时，可以先看数据流和关键对象，再沿一次调用走完，标明从哪里进入、返回到哪里。已讲过的语句简述作用即可。写注释遇到空间关系时，可以在对应代码旁附上离线 HTML 图的相对路径。
 
@@ -29,7 +29,8 @@
 | 已确认理解并加注释 | [simplePitchLinearTexture](knowledge.md#行跨度和纹理回绕) 比较二维线性显存与 CUDA 数组的纹理读取。用[交互图](diagrams/simplePitchLinearTexture.html)切换行跨度，跟踪跨过右边界和下边界的线程。[自测](questions.md#行跨度和回绕寻址) |
 | 已讨论并加注释 | [simpleSurfaceWrite](knowledge.md#surface-和-texture-共用一个数组) 通过 Surface 写入 CUDA 数组，再通过 Texture 旋转采样。[交互图](diagrams/simpleSurfaceWrite.html)可改变四个线程写入的灰度，观察输出像素 `(300, 256)` 的变化。 |
 | 已确认理解并加注释 | [simpleTexture3D](knowledge.md#三维纹理切片与-opengl-显示) 的三线性插值、跨文件调用、PBO 映射与 GL 双缓冲显示。[交互图](diagrams/simpleTexture3D.html)可切换深度和过滤方式，查看输出字节。[自测](questions.md#三维采样和像素缓冲区) |
-| 已讨论并加注释 | [simpleCUDA2GL](knowledge.md#cuda-生成图像与-opengl-纹理) 从像素 `(37, 10)` 追踪两条纹理更新路径、裁剪坐标到 NDC 的变换和 UV 插值。[交互图](diagrams/simpleCUDA2GL.html)可切换路径或翻转 V，反查对应的 CUDA 线程。[自测](questions.md#从窗口反查纹素和线程) |
+| 已讨论并加注释 | [simpleCUDA2GL](knowledge.md#cuda-生成图像与-opengl-纹理) 从像素 `(37, 10)` 追踪两条纹理更新路径、裁剪坐标到 NDC 的变换和 UV 插值。已确认理解默认投影下左下角的顶点坐标。按公式推算的 262144 个像素与参考 PPM 的 RGB 一致。[交互图](diagrams/simpleCUDA2GL.html)可切换路径或翻转 V，反查对应的 CUDA 线程。[自测](questions.md#从窗口反查纹素和线程) |
+| 已讨论、加注释并运行 | [simpleDrvRuntime](knowledge.md#runtime-与-driver-混用) 用 Driver API 加载模块，用 Runtime 分配数组和流。对照[参数布局与最后一个有效线程](knowledge.md#从主机参数到最后一个线程)，区分[设备代码和 Linux 共享库](knowledge.md#设备代码与-linux-共享库)。 |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
@@ -44,6 +45,9 @@
 | `./build/simpleAttributes/simpleAttributes` | T400 的 `persistingL2CacheMaxSize` 为 0，在[设备检查](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L201)处返回 `EXIT_WAIVED`（2）。核函数未运行，没有实测性能数据。 |
 | `./build/cdpQuadtree/cdpQuadtree` | `Results: OK`。可对照 [35 个点的例子](simpleVoteIntrinsics.md#让一个-warp-分批处理-35-个点)。 |
 | `./build/reduction/reduction -n=65536 -threads=128 -kernel=7` | CPU 和 GPU 结果相同，输出 `Test passed`。 |
+| `(cd build/simpleDrvRuntime && ./simpleDrvRuntime)` | 找到 `./vectorAdd_kernel64.fatbin`，输出 `Result = PASS`。另用临时副本核对了上下文和四个参数的偏移，复用主上下文也通过校验。 |
+
+`simpleDrvRuntime` 的自定义构建命令需要数字架构，T400 使用 [单独的构建和运行命令](knowledge.md#构建和运行-simpledrvruntime)。下面的 `native` 循环适用于其余列出的示例。
 
 首次在一台机器上运行时，先构建示例。只想编译其中一个示例时，循环里可以只保留对应路径。下面的 Bash 命令使用 CMake 3.24 或更高版本，在有可见 GPU 的机器上用 `native` 选择当前架构。先让 `cmake` 和 `nvcc` 在命令行可用。
 
