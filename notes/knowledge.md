@@ -509,3 +509,55 @@ cmake --build build/simpleDrvRuntime --parallel 2
 ```
 
 [sdkFindFilePath](../Common/helper_string.h#L288) 先查当前工作目录。本次在仓库根目录直接运行 `./build/simpleDrvRuntime/simpleDrvRuntime` 时没有找到配套的 fatbin。进入构建目录后，输出中出现 `./vectorAdd_kernel64.fatbin`，最后一行是 `Result = PASS`。[回到自测](questions.md#跨-api-启动向量加法)
+
+## vectorAddDrv 的两种传参方式
+
+### 从混用两套 API 到只用 Driver
+
+从 [vectorAddDrv 的 main](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L94) 对照 [simpleDrvRuntime](#runtime-与-driver-混用)。两例都从 fatbin 查找 `VecAdd_kernel`，都用 `cuLaunchKernel` 启动 196 个块，每块 256 个线程。两例实际执行的分支都用 `args` 传参。主要变化在核函数前后的内存管理和等待方式。
+
+| 操作 | simpleDrvRuntime | vectorAddDrv |
+| --- | --- | --- |
+| 主程序链接的 CUDA 库 | [Runtime 和 Driver](../cpp/0_Introduction/simpleDrvRuntime/CMakeLists.txt#L33) | [只链接 Driver](../cpp/0_Introduction/vectorAddDrv/CMakeLists.txt#L31) |
+| 选设备 | `findCudaDevice` 内部调用 `cudaSetDevice` | [findCudaDeviceDRV](../Common/helper_cuda_drvapi.h#L273) 使用 `cuDeviceGet` 取得设备句柄 |
+| 主机数组 | `cudaMallocHost` 分配锁页内存，`cudaFreeHost` 释放 | `malloc` 分配普通主机内存，`free` 释放 |
+| 设备数组 | `float *` 配合 `cudaMalloc`、`cudaFree` | `CUdeviceptr` 配合 [cuMemAlloc](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L151)、[cuMemFree](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L313) |
+| 拷贝和启动 | `cudaMemcpyAsync` 和核函数使用同一条自建非阻塞流 | [cuMemcpyHtoD](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L161)、[核函数](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L191) 和 [cuMemcpyDtoH](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L289) 使用默认流 |
+| CPU 何时能校验 | 拷回后等待 `cudaStreamSynchronize` 成功返回 | `cuMemcpyDtoH` 成功返回时，拷回已完成 |
+
+顺着 `d_A` 看三个容易混淆的参数。分配时 `cuMemAlloc(&d_A, size)` 把地址写进主机变量。拷贝时 `cuMemcpyHtoD(d_A, h_A, size)` 把 200000 字节输入写到这个设备地址。启动时 [`args[0]`](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L185) 保存 `&d_A`，驱动从这里读取 8 字节的地址值。
+
+`cuLaunchKernel` 返回时，GPU 可能还没做完加法。即使没有定义 `_DEBUG`、跳过了 [cuCtxSynchronize](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L281)，同一条流的顺序也保证先写完 `d_C` 再拷回。注意反方向的拷贝有不同细节，可分页主机内存拷到设备时，数据到达中转缓冲区后调用就可能返回。这里依靠同一条流的顺序保护 GPU 对 A、B 的读取。[CUDA 拷贝与启动的同步规则](https://docs.nvidia.com/cuda/cuda-driver-api/api-sync-behavior.html)
+
+### offset 在数什么
+
+[if (1)](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L166) 恒为真，所以原程序只走 `kernelParams`。结合上一例[同一核函数签名的参数布局](#从主机参数到最后一个线程)，可以区分三个数。
+
+- **32 字节**是 64 位主机上的 `args` 数组大小。它装有四个指针，最后一个 `&N` 也占 8 字节。
+- **28 字节**是本例四个实参值依次存放所需的空间。最后一个值 `N = 50000` 只占 4 字节。
+- **200000 字节**是一个向量的大小。打包时只复制设备地址值，向量内容由拷贝命令搬运。
+
+[else 的原始写法](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L193) 试图用 `offset` 记录已经写过的字节数。假设从字节偏移 0 开始，按原表达式静态推算如下。
+
+| 写入的值 | 写入前的 offset | 目标字节范围 | 把 offset 当作 `void *` 数组下标时的起点 |
+| --- | ---: | --- | --- |
+| `d_A` | 0 | 0～7 | 0 |
+| `d_B` | 8 | 8～15 | 8 × 8 = 64，位置错误 |
+| `d_C` | 16 | 16～23 | 16 × 8 = 128，写入越界 |
+| `N` | 24 | 24～27 | 24 × 8 = 192，超出数组 |
+
+[原数组](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L223) 有 16 个指针槽位，共 128 字节。即使把它加大，第二个值仍会写到偏移 64。先算 `&argBuffer[offset]`，再强转成 `CUdeviceptr *`，强转无法改变下标乘过的步长。这里的越界是从源码推算出来的，原样例不会执行此分支。
+
+### extra 如何描述打包好的参数
+
+[注释中的参考写法](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L247) 用 `unsigned char packed[28]` 作为字节缓冲区，按 0、8、16、24 四个偏移用 `std::memcpy` 填入实参。随后用另一张 [config 配置表](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L258) 描述它。
+
+| 配置项 | 紧跟的值 | 驱动如何解释 |
+| --- | --- | --- |
+| `CU_LAUNCH_PARAM_BUFFER_POINTER` | `packed` | 从这块主机内存取出参数值 |
+| `CU_LAUNCH_PARAM_BUFFER_SIZE` | `&used` | 读取 `size_t` 变量中的有效字节数 28 |
+| `CU_LAUNCH_PARAM_END` | 无 | 配置表到此结束 |
+
+比较最后三个参数。`(NULL, args, NULL)` 和 `(NULL, NULL, config)` 的第一个 `NULL` 都代表默认流。后两个位置分别是 `kernelParams` 和 `extra`，两者互斥。[原分支的启动调用](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L276) 直接把数据交给了 `extra`，缺少描述数据的配置表。单改数组类型仍然无法正确启动。
+
+已知参数签名时用 `args` 最直接。算子框架或跨语言绑定若已经准备好了符合设备端布局的连续参数，可以用 `extra`。换签名要核对每项大小、偏移和对齐填充，不能一律按大小直接相加。两种方式都会将同样的实参交给 [VecAdd_kernel](../cpp/0_Introduction/vectorAddDrv/vectorAdd_kernel.cu#L42)。[官方 cuLaunchKernel 与 cuFuncGetParamInfo 说明](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__EXEC.html) · [自测](questions.md#参数数组和字节偏移)

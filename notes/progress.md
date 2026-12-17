@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-17 · 已讨论并注释 [simpleDrvRuntime](knowledge.md#runtime-与-driver-混用)，原样例已在 T400 上跑通。** 从 [cuCtxCreate](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L133) 和 [cuModuleLoadData](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L163) 读到 [cuLaunchKernel](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L229)，跟踪 [VecAdd_kernel](../cpp/0_Introduction/simpleDrvRuntime/vectorAdd_kernel.cu#L46) 最后一块的线程 79 和 80，再回到 CPU 校验和 [CleanupNoFailure](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L257)。最后讨论了 [NVRTC 和动态加载](knowledge.md#动态加载和运行时编译) 以及[游戏准备着色器](knowledge.md#游戏为什么要准备着色器)。目前没有明确遗留的问题。参数传递和跨流依赖可用[自测](questions.md#跨-api-启动向量加法)确认。
+**2026-12-17 · 已讨论并注释 [vectorAddDrv](knowledge.md#vectoradddrv-的两种传参方式)。** 对照上一例的混合调用，读了 [Driver API 分配和拷贝](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L151)、[实际执行的 cuLaunchKernel](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L191) 和 [cuMemcpyDtoH](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L289)。最后逐项推算了 [else 中的 offset](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L193)。原分支被 `if (1)` 跳过，字节偏移和 `extra` 格式问题仍保留在原代码中，[参考写法](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L247) 仅写在注释里。本次未编译或运行。没有明确遗留问题，可用[自测](questions.md#参数数组和字节偏移)复习。
 
-按[示例索引](README.md#0_introduction)，下一例是 [vectorAddDrv.cpp](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L75)。先看 [cuMemAlloc 和 cuMemcpyHtoD](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L122) 如何替换刚学的 Runtime 调用，再读实际走到的 [args 和 cuLaunchKernel](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L141)。重点看传流的位置为什么写了 `NULL`，以及 [cuMemcpyDtoH](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L175) 返回后 CPU 何时能读结果。
+按[示例索引](README.md#0_introduction)，下一例是 `vectorAddMMAP`。先看 [vectorAddMMAP.cpp 中给 d_A 分配显存的位置](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L190)，再跳到 [multidevicealloc_memmap.cpp 的 simpleMallocMultiDeviceMmap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L32)。跟着 `d_A` 看 [cuMemAddressReserve](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L99)、[cuMemCreate](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L115)、[cuMemMap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L125) 和 [cuMemSetAccess](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L160) 怎样一起完成分配。重点区分保留地址、分配物理内存、建立映射和设置访问权限。
 
 **讲解习惯**　优先回答指定的代码片段。读完整示例时按最容易理解的顺序选入口，多数可以从 `main()` 开始。涉及多个文件或回调时，可以先看数据流和关键对象，再沿一次调用走完，标明从哪里进入、返回到哪里。已讲过的语句简述作用即可。写注释遇到空间关系时，可以在对应代码旁附上离线 HTML 图的相对路径。
 
@@ -31,6 +31,7 @@
 | 已确认理解并加注释 | [simpleTexture3D](knowledge.md#三维纹理切片与-opengl-显示) 的三线性插值、跨文件调用、PBO 映射与 GL 双缓冲显示。[交互图](diagrams/simpleTexture3D.html)可切换深度和过滤方式，查看输出字节。[自测](questions.md#三维采样和像素缓冲区) |
 | 已讨论并加注释 | [simpleCUDA2GL](knowledge.md#cuda-生成图像与-opengl-纹理) 从像素 `(37, 10)` 追踪两条纹理更新路径、裁剪坐标到 NDC 的变换和 UV 插值。已确认理解默认投影下左下角的顶点坐标。按公式推算的 262144 个像素与参考 PPM 的 RGB 一致。[交互图](diagrams/simpleCUDA2GL.html)可切换路径或翻转 V，反查对应的 CUDA 线程。[自测](questions.md#从窗口反查纹素和线程) |
 | 已讨论、加注释并运行 | [simpleDrvRuntime](knowledge.md#runtime-与-driver-混用) 用 Driver API 加载模块，用 Runtime 分配数组和流。对照[参数布局与最后一个有效线程](knowledge.md#从主机参数到最后一个线程)，区分[设备代码和 Linux 共享库](knowledge.md#设备代码与-linux-共享库)。 |
+| 已讨论并加注释 | [vectorAddDrv](knowledge.md#vectoradddrv-的两种传参方式) 用 Driver API 完成向量加法。对照 [32 字节的指针数组与 28 字节的参数值](knowledge.md#offset-在数什么)，区分默认流中的执行顺序和主机等待。[自测](questions.md#参数数组和字节偏移) |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证

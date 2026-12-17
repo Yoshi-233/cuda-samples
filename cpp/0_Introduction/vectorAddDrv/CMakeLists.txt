@@ -25,10 +25,13 @@ target_include_directories(vectorAddDrv PRIVATE
     ${CUDAToolkit_INCLUDE_DIRS}
 )
 
+# 对照 simpleDrvRuntime 的链接项。这里主程序的 CUDA 调用都走 Driver API，
+# 只需链接 CUDA::cuda_driver。上一例还链接了 CUDA::cudart，用于 Runtime 的内存和流操作。
 target_link_libraries(vectorAddDrv PUBLIC
     CUDA::cuda_driver
 )
 
+# 两个示例的 fatbin 同名，各自由本目录下的 .cu 生成。从各自的构建目录运行可找到对应的文件。
 set(CUDA_FATBIN_FILE "${CMAKE_CURRENT_BINARY_DIR}/vectorAdd_kernel64.fatbin")
 set(CUDA_KERNEL_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/vectorAdd_kernel.cu")
 

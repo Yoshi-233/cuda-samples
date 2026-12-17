@@ -281,6 +281,35 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 </details>
 
+## 参数数组和字节偏移
+
+读 [vectorAddDrv 的 else](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L193)。如果只把 `void *argBuffer[16]` 改成 `void *argBuffer[256]`，在 64 位环境中，写入 `d_B` 的起点会从偏移 64 变到偏移 8 吗？
+
+<details>
+<summary>先算一个数组元素的大小</summary>
+
+不会。增加元素个数只会扩大容量。写完 `d_A` 后 `offset = 8`，表达式 `&argBuffer[8]` 仍然跨过 8 个指针，每个 8 字节。用字节数组才能让下标 8 直接表示偏移 8 字节。[四个参数的位置](knowledge.md#offset-在数什么)
+
+</details>
+
+假设已经把四个实参正确放入了 `unsigned char packed[28]`。现在能直接把 `packed` 强转成 `void **` 传给 `extra` 吗？为什么还要传 `&used`？
+
+<details>
+<summary>分清参数值、配置项和长度</summary>
+
+不能。缓冲区开头是 `d_A` 的设备地址值，驱动从 `extra` 开头要读取的却是配置项标记。配置表用 `CU_LAUNCH_PARAM_BUFFER_POINTER` 指出数据地址，用 `CU_LAUNCH_PARAM_BUFFER_SIZE` 后的 `&used` 指出到哪里读取 `size_t` 类型的字节数，最后用 `CU_LAUNCH_PARAM_END` 收尾。[对照 config 写法](knowledge.md#extra-如何描述打包好的参数)
+
+</details>
+
+如果没有定义 `_DEBUG`，[cuCtxSynchronize](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L281) 不会执行。CPU 在 `cuLaunchKernel` 返回后能直接校验 `h_C` 吗？在哪一步之后才能读到结果？
+
+<details>
+<summary>追踪最后一次写入 h_C 的操作</summary>
+
+核函数异步写入的是显存中的 `d_C`。同一默认流上的 `cuMemcpyDtoH` 接着把结果拷回 `h_C`。这个调用成功返回后，CPU 才能读取完整的结果。[两例的等待方式](knowledge.md#从混用两套-api-到只用-driver)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
@@ -315,3 +344,5 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 | `cudaMalloc` 分配的指针和 Runtime 创建的流，为什么能直接交给 `cuLaunchKernel`？ | [当前上下文与流的执行顺序](knowledge.md#上下文和流各管什么) |
 | PTX、CUBIN 和 fatbin 哪些地方像 `.so`？运行时加载代码包会调用 NVRTC 吗？ | [设备代码与 Linux 共享库](knowledge.md#设备代码与-linux-共享库) 和 [NVRTC 编译源码的步骤](knowledge.md#动态加载和运行时编译) |
 | 游戏显示“正在准备着色器”时，也在动态编译吗？ | [对照上一例的 GLSL 编译、链接和游戏管线缓存](knowledge.md#游戏为什么要准备着色器) |
+| `vectorAddDrv` 与 `simpleDrvRuntime` 主要差在 `cuLaunchKernel` 吗？哪些操作从 Runtime 换成了 Driver？ | [两个示例的分配、拷贝和启动对照](knowledge.md#从混用两套-api-到只用-driver) |
+| `else` 里的 `offset` 怎么累加？为什么原来的手动打包方式会出错？ | [按字节推算四个位置](knowledge.md#offset-在数什么) 和 [extra 配置表](knowledge.md#extra-如何描述打包好的参数) |
