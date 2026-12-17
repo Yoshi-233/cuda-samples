@@ -42,7 +42,7 @@
  *
  * 上下两行的 dData 是同一块线性显存，先放原图，再放结果。两行的 cuArray 也是同一个数组。
  * outputSurface 和 tex 都关联这个数组。前一个核函数通过 Surface 写，后一个通过 Texture 读。
- * 用浏览器打开 ../../../notes/diagrams/simpleSurfaceWrite.html，可以点选四个写入线程，
+ * 用浏览器打开同目录的 simpleSurfaceWrite.html，可以点选四个写入线程，
  * 观察第一个核函数写入的灰度怎样影响第二个核函数的输出像素 (300, 256)。
  */
 

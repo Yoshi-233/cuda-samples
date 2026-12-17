@@ -103,6 +103,7 @@ details p { margin-top: 9px; font-size: 14px; color: var(--muted) }
 .offsets dt { font-weight: 650 }
 .offsets dd { margin: 0; overflow-wrap: anywhere }
 footer { margin-top: 16px; overflow-wrap: anywhere }
+footer a { color: var(--c); text-underline-offset: 3px }
 .sr-only { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
 @media (max-width: 920px) {
   .tables figure { grid-template-columns: 1fr }
@@ -279,7 +280,11 @@ footer { margin-top: 16px; overflow-wrap: anywhere }
       </dl>
     </details>
   </section>
-  <footer class="small">按 matrixMulDrv 的 32 × 32 线程块演示，网格为 4 × 6。页面用 JavaScript 模拟单个线程的 FP32 累加，便于对照 matrixMul_kernel.cu。播放速度与 GPU 实际耗时无关。</footer>
+  <footer class="small">
+    按 <a href="./matrixMulDrv.cpp">matrixMulDrv.cpp</a> 的 32 × 32 线程块演示，网格为 4 × 6。
+    页面用 JavaScript 模拟单个线程的 FP32 累加，便于对照 <a href="./matrixMul_kernel.cu">matrixMul_kernel.cu</a>。播放速度与 GPU 实际耗时无关。
+    下一例可看<a href="../matrixMulDynlinkJIT/matrixMulDynlinkJIT.html">相同位置的线程如何在 T400 上执行乘加</a>，输入换成了伪随机数。
+  </footer>
 </main>
 <script>
 'use strict';

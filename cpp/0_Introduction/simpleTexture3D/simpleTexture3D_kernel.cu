@@ -82,7 +82,7 @@ __global__ void d_render(uint *d_output, uint imageW, uint imageH, float w, cuda
      *
      * 对照键盘操作。保持 w = 0.5 切到 Point 时，直接取 floor((u, v, w) × 32) = (8, 8, 16)，
      * 对应 115。在线性模式下把 w 调到 0.51 时，Z ≈ 15.82，两层的权重变为约 18% 和 82%。
-     * 交互图见 ../../../notes/diagrams/simpleTexture3D.html。硬件权重精度有限，结果可能与手算略有差异。
+     * 交互图见同目录的 simpleTexture3D.html。硬件权重精度有限，结果可能与手算略有差异。
      */
     float voxel = tex3D<float>(texObj, u, v, w);
 

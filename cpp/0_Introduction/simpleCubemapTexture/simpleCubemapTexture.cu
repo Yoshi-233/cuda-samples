@@ -44,7 +44,7 @@
  * 可以联系 OpenGL 天空盒的 texture(skybox, direction)。给定观察方向就能查到颜色。
  * 这里用编号代替颜色，先指定想读的面和纹素，再反推方向，方便逐项核对读到了哪里。
  *
- * 用浏览器打开 ../../../notes/diagrams/simpleCubemapTexture.html 可对照下方的核函数。
+ * 用浏览器打开同目录的 simpleCubemapTexture.html 可对照下方的核函数。
  * 在展开图上选一个面，拖动采样点，观察 (u, v)、方向分量和数组下标怎样一起变化。
  */
 

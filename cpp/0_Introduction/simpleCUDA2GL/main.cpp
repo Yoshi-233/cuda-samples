@@ -38,7 +38,7 @@
  * 两条路径的常规显示都省去了每帧拷回 CPU 再上传的步骤，仍各有一次纹理更新。
  * 对照上一例 simpleTexture3D，那里直接用 glDrawPixels 画 PBO 里的像素。这里得到一张可采样的
  * 二维纹理，例如可把 CUDA 处理过的相机画面贴在三维场景中的屏幕模型上。
- * 离线推演见仓库根目录 notes/diagrams/simpleCUDA2GL.html，默认跟踪像素 (37, 10)。
+ * 离线推演见本目录的 simpleCUDA2GL.html，默认跟踪像素 (37, 10)。
  */
 
 // USE_TEXSUBIMAGE2D uses glTexSubImage2D() to update the final result

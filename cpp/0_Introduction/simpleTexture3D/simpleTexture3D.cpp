@@ -175,7 +175,7 @@ void render()
     // printf("CUDA mapped PBO: May access %ld bytes\n", num_bytes);
 
     // call CUDA kernel, writing results to PBO
-    // ③ 跳到 .cu 的 render_kernel，再进 d_render。可对照 ../../../notes/diagrams/simpleTexture3D.html。
+    // ③ 跳到 .cu 的 render_kernel，再进 d_render。可对照同目录的 simpleTexture3D.html。
     render_kernel(gridSize, blockSize, d_output, width, height, w);
 
     // 核函数启动是异步的。这里检查启动错误，CUDA 与 OpenGL 的访问顺序由下面的 Unmap 保证。

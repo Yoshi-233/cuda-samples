@@ -150,7 +150,7 @@ UV 仍是 `(300.5 / 512, 256.5 / 512)`。原例每层都从 0 开始填数，所
 <details>
 <summary>先固定面内偏移，再换朝向</summary>
 
-面内偏移保持 `u = 9/64、v = 1/64`。面 2 朝 +Y，方向为 `(u, 1, v)`，固定的是 `cy`。向下移动时 `v` 增大，`cz` 随之增大。移动前的输出下标为 `2 × 4096 + 32 × 64 + 36 = 10276`，写入值为 -10276。[用交互图核对](diagrams/simpleCubemapTexture.html)
+面内偏移保持 `u = 9/64、v = 1/64`。面 2 朝 +Y，方向为 `(u, 1, v)`，固定的是 `cy`。向下移动时 `v` 增大，`cz` 随之增大。移动前的输出下标为 `2 × 4096 + 32 × 64 + 36 = 10276`，写入值为 -10276。[用交互图核对](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.html)
 
 </details>
 
@@ -165,7 +165,7 @@ UV 仍是 `(300.5 / 512, 256.5 / 512)`。原例每层都从 0 开始填数，所
 
 ## 行跨度和回绕寻址
 
-打开[行跨度交互图](diagrams/simplePitchLinearTexture.html)，仍选 B2，假设 GPU 行跨度从 32 字节变为 24 字节。CPU 与 GPU 两边的 `float` 下标、字节偏移和 [cudaMemcpy2D](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L238) 每行的拷贝量分别是多少？
+打开[行跨度交互图](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.html)，仍选 B2，假设 GPU 行跨度从 32 字节变为 24 字节。CPU 与 GPU 两边的 `float` 下标、字节偏移和 [cudaMemcpy2D](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L238) 每行的拷贝量分别是多少？
 
 <details>
 <summary>先算两端各自的行跨度，再看有效宽度</summary>
@@ -194,7 +194,7 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 </details>
 
-将[交互图](diagrams/simpleSurfaceWrite.html)恢复原图后，只把左下格灰度从 196 改为 0。输出位置 `(300, 256)` 会比只把左上格改为 0 时更亮还是更暗？预热和计时两次旋转会累积吗？
+将[交互图](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.html)恢复原图后，只把左下格灰度从 196 改为 0。输出位置 `(300, 256)` 会比只把左上格改为 0 时更亮还是更暗？预热和计时两次旋转会累积吗？
 
 <details>
 <summary>看四个邻点的权重，再追踪两次旋转的输入</summary>
@@ -205,7 +205,7 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 ## 三维采样和像素缓冲区
 
-在[交互图](diagrams/simpleTexture3D.html)里保持 `w = 0.5`，从 Linear 切到 Point。输出像素 `(128, 128)` 对应哪个体素？PBO 的四个字节和写入偏移怎么变？
+在[交互图](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.html)里保持 `w = 0.5`，从 Linear 切到 Point。输出像素 `(128, 128)` 对应哪个体素？PBO 的四个字节和写入偏移怎么变？
 
 <details>
 <summary>先选体素，再按小端字节序排列</summary>
@@ -225,7 +225,7 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 ## 从窗口反查纹素和线程
 
-在[交互图](diagrams/simpleCUDA2GL.html)里保留窗口像素 `(37, 10)`，只勾选四个角都改用 `1 − v`。现在是哪一个线程生成了这个位置显示的颜色？四边形左下角在窗口中的位置会变吗？
+在[交互图](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.html)里保留窗口像素 `(37, 10)`，只勾选四个角都改用 `1 − v`。现在是哪一个线程生成了这个位置显示的颜色？四边形左下角在窗口中的位置会变吗？
 
 <details>
 <summary>先算纹素行号，再除以块高</summary>
@@ -330,7 +330,7 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 </details>
 
-在[交互图](diagrams/vectorAddMMAP.html)中选“双卡 4 MiB”。假设 `residentDevices = {0, 1}`，`mappingDevices = {0}`，哪张卡执行读取 `A[524288]` 的线程？这个数在第几段，距该段起点多少字节？
+在[交互图](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.html)中选“双卡 4 MiB”。假设 `residentDevices = {0, 1}`，`mappingDevices = {0}`，哪张卡执行读取 `A[524288]` 的线程？这个数在第几段，距该段起点多少字节？
 
 <details>
 <summary>从数组下标算出虚拟地址和段内偏移</summary>
@@ -370,7 +370,7 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 ## 分块点积和线程协作
 
-打开[分块矩阵乘法交互图](diagrams/matrixMulDrv.html)，先选“只留 2 和 3”。第二轮 `k = 5` 时，线程 `(3, 7)` 自己搬进来的两个数都是 0。它怎样算出 6？
+打开[分块矩阵乘法交互图](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.html)，先选“只留 2 和 3”。第二轮 `k = 5` 时，线程 `(3, 7)` 自己搬进来的两个数都是 0。它怎样算出 6？
 
 <details>
 <summary>区分自己写入的格子和本项读取的格子</summary>
@@ -394,6 +394,35 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 <summary>分开算小块左上角和线程实际读取的元素</summary>
 
 `a` 从 4096 开始，每轮向右跨 32 列。第四轮是 `4096 + 3 × 32 = 4192`，下一次 4224 已超过上界 4223。此时 `p = 3 × 32 + 31 = 127`，最后一项取 `A[39][127]` 和 `B[127][35]`。本项之后，线程还要等本块通过第二道屏障，退出外层循环才写回 `C[5027]`。[四轮的起点与累计值](knowledge.md#四轮怎样算出同一个元素)
+
+</details>
+
+## 从入口到寄存器
+
+[主程序](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L121)把两个参数传给 `cuInit`。[驱动的函数类型](../cpp/0_Introduction/matrixMulDynlinkJIT/cuda_drvapi_dynlink_cuda.h#L1364)只接收一个参数。第二个参数交给谁了？找到了 `cuLaunchKernel` 的地址，是否已经找到了矩阵乘法的入口？
+
+<details>
+<summary>分别找一次 CPU 符号和 GPU 入口</summary>
+
+样例的 [cuInit 包装函数](../cpp/0_Introduction/matrixMulDynlinkJIT/cuda_drvapi_dynlink.c#L416) 用第二个参数选择驱动符号版本，只把第一个参数 0 传给真正的 `_cuInit`。`cuLaunchKernel` 是提交任务用的 CPU 函数。还需加载设备模块，调用 [cuModuleGetFunction](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L271) 取得 `matrixMul_bs32_32bit` 的句柄。[加载顺序](knowledge.md#动态加载和即时编译各做什么)
+
+</details>
+
+打开[单步图](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.html)，看默认的 `p = 37`。[PTX 第 430 行](../cpp/0_Introduction/matrixMulDynlinkJIT/extras/matrixMul_kernel_64.ptx#L430)里 `%f19` 和 `%f21` 是两个名字，为什么 [SASS 的 R9](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/matrixMul_bs32_32bit.sass#L94) 能同时出现在源和目的位置？下一项用哪一个值？
+
+<details>
+<summary>沿着 R9 读到下一条乘加</summary>
+
+旧 R9 是 `As[7][5]`，约为 `0.843488455`。这一条先读旧值，再将乘加结果约 `7.614089489` 写进 R9。点“下一项”，查看 `0x0400` 的最后一个操作数，那里读到的是新的部分和。[实测值和寄存器复用](knowledge.md#从一条乘加读懂寄存器复用)
+
+</details>
+
+把视角切到“同一指令”，从 lane 3 移到 lane 4。哪一个乘数不变？看到两行都写 R9，会互相覆盖吗？将每线程寄存器上限从 32 调到 24，T400 的一个 SM 能否同时驻留本例的两个块？
+
+<details>
+<summary>先分清每线程的值，再数每块的 warp</summary>
+
+两者都读 `A[39][37]`，后一线程改读 `B[37][36]`，计算 `C[39][36]`。同一指令的寄存器编号相同，每个线程保留自己的值。每块有 32 个 warp，已经达到这张卡每个 SM 的 warp 上限。即使每线程占用更少寄存器，也无法同时容纳两个这样的块。[每个 SM 的限制](knowledge.md#一个块怎样在-sm-上执行)
 
 </details>
 
@@ -439,5 +468,7 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 | 运行时读取的 `.cu` 像 Shader 吗？工作组、组内编号和全局下标怎样对应？ | [对照 OpenGL 计算着色器](knowledge.md#和计算着色器对照) |
 | 从应用往下追时，怎样知道该查构建、编译、驱动还是核函数？ | [用最后成功的调用缩小范围](knowledge.md#从报错定位到源码) |
 | `matrixMulDrv` 和 `vectorAddDrv` 的启动方式相似，为什么乘法要让一个块的线程共享两张表？ | [从主机到设备入口](knowledge.md#从主机找到矩阵乘法入口)和[同一行、同一列的复用](knowledge.md#自己搬入的数和乘法所读的数) |
-| 做点积时，As、Bs 分别固定哪个下标？为什么改算同一行的下一列能复用 As？ | [以 C 的一个元素走完四轮](knowledge.md#四轮怎样算出同一个元素)和[交互图](diagrams/matrixMulDrv.html) |
+| 做点积时，As、Bs 分别固定哪个下标？为什么改算同一行的下一列能复用 As？ | [以 C 的一个元素走完四轮](knowledge.md#四轮怎样算出同一个元素)和[交互图](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.html) |
 | 实际开发有现成的 CUDA 矩阵乘法吗？怎样把本例的行主序数据传给它？ | [cuBLAS 的 cublasSgemm 和三组跨度](knowledge.md#工程中怎样调用现成的矩阵乘法) |
+| 本例是 C++ 自己编译 PTX 吗？运行时会去读 `extras` 中的文件吗？ | [动态加载、内嵌数组与驱动 JIT](knowledge.md#动态加载和即时编译各做什么) |
+| PTX 如何变成 SASS？寄存器号如何分配，GPU 怎样执行这些指令？ | [R9 复用的实测记录](knowledge.md#从一条乘加读懂寄存器复用)和 [warp 调度与驻留限制](knowledge.md#一个块怎样在-sm-上执行) |

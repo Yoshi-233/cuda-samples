@@ -66,7 +66,7 @@
 #include "matrixMul.h"
 
 /*
- * 沿一次矩阵乘法阅读，配套图在仓库的 notes/diagrams/matrixMulDrv.html。
+ * 沿一次矩阵乘法阅读，配套图是同目录的 matrixMulDrv.html。
  *   1. main 进入 runTest，在 initCUDA 里加载 fatbin，取得核函数句柄和块边长。
  *   2. 回到 runTest，对照 matrixMul.h 展开矩阵尺寸，查看 A、B 的初值与启动参数。
  *   3. 从 cuLaunchKernel 跳到 matrixMul_kernel.cu 末尾选中的入口，再进入文件上半部的设备函数。

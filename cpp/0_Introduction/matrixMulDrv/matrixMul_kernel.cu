@@ -43,8 +43,8 @@
 //! wA is A's width and wB is B's width
 ////////////////////////////////////////////////////////////////////////////////
 /*
- * 从文件末尾的 matrixMul_bs32_64bit 进入 matrixMul<32, size_t>。可配合仓库中的离线图
- * notes/diagrams/matrixMulDrv.html 阅读。矩阵位置写成 [行][列]，块和线程坐标写成 (x, y)，均从 0 开始。
+ * 从文件末尾的 matrixMul_bs32_64bit 进入 matrixMul<32, size_t>。可配合同目录的离线图
+ * matrixMulDrv.html 阅读。矩阵位置写成 [行][列]，块和线程坐标写成 (x, y)，均从 0 开始。
  *
  * 先回忆最普通的矩阵乘法。固定输出行 row 和列 col，沿点积方向取 p = 0 ... wA - 1。
  * 每一步取 A[row][p] 和 B[p][col] 相乘并累加。这里 A、B、C 在显存里都是按行连续存放的一维数组。

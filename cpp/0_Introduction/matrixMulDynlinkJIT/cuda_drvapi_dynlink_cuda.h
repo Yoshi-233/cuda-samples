@@ -21,6 +21,8 @@
 /**
  * CUDA API versioning support
  */
+// 本例自带的接口声明版本。main 用它选择启动分支，initCUDA 也将它作为第二个参数传给本地 cuInit。
+// 紧接着的旧宏 CUDA_VERSION 和运行时查询的 cuDriverGetVersion 各有自己的用途。读分支时要认准名字。
 #define __CUDA_API_VERSION 5000
 
 /**
@@ -52,6 +54,7 @@ extern "C"
  */
 #if __CUDA_API_VERSION >= 3020
 
+// 本次 Linux 定义 __LP64__，CUdeviceptr 占 8 字节。它保存 GPU 地址，CPU 传参时用 &d_A 取存放该值的主机地址。
 #if defined(_WIN64) || defined(__LP64__)
     typedef unsigned long long CUdeviceptr;
 #else
@@ -63,6 +66,7 @@ extern "C"
     typedef int                           CUdevice;           /**< CUDA device */
     typedef struct CUctx_st              *CUcontext;          /**< CUDA context */
     typedef struct CUmod_st              *CUmodule;           /**< CUDA module */
+    // CUfunction 标识某个模块中的核函数。它由 cuModuleGetFunction 写回，随后交给 cuLaunchKernel。
     typedef struct CUfunc_st             *CUfunction;         /**< CUDA function */
     typedef struct CUarray_st            *CUarray;            /**< CUDA array */
     typedef struct CUmipmappedArray_st   *CUmipmappedArray;   /**< CUDA mipmapped array */
@@ -325,6 +329,8 @@ extern "C"
          * Max number of registers that a thread may use.\n
          * Option type: unsigned int
          */
+        // 枚举值 0 是选项的编号。主程序将此编号放在 jitOptions[2]，对应值 jitOptVals[2] 为 32。
+        // 这个值限制各线程可用的寄存器数。实际数量要查编译结果，见 sm75/registers.txt。
         CU_JIT_MAX_REGISTERS = 0,
 
         /**
@@ -353,6 +359,7 @@ extern "C"
          * option ::CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES) \n
          * Option type: char*
          */
+        // 主程序把可写的主机字符缓冲区地址填到 jitOptVals[1]，在 cuModuleLoadDataEx 返回后读取信息日志。
         CU_JIT_INFO_LOG_BUFFER,
 
         /**
@@ -361,6 +368,7 @@ extern "C"
          * OUT: Amount of log buffer filled with messages\n
          * Option type: unsigned int
          */
+        // 本例把这个选项放在下标 0。传入的容量为 1024 字节，包括字符串末尾的 0。
         CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
 
         /**
@@ -1352,6 +1360,7 @@ extern "C"
     /*********************************
      ** Initialization
      *********************************/
+    // typedef 给函数类型起名。这里的参数表描述驱动导出的单参数 cuInit，.c 文件用 tcuInit *_cuInit 保存地址。
     typedef CUresult CUDAAPI tcuInit(unsigned int Flags);
 
     /*********************************
@@ -1407,6 +1416,8 @@ typedef CUresult CUDAAPI tcuDeviceTotalMem(unsigned int *bytes, CUdevice dev);
 
     typedef CUresult CUDAAPI tcuModuleLoad(CUmodule *module, const char *fname);
     typedef CUresult CUDAAPI tcuModuleLoadData(CUmodule *module, const void *image);
+    // module 是输出。image 指向主机内存中的输入，本例为以 0 结尾的 PTX。
+    // numOptions 为 3，options[i] 解释 optionValues[i] 的含义。后者可能装整数，也可能装一个真正的主机地址。
     typedef CUresult CUDAAPI tcuModuleLoadDataEx(CUmodule     *module,
                                                  const void   *image,
                                                  unsigned int  numOptions,
@@ -1414,6 +1425,7 @@ typedef CUresult CUDAAPI tcuDeviceTotalMem(unsigned int *bytes, CUdevice dev);
                                                  void        **optionValues);
     typedef CUresult CUDAAPI tcuModuleLoadFatBinary(CUmodule *module, const void *fatCubin);
     typedef CUresult CUDAAPI tcuModuleUnload(CUmodule hmod);
+    // name 要匹配 PTX 的 .entry。函数成功时把句柄写到 *hfunc，本例随后由 initCUDA 把句柄带回 main。
     typedef CUresult CUDAAPI tcuModuleGetFunction(CUfunction *hfunc, CUmodule hmod, const char *name);
 
 #if __CUDA_API_VERSION >= 3020
@@ -1688,6 +1700,8 @@ tcuMemsetD2D32(CUdeviceptr dstDevice, unsigned int dstPitch, unsigned int ui, un
     typedef CUresult CUDAAPI tcuFuncSetCacheConfig(CUfunction hfunc, CUfunc_cache config);
     typedef CUresult CUDAAPI tcuFuncSetSharedMemConfig(CUfunction hfunc, CUsharedconfig config);
 
+    // 按声明读主程序的长参数列表。先指定核函数，再给网格 (4,6,1)、每块线程数 (32,32,1)。
+    // 接着传额外动态共享内存字节数 0 和默认流。kernelParams 指向五个实参地址组成的数组，extra 为空。
     typedef CUresult CUDAAPI tcuLaunchKernel(CUfunction   f,
                                              unsigned int gridDimX,
                                              unsigned int gridDimY,
@@ -1883,8 +1897,10 @@ typedef CUresult CUDAAPI tcuGraphicsResourceGetMappedPointer(CUdeviceptr       *
     /************************************
      ************************************/
 
+    // 这是样例自身的普通函数声明。与上面的 tcuInit 对照，多出的 cudaVersion 用来选择要解析的驱动符号。
     extern CUresult CUDAAPI cuInit(unsigned int, int cudaVersion);
 
+    // 以下 extern 声明指针变量。它们在 cuda_drvapi_dynlink.c 中定义并赋值。
     extern tcuDriverGetVersion        *cuDriverGetVersion;
     extern tcuDeviceGet               *cuDeviceGet;
     extern tcuDeviceGetCount          *cuDeviceGetCount;
@@ -1906,6 +1922,7 @@ typedef CUresult CUDAAPI tcuGraphicsResourceGetMappedPointer(CUdeviceptr       *
     extern tcuCtxSynchronize      *cuCtxSynchronize;
     extern tcuModuleLoad          *cuModuleLoad;
     extern tcuModuleLoadData      *cuModuleLoadData;
+    // 先在动态库里找这个 CPU 入口，再由它读取 PTX，生成并加载适用于当前设备的代码。
     extern tcuModuleLoadDataEx    *cuModuleLoadDataEx;
     extern tcuModuleLoadFatBinary *cuModuleLoadFatBinary;
     extern tcuModuleUnload        *cuModuleUnload;
@@ -1936,6 +1953,7 @@ typedef CUresult CUDAAPI tcuGraphicsResourceGetMappedPointer(CUdeviceptr       *
     extern tcuFuncGetAttribute                  *cuFuncGetAttribute;
     extern tcuFuncSetCacheConfig                *cuFuncSetCacheConfig;
     extern tcuFuncSetSharedMemConfig            *cuFuncSetSharedMemConfig;
+    // cuLaunchKernel(...) 的写法与调用普通函数相同。这里实际经由函数指针进入驱动。
     extern tcuLaunchKernel                      *cuLaunchKernel;
     extern tcuArrayDestroy                      *cuArrayDestroy;
     extern tcuTexRefCreate                      *cuTexRefCreate;

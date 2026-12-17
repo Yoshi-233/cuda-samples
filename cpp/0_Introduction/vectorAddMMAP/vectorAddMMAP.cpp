@@ -45,7 +45,7 @@
  *      再到 multidevicealloc_memmap.cpp 看预留地址、分配物理显存、逐段映射和设置权限。
  *   3. 回到 cuMemcpyHtoD 和 cuLaunchKernel，在 vectorAdd_kernel.cu 中跟踪 A[49999]。
  *   4. 回到 CleanupNoFailure，比较拷贝时的 size 和解除映射时的 allocationSize。
- * 仓库中的 notes/diagrams/vectorAddMMAP.html 可以切换单卡和双卡，查看分段边界两侧的元素。
+ * 同目录的 vectorAddMMAP.html 可以切换单卡和双卡，查看分段边界两侧的元素。
  */
 
 // Includes

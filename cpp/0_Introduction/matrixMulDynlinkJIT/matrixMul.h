@@ -31,6 +31,13 @@
 
 // Matrix dimensions
 // (chosen as multiples of the thread block size for simplicity)
+/*
+ * 宏在使用处展开，block_size 来自 initCUDA，本例固定为 32。W 是列数，H 是行数。
+ *   A[HA][WA] = A[192][128]，B[HB][WB] = B[128][128]。WA 和 HB 相等，点积长度为 128。
+ *   C[HC][WC] = C[192][128]。每块写 32 × 32 个输出，网格横向 4 块，纵向 6 块。
+ *   每轮消耗点积中的 32 项，共 4 轮。这里恰好与横向块数相同，前者由 WA 决定，后者由 WC 决定。
+ * 原核函数直接搬满一整块，未对边缘补零。不要只改成向上取整的网格就传入任意尺寸。
+ */
 #define WA (4 * block_size) // Matrix A width
 #define HA (6 * block_size) // Matrix A height
 #define WB (4 * block_size) // Matrix B width

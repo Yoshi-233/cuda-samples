@@ -4,13 +4,13 @@
 
 ## 下次从这里开始
 
-**2026-12-17 · 已讲解并注释 [matrixMulDrv](knowledge.md#driver-api-分块矩阵乘法)，原例在 T400 上运行通过。** 从 [runTest](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L124) 追到 [initCUDA 选择核函数](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L383)，经 [cuLaunchKernel](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L212) 进入 [32 × 32 的入口](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L186)。跟着块 `(1, 1)` 内的线程 `(3, 7)` 算到 [C 的写回](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L171)和 [CPU 校验](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L285)。已能复述小块移动和数据复用的思路。复习时注意 As 固定行、Bs 固定列，`k` 同时改变 As 的列和 Bs 的行。可以打开[离线交互图](diagrams/matrixMulDrv.html)看 `2 × 3` 的例子，再做[三道自测](questions.md#分块点积和线程协作)。
+**2026-12-17 · 已讲解并注释 [matrixMulDynlinkJIT](knowledge.md#从-ptx-到-sass)，原例在 T400 上运行通过。** 从 [main](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L289) 追到[动态加载器](../cpp/0_Introduction/matrixMulDynlinkJIT/cuda_drvapi_dynlink.c#L416)、[驱动 JIT](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L240) 和 [cuLaunchKernel](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L364)。最后对照 [PTX 的乘加](../cpp/0_Introduction/matrixMulDynlinkJIT/extras/matrixMul_kernel_64.ptx#L428)、[SASS 的 R9](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/matrixMul_bs32_32bit.sass#L94) 与 [C 的写回](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/matrixMul_bs32_32bit.sass#L160)。可用[离线图](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.html)复查 `p = 37`，或做[三道自测](questions.md#从入口到寄存器)。
 
-目前没有明确遗留问题。按[示例索引](README.md#0_introduction)，下一例是 [matrixMulDynlinkJIT](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L225)。从 [initCUDA](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L90) 看 [cuInit 为什么多传一个版本号](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L99)，再对照 [cuModuleLoadDataEx 接收的 PTX 和 JIT 选项](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L187)与本例的 [cuModuleLoadData 加载 fatbin](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L360)。矩阵乘法的重复部分简述即可。
+目前没有明确遗留问题。按[示例索引](README.md#0_introduction)，下一例是 [simpleTextureDrv.cpp](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L95)。从 [runTest](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L108) 看[加载模块和查找 transformKernel](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L345)，再回到[创建数组](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L156)、[二维拷贝](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L166)、[创建纹理对象](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L183)和[传给核函数](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L196)。已讲过的 Driver API 启动和纹理采样部分简述即可。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
-**讲解习惯**　优先回答指定的代码片段。读完整示例时按最容易理解的顺序选入口，多数可以从 `main()` 开始。涉及多个文件或回调时，可以先看数据流和关键对象，再沿一次调用走完，标明从哪里进入、返回到哪里。已讲过的语句简述作用即可。写注释遇到空间关系时，可以在对应代码旁附上离线 HTML 图的相对路径。
+**讲解习惯**　优先回答指定的代码片段。读完整示例时按最容易理解的顺序选入口，多数可以从 `main()` 开始。涉及多个文件或回调时，可以先看数据流和关键对象，再沿一次调用走完，标明从哪里进入、返回到哪里。已讲过的语句简述作用即可。有离线交互图时，放在对应用例的源码目录，按“示例名.html”命名。源码注释写同目录文件名，笔记用相对链接。
 
 **注释范围**　讲解时跟进了哪些仓库源码，写注释时就一起覆盖对应段落。包括主程序、核函数、实际读过的公共头文件和构建规则。例如从 `vectorAdd.cpp` 进入 `Common/nvrtc_helper.h` 后，调用处写清输入和返回值，辅助函数内解释实现、资源归属和回到主程序的位置。保留原逻辑，按需校正笔记的源码行号，保持示例索引不变。
 
@@ -29,16 +29,17 @@
 | 已讨论并加注释 | [fp16ScalarProduct](knowledge.md#half2-点积) 的两路乘加、共享内存归约、转为 `float` 的位置和两种写法的一致性。[自测](questions.md#每块的共享内存) 区分静态数组与启动时额外申请的字节数。 |
 | 已讨论并加注释 | [simpleTexture](knowledge.md#纹理坐标和双线性插值) 的纹理对象、围绕中心旋转、越界回绕和双线性插值。[两个像素的推导](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L133) 分别跟踪输出位置 `(300, 256)` 和 `(256, 256)`。 |
 | 已讨论并加注释 | [simpleLayeredTexture](knowledge.md#分层二维纹理) 的分层数组、行跨度、半像素偏移和逐层启动。对照[同一位置的五层结果](knowledge.md#同一位置换一层会变什么)，区分层内下标与输出数组下标。 |
-| 已讨论并加注释 | [simpleCubemapTexture](knowledge.md#立方体贴图) 的六面顺序、面内坐标和方向向量。[交互图](diagrams/simpleCubemapTexture.html)可切换面、拖动采样点并对照读写结果。 |
-| 已确认理解并加注释 | [simplePitchLinearTexture](knowledge.md#行跨度和纹理回绕) 比较二维线性显存与 CUDA 数组的纹理读取。用[交互图](diagrams/simplePitchLinearTexture.html)切换行跨度，跟踪跨过右边界和下边界的线程。[自测](questions.md#行跨度和回绕寻址) |
-| 已讨论并加注释 | [simpleSurfaceWrite](knowledge.md#surface-和-texture-共用一个数组) 通过 Surface 写入 CUDA 数组，再通过 Texture 旋转采样。[交互图](diagrams/simpleSurfaceWrite.html)可改变四个线程写入的灰度，观察输出像素 `(300, 256)` 的变化。 |
-| 已确认理解并加注释 | [simpleTexture3D](knowledge.md#三维纹理切片与-opengl-显示) 的三线性插值、跨文件调用、PBO 映射与 GL 双缓冲显示。[交互图](diagrams/simpleTexture3D.html)可切换深度和过滤方式，查看输出字节。[自测](questions.md#三维采样和像素缓冲区) |
-| 已讨论并加注释 | [simpleCUDA2GL](knowledge.md#cuda-生成图像与-opengl-纹理) 从像素 `(37, 10)` 追踪两条纹理更新路径、裁剪坐标到 NDC 的变换和 UV 插值。已确认理解默认投影下左下角的顶点坐标。按公式推算的 262144 个像素与参考 PPM 的 RGB 一致。[交互图](diagrams/simpleCUDA2GL.html)可切换路径或翻转 V，反查对应的 CUDA 线程。[自测](questions.md#从窗口反查纹素和线程) |
+| 已讨论并加注释 | [simpleCubemapTexture](knowledge.md#立方体贴图) 的六面顺序、面内坐标和方向向量。[交互图](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.html)可切换面、拖动采样点并对照读写结果。 |
+| 已确认理解并加注释 | [simplePitchLinearTexture](knowledge.md#行跨度和纹理回绕) 比较二维线性显存与 CUDA 数组的纹理读取。用[交互图](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.html)切换行跨度，跟踪跨过右边界和下边界的线程。[自测](questions.md#行跨度和回绕寻址) |
+| 已讨论并加注释 | [simpleSurfaceWrite](knowledge.md#surface-和-texture-共用一个数组) 通过 Surface 写入 CUDA 数组，再通过 Texture 旋转采样。[交互图](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.html)可改变四个线程写入的灰度，观察输出像素 `(300, 256)` 的变化。 |
+| 已确认理解并加注释 | [simpleTexture3D](knowledge.md#三维纹理切片与-opengl-显示) 的三线性插值、跨文件调用、PBO 映射与 GL 双缓冲显示。[交互图](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.html)可切换深度和过滤方式，查看输出字节。[自测](questions.md#三维采样和像素缓冲区) |
+| 已讨论并加注释 | [simpleCUDA2GL](knowledge.md#cuda-生成图像与-opengl-纹理) 从像素 `(37, 10)` 追踪两条纹理更新路径、裁剪坐标到 NDC 的变换和 UV 插值。已确认理解默认投影下左下角的顶点坐标。按公式推算的 262144 个像素与参考 PPM 的 RGB 一致。[交互图](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.html)可切换路径或翻转 V，反查对应的 CUDA 线程。[自测](questions.md#从窗口反查纹素和线程) |
 | 已讨论、加注释并运行 | [simpleDrvRuntime](knowledge.md#runtime-与-driver-混用) 用 Driver API 加载模块，用 Runtime 分配数组和流。对照[参数布局与最后一个有效线程](knowledge.md#从主机参数到最后一个线程)，区分[设备代码和 Linux 共享库](knowledge.md#设备代码与-linux-共享库)。 |
 | 已讨论并加注释 | [vectorAddDrv](knowledge.md#vectoradddrv-的两种传参方式) 用 Driver API 完成向量加法。对照 [32 字节的指针数组与 28 字节的参数值](knowledge.md#offset-在数什么)，区分默认流中的执行顺序和主机等待。[自测](questions.md#参数数组和字节偏移) |
-| 已理解、加注释并运行 | [vectorAddMMAP](knowledge.md#虚拟内存和多卡显存) 区分虚拟地址、物理显存、句柄和访问权限。用[交互图](diagrams/vectorAddMMAP.html)查看相邻元素怎样落到两份物理分配里。[自测](questions.md#虚拟地址和显存分段) |
+| 已理解、加注释并运行 | [vectorAddMMAP](knowledge.md#虚拟内存和多卡显存) 区分虚拟地址、物理显存、句柄和访问权限。用[交互图](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.html)查看相邻元素怎样落到两份物理分配里。[自测](questions.md#虚拟地址和显存分段) |
 | 已讨论、加注释并运行 | [vectorAdd_nvrtc](knowledge.md#从源码到函数句柄) 从源码生成 CUBIN，按名称查找核函数，再启动计算。用[两个实验](knowledge.md#从报错定位到源码)区分函数查找失败和 GPU 结果与预期不符。 |
-| 已讨论、加注释并运行 | [matrixMulDrv](knowledge.md#从主机找到矩阵乘法入口) 的入口选择、[分块点积](knowledge.md#四轮怎样算出同一个元素)、[共享内存中的读写](knowledge.md#自己搬入的数和乘法所读的数)和主机计时。另有 [cuBLAS 调用对照](knowledge.md#工程中怎样调用现成的矩阵乘法)，未接入原例。 |
+| 已讨论、加注释并运行 | [matrixMulDrv](knowledge.md#从主机找到矩阵乘法入口) 的入口选择、[分块点积](knowledge.md#四轮怎样算出同一个元素)、[共享内存中的读写](knowledge.md#自己搬入的数和乘法所读的数)和主机计时。[分块乘法图](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.html)保留常量与稀疏输入两种模式。另有 [cuBLAS 调用对照](knowledge.md#工程中怎样调用现成的矩阵乘法)，未接入原例。 |
+| 已讨论、加注释并运行 | [matrixMulDynlinkJIT](knowledge.md#动态加载和即时编译各做什么) 区分 CPU 函数地址和 GPU 入口，追踪 [PTX 到 SASS 的寄存器复用](knowledge.md#从一条乘加读懂寄存器复用)及[块在 SM 上的驻留限制](knowledge.md#一个块怎样在-sm-上执行)。[PTX 逐段导读](../cpp/0_Introduction/matrixMulDynlinkJIT/extras/README.TXT) · [寄存器记录](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/registers.txt) |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
@@ -57,6 +58,7 @@
 | `(cd build/vectorAddMMAP && ./vectorAddMMAP)` | 设备 0 输出 `VIRTUAL ADDRESS MANAGEMENT SUPPORTED = 1` 和 `Result = PASS`。另用临时副本测得最小粒度 2 MiB，映射后权限由 0 变为授权后的 3。单卡分成两段、元素增至 1048576 的实验也通过校验。 |
 | 在临时构建目录中运行 `./vectorAdd_nvrtc` | 添加注释前，临时补齐 NVRTC 13.2.51 后原例输出 `CUDA kernel launch with 196 blocks of 256 threads` 和 `Test PASSED`。修改临时源码副本做了两次对照，恢复后再次通过。临时依赖和构建目录已清理。 |
 | `(cd build/matrixMulDrv && ./matrixMulDrv)` | 加注释前，原例输出 `32 block size selected` 和 `Result = PASS`。用同一个 fatbin 做了[前缀累加、稀疏输入和动态共享内存对照](knowledge.md#四轮怎样算出同一个元素)。本次加注释后没有重新编译 CUDA，另在浏览器里核对了交互图的下标和累加值。 |
+| `./build/matrixMulDynlinkJIT/matrixMulDynlinkJIT` | 加注释前，原例输出 `Test run success!`，信息日志为空。`C[5027]` 回读约为 `26.44959259`，24576 项的均方误差约为 `2.73 × 10⁻¹¹`。文字和图更新后未重新编译或执行 CUDA。离线图在浏览器中核对了同一线程的 128 项和同一条指令的 32 个线程。 |
 
 复现 `matrixMulDrv` 时，从仓库根目录构建，再到生成的 `matrixMul_kernel64.fatbin` 所在目录运行。这里的架构 75 对应 T400。
 

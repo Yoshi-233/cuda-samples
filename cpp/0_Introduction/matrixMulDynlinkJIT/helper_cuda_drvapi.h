@@ -40,16 +40,20 @@ inline int ftoi(float value) { return (value >= 0 ? static_cast<int>(value + 0.5
 // This will output the proper CUDA error strings in the event that a CUDA host
 // call returns an error
 #ifndef checkCudaErrors
+// 使用本目录的 Driver API 检查宏。__FILE__ 和 __LINE__ 取调用处的位置，出错可以直接回到具体的 cu* 调用。
 #define checkCudaErrors(err) __checkCudaErrors(err, __FILE__, __LINE__)
 
 extern "C" CUresult INIT_ERROR_FUNCTIONS(void);
 
 // These are the inline versions for all of the SDK helper functions
+// err 是前一项调用返回的 CUresult。成功时什么都不做。这个检查函数本身不等待 GPU 计算完成。
 inline void __checkCudaErrors(CUresult err, const char *file, const int line)
 {
     if (CUDA_SUCCESS != err) {
         const char *errorStr = NULL;
 
+        // 特殊情况是本地 cuInit 还没来得及填完函数表就失败了。此时先进入 cuda_drvapi_dynlink.c，
+        // 另行取得 cuGetErrorString 的地址，避免直接调用空指针。
         if (!cuGetErrorString) {
             CUresult result = INIT_ERROR_FUNCTIONS();
             if (result != CUDA_SUCCESS) {
@@ -57,6 +61,8 @@ inline void __checkCudaErrors(CUresult err, const char *file, const int line)
                 exit(EXIT_FAILURE);
             }
         }
+        // 驱动把错误说明的地址写入 errorStr，调用方只读它，无需 free。本例打印后终止进程。
+        // 如果错误出现在 cuCtxSynchronize，还要回看之前异步提交的核函数。
         cuGetErrorString(err, &errorStr);
         fprintf(stderr,
                 "checkCudaErrors() Driver API error = %04d \"%s\" from file <%s>, "

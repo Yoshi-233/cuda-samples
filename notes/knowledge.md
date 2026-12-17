@@ -20,7 +20,7 @@
 
 ## 一个线程怎样算出矩阵乘积
 
-复习 Driver 版时可打开[分块矩阵乘法交互图](diagrams/matrixMulDrv.html)，对照[同一线程的四轮计算](#四轮怎样算出同一个元素)。
+复习 Driver 版时可打开[分块矩阵乘法交互图](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.html)，对照[同一线程的四轮计算](#四轮怎样算出同一个元素)。
 
 沿用 `matrixMul` 默认尺寸。按行数 × 列数，A 是 320 × 320，B 是 320 × 640，C 是 320 × 640。矩阵下标从 0 开始，`dim3` 的 x 对应列，y 对应行。每块 32 × 32 个线程，每个线程负责 C 的一个元素。[核函数和块起点](../cpp/0_Introduction/matrixMul/matrixMul.cu#L65)
 
@@ -227,7 +227,7 @@
 
 ## 立方体贴图
 
-[simpleCubemapTexture](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L80) 演示怎样用一个三维方向查到一张图上的一个纹素。用浏览器打开本地的[立方体贴图交互图](diagrams/simpleCubemapTexture.html)，选中面 0，拖动绿色采样点，再保持列号和行号不变切换到面 2，观察哪个方向分量固定为 1。
+[simpleCubemapTexture](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.cu#L80) 演示怎样用一个三维方向查到一张图上的一个纹素。用浏览器打开本地的[立方体贴图交互图](../cpp/0_Introduction/simpleCubemapTexture/simpleCubemapTexture.html)，选中面 0，拖动绿色采样点，再保持列号和行号不变切换到面 2，观察哪个方向分量固定为 1。
 
 ### 两个中心和面内坐标
 
@@ -279,7 +279,7 @@
 
 ## 行跨度和纹理回绕
 
-从 [simplePitchLinearTexture 的 main](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L132) 进入 [runTest](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L147)。CPU 给一张 2048 × 2048 的图从 0 开始连续编号，把同一份输入分别上传到两种 GPU 存储中。用浏览器打开本地的[行跨度和纹理回绕交互图](diagrams/simplePitchLinearTexture.html)，可以分别观察显存地址和采样坐标。
+从 [simplePitchLinearTexture 的 main](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L132) 进入 [runTest](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L147)。CPU 给一张 2048 × 2048 的图从 0 开始连续编号，把同一份输入分别上传到两种 GPU 存储中。用浏览器打开本地的[行跨度和纹理回绕交互图](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.html)，可以分别观察显存地址和采样坐标。
 
 | 调用顺序 | 二维线性显存 | CUDA 数组 |
 | --- | --- | --- |
@@ -334,7 +334,7 @@
 
 ### 四个写入线程怎样影响一个输出像素
 
-打开本地[交互图](diagrams/simpleSurfaceWrite.html)，点选原图的 `(294, 276)`。同一个位置在三个步骤中有三种写法，下标从 0 开始。
+打开本地[交互图](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.html)，点选原图的 `(294, 276)`。同一个位置在三个步骤中有三种写法，下标从 0 开始。
 
 1. [线性显存读取](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L102)用 `float` 元素下标。块 `(36, 34)` 中的线程 `(6, 4)` 读取 `dData[276 × 512 + 294]`，即 `dData[141606]`，得到 `194 / 255`。
 2. [surf2Dwrite](../cpp/0_Introduction/simpleSurfaceWrite/simpleSurfaceWrite.cu#L120) 的横坐标用行内字节偏移，纵坐标用行号。第 294 列从字节 `294 × 4 = 1176` 开始，传入 `(1176, 276)`。CUDA 负责定位到该行。[Surface 寻址规则](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#surface-object-api)
@@ -367,7 +367,7 @@
 
 ### 从八个体素到一个红色像素
 
-用浏览器打开本地[交互图](diagrams/simpleTexture3D.html)。固定块 `(8, 8)` 的线程 `(0, 0)`，改变深度，观察参与采样的体素和右侧四个输出字节。
+用浏览器打开本地[交互图](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.html)。固定块 `(8, 8)` 的线程 `(0, 0)`，改变深度，观察参与采样的体素和右侧四个输出字节。
 
 1. [计算线程坐标](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L53) 得到 `x = y = 8 × 16 = 128`。除以输出宽高 512，得到 `u = v = 0.25`。
 2. [三线性过滤](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D_kernel.cu#L65) 按输入尺寸和体素中心定位。`w = 0.5` 时坐标为 `(7.5, 7.5, 15.5)`。两个相邻切片上各有四个体素参与计算，层内平均值分别为 72.5 和 126，深度方向等权得到 99.25。对照[整数层号和连续深度](#同样的三个尺寸怎样区分层和深度)。
@@ -388,7 +388,7 @@ OpenGL 用 `pbo` 绑定缓冲区，CUDA 用 `cuda_pbo_resource` 管理注册关�
 
 ### 一个线程写出的四个字节
 
-从 [CPU 启动函数](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.cu#L93) 进入 [cudaProcess](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.cu#L56)。在[离线交互图](diagrams/simpleCUDA2GL.html)中保留默认方向，跟踪窗口左下方的蓝色像素 `(37, 10)`。所有坐标和下标从 0 开始。
+从 [CPU 启动函数](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.cu#L93) 进入 [cudaProcess](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.cu#L56)。在[离线交互图](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.html)中保留默认方向，跟踪窗口左下方的蓝色像素 `(37, 10)`。所有坐标和下标从 0 开始。
 
 1. 块 `(2, 0)` 中的线程 `(5, 10)` 得到列 `2 × 16 + 5 = 37`、行 `0 × 16 + 10 = 10`。线程只用坐标计算颜色，无须读入图片。
 2. [掩码 0x20](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.cu#L71) 检查二进制的第 5 位。`37 & 32 = 32`，`10 & 32 = 0`，得到 `c4 = (100, 0, 0, 0)`。这两位分别控制蓝色和红色，每 32 个像素切换一次。每个色块覆盖 `2 × 2` 个线程块。
@@ -415,7 +415,7 @@ OpenGL 用 `pbo` 绑定缓冲区，CUDA 用 `cuda_pbo_resource` 管理注册关�
 
 [四对顶点与 UV](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L383) 中，第一对把 `(u, v) = (0, 0)` 贴到左下角。顶点着色器把 UV 写进 [`gl_TexCoord[0].xy`](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L232)，光栅化时插值。这里的 0 选择第 0 组坐标。[`glUniform1i(id, 0)`](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L379) 里的 0 选择采样器要读的纹理单元。
 
-窗口和纹理都是 512 × 512 时，窗口像素 `(37, 10)` 的中心是 `(37.5, 10.5)`。插值得到 `UV = (37.5/512, 10.5/512)`，最近点采样读到纹素 `(37, 10)`。在[交互图](diagrams/simpleCUDA2GL.html)里只把四角的 v 改成 `1 − v`，同一个窗口像素就会读到 `(37, 501)`，颜色从蓝变紫。
+窗口和纹理都是 512 × 512 时，窗口像素 `(37, 10)` 的中心是 `(37.5, 10.5)`。插值得到 `UV = (37.5/512, 10.5/512)`，最近点采样读到纹素 `(37, 10)`。在[交互图](../cpp/0_Introduction/simpleCUDA2GL/simpleCUDA2GL.html)里只把四角的 v 改成 `1 − v`，同一个窗口像素就会读到 `(37, 501)`，颜色从蓝变紫。
 
 另一个容易混淆的翻转发生在[保存 PPM](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L454) 时。[保存函数](../Common/rendercheck_gl.h#L192)反转行序，所以原画面从下数第 10 行的蓝色像素保存在文件从上数第 501 行。这里仅改变文件行序，窗口中的颜色保持原样。[自测](questions.md#从窗口反查纹素和线程)
 
@@ -566,7 +566,7 @@ cmake --build build/simpleDrvRuntime --parallel 2
 
 ## 虚拟内存和多卡显存
 
-从 [vectorAddMMAP.cpp 中给 d_A 分配显存的位置](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L231) 读起。上一例用 [cuMemAlloc](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L151) 得到一个设备地址。这一例用 [simpleMallocMultiDeviceMmap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L48) 选择每段显存的位置和读写权限。两种方式最终都可以把一个连续的数组地址交给 [VecAdd_kernel](../cpp/0_Introduction/vectorAddMMAP/vectorAdd_kernel.cu#L51)。[打开离线交互图](diagrams/vectorAddMMAP.html)
+从 [vectorAddMMAP.cpp 中给 d_A 分配显存的位置](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L231) 读起。上一例用 [cuMemAlloc](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L151) 得到一个设备地址。这一例用 [simpleMallocMultiDeviceMmap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L48) 选择每段显存的位置和读写权限。两种方式最终都可以把一个连续的数组地址交给 [VecAdd_kernel](../cpp/0_Introduction/vectorAddMMAP/vectorAdd_kernel.cu#L51)。[打开离线交互图](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.html)
 
 ### 物理分配和访问设备
 
@@ -602,7 +602,7 @@ cmake --build build/simpleDrvRuntime --parallel 2
 
 ### 连续地址怎样跨过两段显存
 
-在[交互图](diagrams/vectorAddMMAP.html)中选择“双卡 50000 个数”。假设两张卡粒度均为 2 MiB，总长度会取整到 4 MiB，前 200000 字节全在第一段。第二张卡虽已分配显存，却没有存放任何有效元素。
+在[交互图](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.html)中选择“双卡 50000 个数”。假设两张卡粒度均为 2 MiB，总长度会取整到 4 MiB，前 200000 字节全在第一段。第二张卡虽已分配显存，却没有存放任何有效元素。
 
 再切换到“双卡 4 MiB”，一个数组刚好装下 1048576 个 `float`。每段有 524288 项。在 GPU 0 执行的两个线程会分别访问下面的位置。
 
@@ -712,7 +712,7 @@ checkCudaErrors(simpleFreeMultiDeviceMmap(ptr, mappedBytes));
 
 ## Driver API 分块矩阵乘法
 
-用浏览器打开[分块矩阵乘法交互图](diagrams/matrixMulDrv.html)。先保留 `C[39][35]`，按第 1 至第 4 轮依次切换。A 的高亮块向右走，B 的高亮块向下走，C 的目标格始终不动。再选“只留 2 和 3”，把 `k` 从 4 拖到 5，观察哪个线程搬数、哪个线程做乘加。
+用浏览器打开[分块矩阵乘法交互图](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.html)。先保留 `C[39][35]`，按第 1 至第 4 轮依次切换。A 的高亮块向右走，B 的高亮块向下走，C 的目标格始终不动。再选“只留 2 和 3”，把 `k` 从 4 拖到 5，观察哪个线程搬数、哪个线程做乘加。
 
 ### 从主机找到矩阵乘法入口
 
@@ -774,3 +774,48 @@ cublasStatus_t status = cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
 ```
 
 两个 `CUBLAS_OP_N` 都表示按库看到的形状直接相乘。三个跨度 `N、K、N` 分别来自原 B、A、C 的行宽。使用时通过 `cublasCreate` 创建并复用句柄，检查返回的 `cublasStatus_t`，等待相应流上的计算和回读完成后再释放缓冲区，最后用 `cublasDestroy` 销毁句柄。也可以在 [cuBLASLt 矩阵布局](https://docs.nvidia.com/cuda/cublas/index.html#cublasltorder-t) 中显式指定 `CUBLASLT_ORDER_ROW`。这里仅做调用对照，原例运行的是手写核函数。[三道自测](questions.md#分块点积和线程协作)
+
+## 从 PTX 到 SASS
+
+在 [matrixMulDynlinkJIT 的离线图](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.html)里，先看默认的 `p = 37`，再切到同一指令的 32 个线程。前者能看清一次乘加怎样接上下一次，后者能看清每个线程的 R9 为什么可以存不同的值。可与[分块乘法图](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.html)对照。两例定位的是同一个输出，输入数据不同。
+
+### 动态加载和即时编译各做什么
+
+| 沿调用顺序读 | 输入、产物和检查位置 |
+| --- | --- |
+| [main](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L289) → [initCUDA](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L109) → [本地 cuInit](../cpp/0_Introduction/matrixMulDynlinkJIT/cuda_drvapi_dynlink.c#L416) | 本地头文件把 [API 版本](../cpp/0_Introduction/matrixMulDynlinkJIT/cuda_drvapi_dynlink_cuda.h#L26)写为 5000。包装层用这个值选择符号版本，真正的[驱动初始化函数](../cpp/0_Introduction/matrixMulDynlinkJIT/cuda_drvapi_dynlink_cuda.h#L1364)只接收 `Flags = 0`。 |
+| [dlopen](../cpp/0_Introduction/matrixMulDynlinkJIT/cuda_drvapi_dynlink.c#L324) → [dlsym](../cpp/0_Introduction/matrixMulDynlinkJIT/cuda_drvapi_dynlink.c#L354) → [调用 _cuInit](../cpp/0_Introduction/matrixMulDynlinkJIT/cuda_drvapi_dynlink.c#L428) | Linux 上打开 `libcuda.so.1`，按名字取得 **CPU 函数地址**。例如 [cuCtxCreate_v2](../cpp/0_Introduction/matrixMulDynlinkJIT/cuda_drvapi_dynlink.c#L542) 的地址保存在 `cuCtxCreate`。缺库或缺符号，先查这一层。 |
+| [cuModuleLoadDataEx](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L240) | 驱动读取内嵌 PTX 和[三个选项](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L200)，为当前设备准备机器码并返回模块。选项 0 是日志容量 1024，选项 1 是主机日志地址，选项 2 是每线程寄存器上限 32。信息日志可以为空，用返回码判断调用是否成功。 |
+| [cuModuleGetFunction](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L271) | 以模块和入口名查找 **GPU 核函数句柄**。找不到时，核对 [PTX 的 .entry](../cpp/0_Introduction/matrixMulDynlinkJIT/extras/matrixMul_kernel_64.ptx#L333)。64 位设备地址对应文件名中的 `_64`，块边长对应 `bs32`，两个 32 位行宽对应入口名中的 `_32bit`。 |
+| [args](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L356) → [cuLaunchKernel](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L364) | 驱动从五个主机地址读取参数值。实测参数偏移依次是 0、8、16、24、28 字节，值共占 32 字节。在 64 位主机上，保存五个地址的 `args` 数组本身占 40 字节。提交后用 [cuCtxSynchronize](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L407) 等待，注意此前的异步错误。 |
+
+[构建规则](../cpp/0_Introduction/matrixMulDynlinkJIT/CMakeLists.txt#L22)编入的是两个 `*_ptxdump.c`。本例没有在运行时打开 `.ptx`，也没有像 [vectorAdd_nvrtc](#从源码到函数句柄) 那样先用 NVRTC 编译 CUDA C++。64 位数组共 26489 字节，含末尾的零。读 [ptx2c.py](../cpp/0_Introduction/matrixMulDynlinkJIT/extras/ptx2c.py#L76) 可以看到数组如何生成。[可读的 PTX](../cpp/0_Introduction/matrixMulDynlinkJIT/extras/matrixMul_kernel_64.ptx#L2) 声明目标 `sm_20`，数组里为 `sm_10`，还有旧的文件信息。核对过选中入口的指令，两边一致。修改可读 PTX 不会自动更新数组。
+
+对照 NVIDIA 的 [cuInit](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__INITIALIZE.html)、[模块加载与函数查找](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MODULE.html) 和 [JIT 选项](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__TYPES.html)。示例中的双参数包装函数和错误检查[辅助函数](../cpp/0_Introduction/matrixMulDynlinkJIT/helper_cuda_drvapi.h#L50)均在用例目录内。
+
+### 从一条乘加读懂寄存器复用
+
+跟着块 `(1, 1)` 的线程 `(3, 7)`。按 [PTX 中文导读](../cpp/0_Introduction/matrixMulDynlinkJIT/extras/README.TXT)看第二轮 `t = 1`，块内 `k = 5`，全局下标 `p = 32 × 1 + 5 = 37`。原来在 CUDA C++ 里写成 `Csub += As[ty][k] * Bs[k][tx]` 的这一项，能在三处核对。
+
+1. [PTX 第 428～430 行](../cpp/0_Introduction/matrixMulDynlinkJIT/extras/matrixMul_kernel_64.ptx#L428)的两条 `ld.shared.f32` 沿行走 20 字节、沿列走 640 字节，读出 `As[7][5]` 和 `Bs[5][3]`。接着 `mad.f32 %f21, %f19, %f20, %f18` 计算乘积加原部分和。
+2. T400 的 JIT 结果先在 [0x0350](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/matrixMul_bs32_32bit.sass#L76) 把 B 装入 R12，再在 [0x0370](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/matrixMul_bs32_32bit.sass#L78) 一次读四个 A，第二个进入 R9。[0x03e0 的 FFMA](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/matrixMul_bs32_32bit.sass#L94) 为 `FFMA.FTZ R9, R12, R9, R8`，按目的寄存器在前的习惯读，运算顺序可类比 AArch64 的 `FMADD S9, S12, S9, S8`。这里的 `.FTZ` 会对单精度非正规输入和结果作归零处理。
+3. [单步记录](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/registers.txt#L93)中，旧 R9 为 `A[39][37] ≈ 0.843488455`，R12 为 `B[37][35] ≈ 0.726605535`，R8 约为 `7.001205921`。执行后 R9 约为 `7.614089489`。[下一项](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/matrixMul_bs32_32bit.sass#L96)就用这个新 R9 做加数。每轮末尾交给 R11，第 4 轮结束后[写回 C 的下标 5027](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/matrixMul_bs32_32bit.sass#L160)，值为 `26.44959259033203`。
+
+PTX 给旧乘数和新结果分别起名 `%f19`、`%f21`。旧乘数最后一次使用后，JIT 可以把两者安排在同一指令前后的 R9。看 [nvdisasm 活跃寄存器表](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/liveness.sass#L88)，这一行 R9 列为 `x`，表示读取并重写。看[指令编码](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/encoding.sass#L133)，两行各 64 位合成 16 字节，因此下一条偏移为 `0x03f0`。R9 是线程可见的通用寄存器编号，单凭它无法推出芯片上的物理位置或 SoC 外设地址。
+
+### 一个块怎样在 SM 上执行
+
+本例 [grid](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L364) 为 `(4, 6, 1)`，每块 `(32, 32, 1)`。一个块驻留在一个 SM 上。目标线程的块内线性编号是 `7 × 32 + 3 = 227`，属于逻辑 warp 7、lane 3。实际分配到哪个 SM 由硬件调度。在[同一条指令的 32 个 lane 记录](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/registers.txt#L10)里，所有线程都读取 `A[39][37]`，各自用不同的 B 列和原部分和。它们执行同一条乘加，各自写自己的 R9。
+
+Turing 每个 SM 有 4 个 warp 调度器。如果某条指令仍在等输入，调度器可以选择其他就绪的 warp。块内跨 warp 共享数据仍要显式同步。[第一道屏障](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/matrixMul_bs32_32bit.sass#L64)等所有线程写完本轮的 As 和 Bs，[第二道](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/matrixMul_bs32_32bit.sass#L150)保护尚未完成的读取。调试记录只能说明观察到的值，不能用单步耗时推算真实吞吐量。[Turing 调优指南](https://docs.nvidia.com/cuda/turing-tuning-guide/index.html)
+
+| 同一份 PTX 的 JIT 选项 | 每线程实际通用寄存器数 | 每个 SM 最多驻留的本例线程块数 |
+| --- | --- | --- |
+| 未指定上限 | 45 | 1 |
+| 上限 32，原例 | 30 | 1 |
+| 上限 24 | 24 | 1 |
+| 上限 16，编译日志提示调整至 24 | 24 | 1 |
+
+上表是 T400 上的对照结果。这张卡每个 SM 最多驻留 32 个 warp，单个块的 1024 个线程已经占满这个额度。缩减寄存器数也放不进第二块。每个版本的 24576 项输出一致，未测速度。一般还要考虑寄存器分配粒度、共享内存和溢出访存。每线程 30 个、该指令处活跃 25 个、PTX 声明 100 个浮点虚拟名字，分别回答了三个不同的问题。
+
+本次通过 CUPTI 的模块加载回调拿到原例 JIT 生成的 CUBIN，使用 `cuobjdump` 和 `nvdisasm` 读取同一份机器码，用 CUDA-GDB 记录寄存器。仓库保留文本和相对偏移，换卡或驱动版本后应重新核对寄存器和偏移。[PTX 指令集](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) · [反汇编工具](https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html) · [CUDA-GDB](https://docs.nvidia.com/cuda/cuda-gdb/index.html) · [自测](questions.md#从入口到寄存器)

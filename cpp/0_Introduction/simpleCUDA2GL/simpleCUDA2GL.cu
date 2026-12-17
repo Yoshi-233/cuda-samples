@@ -33,7 +33,7 @@
  * 从 main.cpp 的 generateCUDAImage() 跳到本文件末尾的 launch_cudaProcess，再往上读 cudaProcess。
  * 这一帧没有输入图片。每个线程只根据自己负责的像素坐标生成颜色，写出一个 32 位整数。
  * g_odata 指向映射后的 PBO 或 cudaMalloc 分配的线性显存。两个分支使用同一个核函数。
- * 在仓库根目录打开 notes/diagrams/simpleCUDA2GL.html，可切换坐标、显示路径和 UV 方向。
+ * 打开同目录的 simpleCUDA2GL.html，可切换坐标、显示路径和 UV 方向。
  */
 
 // clamp x to range [a, b]

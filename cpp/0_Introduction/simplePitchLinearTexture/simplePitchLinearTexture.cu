@@ -42,7 +42,7 @@
  * 同一张图在 GPU 上存两份，分别绑定到纹理对象。两条路径用相同的坐标做循环平移，
  * 再与 CPU 参考结果比较，最后分别统计有效带宽和纹理采样速率。
  *
- * 用浏览器打开 ../../../notes/diagrams/simplePitchLinearTexture.html，
+ * 用浏览器打开同目录的 simplePitchLinearTexture.html，
  * 可以对照 cudaMemcpy2D 看行尾填充，再移动输出坐标，观察越界时从哪里取数。
  */
 

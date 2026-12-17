@@ -1,5 +1,5 @@
-	.version 1.4
-	.target sm_20, map_f64_to_f32
+	.version 1.4  // PTX ISA. For the annotated walkthrough see README.TXT and ../matrixMulDynlinkJIT.html.
+	.target sm_20, map_f64_to_f32  // Readable listing. The prepackaged array has its own .target.
 	// compiled with C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v4.0\\bin/../open64/lib//be.exe
 	// nvopencc 4.0 built on 2011-02-21
 
@@ -16,10 +16,10 @@
 	//  -m2	(Report advisories)
 	//-----------------------------------------------------------
 
-	.shared .align 4 .b8 __cuda_local_var_87382_38_non_const_As__6[1024];
+	.shared .align 4 .b8 __cuda_local_var_87382_38_non_const_As__6[1024];  // 16 x 16 floats per tile (unused here).
 	.shared .align 4 .b8 __cuda_local_var_87386_38_non_const_Bs__7[1024];
 
-	.entry matrixMul_bs16_32bit (
+	.entry matrixMul_bs16_32bit (  // 16 x 16 threads, 32-bit widths.
 		.param .u64 __cudaparm_matrixMul_bs16_32bit_C,
 		.param .u64 __cudaparm_matrixMul_bs16_32bit_A,
 		.param .u64 __cudaparm_matrixMul_bs16_32bit_B,
@@ -179,7 +179,7 @@ $LDWend_matrixMul_bs16_32bit:
 	.shared .align 4 .b8 __cuda_local_var_87382_38_non_const_As__4[1024];
 	.shared .align 4 .b8 __cuda_local_var_87386_38_non_const_Bs__5[1024];
 
-	.entry matrixMul_bs16_64bit (
+	.entry matrixMul_bs16_64bit (  // 16 x 16 threads, 64-bit widths.
 		.param .u64 __cudaparm_matrixMul_bs16_64bit_C,
 		.param .u64 __cudaparm_matrixMul_bs16_64bit_A,
 		.param .u64 __cudaparm_matrixMul_bs16_64bit_B,
@@ -327,92 +327,92 @@ $Lt_1_2306:
 	exit;
 $LDWend_matrixMul_bs16_64bit:
 	} // matrixMul_bs16_64bit
-	.shared .align 4 .b8 __cuda_local_var_87382_38_non_const_As__2[4096];
-	.shared .align 4 .b8 __cuda_local_var_87386_38_non_const_Bs__3[4096];
+	.shared .align 4 .b8 __cuda_local_var_87382_38_non_const_As__2[4096];  // As[32][32], 4096 bytes per block.
+	.shared .align 4 .b8 __cuda_local_var_87386_38_non_const_Bs__3[4096];  // Bs[32][32], 4096 more bytes.
 
-	.entry matrixMul_bs32_32bit (
-		.param .u64 __cudaparm_matrixMul_bs32_32bit_C,
-		.param .u64 __cudaparm_matrixMul_bs32_32bit_A,
-		.param .u64 __cudaparm_matrixMul_bs32_32bit_B,
-		.param .s32 __cudaparm_matrixMul_bs32_32bit_wA,
-		.param .s32 __cudaparm_matrixMul_bs32_32bit_wB)
+	.entry matrixMul_bs32_32bit (  // Selected by initCUDA on this 64-bit host. See ../sm75/matrixMul_bs32_32bit.sass.
+		.param .u64 __cudaparm_matrixMul_bs32_32bit_C,  // args[0], offset 0
+		.param .u64 __cudaparm_matrixMul_bs32_32bit_A,  // args[1], offset 8
+		.param .u64 __cudaparm_matrixMul_bs32_32bit_B,  // args[2], offset 16
+		.param .s32 __cudaparm_matrixMul_bs32_32bit_wA,  // args[3], offset 24, wA = 128
+		.param .s32 __cudaparm_matrixMul_bs32_32bit_wB)  // args[4], offset 28, wB = 128
 	{
-	.reg .u32 %r<34>;
-	.reg .u64 %rd<29>;
-	.reg .f32 %f<100>;
-	.reg .pred %p<4>;
+	.reg .u32 %r<34>;  // Virtual integer registers. Numbering is local to this kernel.
+	.reg .u64 %rd<29>;  // 64-bit address calculations.
+	.reg .f32 %f<100>;  // Virtual names %f0 .. %f99. See README.TXT for the JIT register count.
+	.reg .pred %p<4>;  // Predicate registers for conditional branches.
 	.loc	16	115	0
 $LDWbegin_matrixMul_bs32_32bit:
 	.loc	16	66	0
-	cvt.s32.u16 	%r1, %ctaid.x;
-	mul24.lo.s32 	%r2, %r1, 32;
+	cvt.s32.u16 	%r1, %ctaid.x;  // %ctaid = blockIdx. Follow block (1,1), thread (3,7).
+	mul24.lo.s32 	%r2, %r1, 32;  // First output column of the block = bx * 32 = 32.
 	cvt.s32.u16 	%r3, %ctaid.y;
 	ld.param.s32 	%r4, [__cudaparm_matrixMul_bs32_32bit_wA];
 	mul.lo.s32 	%r5, %r3, %r4;
-	mul.lo.s32 	%r6, %r5, 32;
+	mul.lo.s32 	%r6, %r5, 32;  // aBegin = by * wA * 32 = 4096 elements.
 	add.s32 	%r7, %r6, %r4;
-	sub.s32 	%r8, %r7, 1;
-	cvt.s32.u16 	%r9, %tid.x;
-	cvt.s32.u16 	%r10, %tid.y;
+	sub.s32 	%r8, %r7, 1;  // aEnd = aBegin + wA - 1 = 4223.
+	cvt.s32.u16 	%r9, %tid.x;  // %tid.x = tx = 3
+	cvt.s32.u16 	%r10, %tid.y;  // %tid.y = ty = 7
 	ld.param.s32 	%r11, [__cudaparm_matrixMul_bs32_32bit_wB];
 	setp.lt.s32 	%p1, %r8, %r6;
-	@%p1 bra 	$Lt_2_3330;
-	mov.u64 	%rd1, __cuda_local_var_87386_38_non_const_Bs__3;
-	mov.u64 	%rd2, __cuda_local_var_87382_38_non_const_As__2;
+	@%p1 bra 	$Lt_2_3330;  // Skip the dot product if aEnd < aBegin.
+	mov.u64 	%rd1, __cuda_local_var_87386_38_non_const_Bs__3;  // Base of Bs in shared memory.
+	mov.u64 	%rd2, __cuda_local_var_87382_38_non_const_As__2;  // Base of As in shared memory.
 	ld.param.s32 	%r4, [__cudaparm_matrixMul_bs32_32bit_wA];
 	add.s32 	%r12, %r4, 31;
 	shr.s32 	%r13, %r12, 31;
 	mov.s32 	%r14, 31;
 	and.b32 	%r15, %r13, %r14;
 	add.s32 	%r16, %r15, %r12;
-	shr.s32 	%r17, %r16, 5;
+	shr.s32 	%r17, %r16, 5;  // For wA = 128, (wA + 31) >> 5 = 4.
 	ld.param.s32 	%r11, [__cudaparm_matrixMul_bs32_32bit_wB];
 	mul.lo.s32 	%r18, %r10, %r11;
 	mul.lo.s32 	%r19, %r10, %r4;
 	cvt.s64.s32 	%rd3, %r9;
 	cvt.s64.s32 	%rd4, %r10;
 	add.s32 	%r20, %r19, %r6;
-	add.s32 	%r21, %r9, %r20;
+	add.s32 	%r21, %r9, %r20;  // Index of the first A load = 4096 + 7 * 128 + 3 = 4995.
 	mul.wide.s32 	%rd5, %r9, 4;
-	add.u64 	%rd6, %rd1, %rd5;
+	add.u64 	%rd6, %rd1, %rd5;  // &Bs[0][tx] = Bs base + 12 bytes.
 	mul.wide.s32 	%rd7, %r10, 128;
-	add.u64 	%rd8, %rd2, %rd7;
+	add.u64 	%rd8, %rd2, %rd7;  // &As[ty][0] = As base + 896 bytes.
 	mul.wide.s32 	%rd9, %r10, 32;
 	add.u64 	%rd10, %rd3, %rd9;
-	mul.lo.u64 	%rd11, %rd10, 4;
+	mul.lo.u64 	%rd11, %rd10, 4;  // Shared store offset = (ty * 32 + tx) * 4 = 908 bytes.
 	add.s32 	%r22, %r19, %r8;
 	mul.lo.s32 	%r23, %r11, 32;
 	cvt.s64.s32 	%rd12, %r23;
-	mul.wide.s32 	%rd13, %r23, 4;
-	add.u64 	%rd14, %rd11, %rd2;
-	add.u64 	%rd15, %rd11, %rd1;
-	add.s32 	%r24, %r22, %r9;
+	mul.wide.s32 	%rd13, %r23, 4;  // B step = 32 * wB * 4 = 16384 bytes.
+	add.u64 	%rd14, %rd11, %rd2;  // &As[ty][tx]
+	add.u64 	%rd15, %rd11, %rd1;  // &Bs[ty][tx]
+	add.s32 	%r24, %r22, %r9;  // Last allowed A index for this thread = 4223 + 896 + 3 = 5122.
 	ld.param.u64 	%rd16, [__cudaparm_matrixMul_bs32_32bit_B];
 	add.s32 	%r25, %r18, %r2;
 	add.s32 	%r26, %r9, %r25;
 	cvt.s64.s32 	%rd17, %r26;
 	mul.wide.s32 	%rd18, %r26, 4;
-	add.u64 	%rd19, %rd16, %rd18;
+	add.u64 	%rd19, %rd16, %rd18;  // &B[ty * wB + bx * 32 + tx] = &B[931].
 	ld.param.u64 	%rd20, [__cudaparm_matrixMul_bs32_32bit_A];
 	cvt.s64.s32 	%rd21, %r21;
 	mul.wide.s32 	%rd22, %r21, 4;
-	add.u64 	%rd23, %rd20, %rd22;
+	add.u64 	%rd23, %rd20, %rd22;  // &A[4995]. Both global addresses are byte addresses.
 	mov.f32 	%f1, 0f00000000;     	// 0
 	mov.s32 	%r27, %r17;
-$Lt_2_2818:
+$Lt_2_2818:  // Four tiles, t = 0..3. %f1 carries the partial sum across tiles.
  //<loop> Loop body line 66, nesting depth: 1, estimated iterations: unknown
 	.loc	16	81	0
-	ld.global.f32 	%f2, [%rd23+0];
+	ld.global.f32 	%f2, [%rd23+0];  // A[39][32*t + 3] -> As[7][3]
 	st.shared.f32 	[%rd14+0], %f2;
 	.loc	16	82	0
-	ld.global.f32 	%f3, [%rd19+0];
+	ld.global.f32 	%f3, [%rd19+0];  // B[32*t + 7][35] -> Bs[7][3]
 	st.shared.f32 	[%rd15+0], %f3;
 	.loc	16	85	0
-	bar.sync 	0;
+	bar.sync 	0;  // All threads in this block finish stores before consuming the tiles.
 	.loc	16	92	0
-	ld.shared.f32 	%f4, [%rd8+0];
-	ld.shared.f32 	%f5, [%rd6+0];
-	mad.f32 	%f6, %f4, %f5, %f1;
+	ld.shared.f32 	%f4, [%rd8+0];  // As[7][k] advances by 4 bytes per k.
+	ld.shared.f32 	%f5, [%rd6+0];  // Bs[k][3] advances by 32 * 4 bytes per k.
+	mad.f32 	%f6, %f4, %f5, %f1;  // k = 0, sum = As[7][0] * Bs[0][3] + %f1.
 	ld.shared.f32 	%f7, [%rd8+4];
 	ld.shared.f32 	%f8, [%rd6+128];
 	mad.f32 	%f9, %f7, %f8, %f6;
@@ -424,13 +424,13 @@ $Lt_2_2818:
 	mad.f32 	%f15, %f13, %f14, %f12;
 	ld.shared.f32 	%f16, [%rd8+16];
 	ld.shared.f32 	%f17, [%rd6+512];
-	mad.f32 	%f18, %f16, %f17, %f15;
-	ld.shared.f32 	%f19, [%rd8+20];
-	ld.shared.f32 	%f20, [%rd6+640];
-	mad.f32 	%f21, %f19, %f20, %f18;
+	mad.f32 	%f18, %f16, %f17, %f15;  // k = 4, previous sum for k = 5. See SASS 0x03c0.
+	ld.shared.f32 	%f19, [%rd8+20];  // As[7][5], written by thread (5,7). At t = 1, A[39][37].
+	ld.shared.f32 	%f20, [%rd6+640];  // Bs[5][3], written by thread (3,5). At t = 1, B[37][35].
+	mad.f32 	%f21, %f19, %f20, %f18;  // k = 5, p = 32*t + 5. See SASS 0x03e0 and ../sm75/registers.txt.
 	ld.shared.f32 	%f22, [%rd8+24];
 	ld.shared.f32 	%f23, [%rd6+768];
-	mad.f32 	%f24, %f22, %f23, %f21;
+	mad.f32 	%f24, %f22, %f23, %f21;  // k = 6 consumes the result of k = 5.
 	ld.shared.f32 	%f25, [%rd8+28];
 	ld.shared.f32 	%f26, [%rd6+896];
 	mad.f32 	%f27, %f25, %f26, %f24;
@@ -505,15 +505,15 @@ $Lt_2_2818:
 	mad.f32 	%f96, %f94, %f95, %f93;
 	ld.shared.f32 	%f97, [%rd8+124];
 	ld.shared.f32 	%f98, [%rd6+3968];
-	mad.f32 	%f1, %f97, %f98, %f96;
+	mad.f32 	%f1, %f97, %f98, %f96;  // k = 31, return the sum to %f1 for the next tile or final store.
 	.loc	16	97	0
-	bar.sync 	0;
+	bar.sync 	0;  // Protect pending reads before reusing As and Bs for the next tile.
 	.loc	16	66	0
-	add.u64 	%rd19, %rd13, %rd19;
-	add.s32 	%r21, %r21, 32;
-	add.u64 	%rd23, %rd23, 128;
+	add.u64 	%rd19, %rd13, %rd19;  // B moves down 32 rows.
+	add.s32 	%r21, %r21, 32;  // A index in elements. After four tiles, 5123 > 5122.
+	add.u64 	%rd23, %rd23, 128;  // A moves right 32 columns (128 bytes).
 	setp.le.s32 	%p2, %r21, %r24;
-	@%p2 bra 	$Lt_2_2818;
+	@%p2 bra 	$Lt_2_2818;  // Branch while the next A index is in range.
 	bra.uni 	$Lt_2_2306;
 $Lt_2_3330:
 	ld.param.s32 	%r11, [__cudaparm_matrixMul_bs32_32bit_wB];
@@ -526,11 +526,11 @@ $Lt_2_2306:
 	add.s32 	%r29, %r1, %r28;
 	mul.lo.s32 	%r30, %r29, 32;
 	add.s32 	%r31, %r18, %r30;
-	add.s32 	%r32, %r9, %r31;
+	add.s32 	%r32, %r9, %r31;  // C index = (by*32 + ty)*wB + bx*32 + tx = 5027.
 	cvt.s64.s32 	%rd25, %r32;
 	mul.wide.s32 	%rd26, %r32, 4;
-	add.u64 	%rd27, %rd24, %rd26;
-	st.global.f32 	[%rd27+0], %f1;
+	add.u64 	%rd27, %rd24, %rd26;  // C base + 5027 * 4 bytes.
+	st.global.f32 	[%rd27+0], %f1;  // C[39][35] = %f1. See SASS 0x07e0.
 	.loc	16	118	0
 	exit;
 $LDWend_matrixMul_bs32_32bit:
@@ -538,7 +538,7 @@ $LDWend_matrixMul_bs32_32bit:
 	.shared .align 4 .b8 __cuda_local_var_87382_38_non_const_As__0[4096];
 	.shared .align 4 .b8 __cuda_local_var_87386_38_non_const_Bs__1[4096];
 
-	.entry matrixMul_bs32_64bit (
+	.entry matrixMul_bs32_64bit (  // Same tile size, different wA and wB types. Not selected.
 		.param .u64 __cudaparm_matrixMul_bs32_64bit_C,
 		.param .u64 __cudaparm_matrixMul_bs32_64bit_A,
 		.param .u64 __cudaparm_matrixMul_bs32_64bit_B,

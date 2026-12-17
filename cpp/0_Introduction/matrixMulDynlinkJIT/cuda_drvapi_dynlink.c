@@ -24,6 +24,12 @@
 
 #include <stdio.h>
 
+/*
+ * 本文件运行在 CPU 上。先从下方的双参数 cuInit 读起，遇到 GET_PROC 再回来看这些变量。
+ * 以 tcuDeviceGet *cuDeviceGet 为例，前者去掉星号是头文件声明的函数类型，
+ * 后者是保存函数入口地址的全局变量。进程刚启动时这些指针都为 NULL。
+ * 只有 cuInit 这个名字留给本地包装函数，真正的驱动初始化函数地址另存到 _cuInit。
+ */
 tcuInit                    *_cuInit;
 tcuDriverGetVersion        *cuDriverGetVersion;
 tcuDeviceGet               *cuDeviceGet;
@@ -46,6 +52,7 @@ tcuCtxGetDevice            *cuCtxGetDevice;
 tcuCtxSynchronize          *cuCtxSynchronize;
 tcuModuleLoad              *cuModuleLoad;
 tcuModuleLoadData          *cuModuleLoadData;
+// 这个指针指向驱动处理模块的 CPU 入口。它接受 PTX 数组和 JIT 选项，调用成功时写回一个 CUmodule。
 tcuModuleLoadDataEx        *cuModuleLoadDataEx;
 tcuModuleLoadFatBinary     *cuModuleLoadFatBinary;
 tcuModuleUnload            *cuModuleUnload;
@@ -105,6 +112,7 @@ tcuFuncSetSharedSize                 *cuFuncSetSharedSize;
 tcuFuncGetAttribute                  *cuFuncGetAttribute;
 tcuFuncSetCacheConfig                *cuFuncSetCacheConfig;
 tcuFuncSetSharedMemConfig            *cuFuncSetSharedMemConfig;
+// CPU 调用 cuLaunchKernel 向设备提交任务。它的第一个参数 CUfunction 才标识本次要执行的 GPU 核函数。
 tcuLaunchKernel                      *cuLaunchKernel;
 tcuArrayCreate                       *cuArrayCreate;
 tcuArrayGetDescriptor                *cuArrayGetDescriptor;
@@ -223,6 +231,7 @@ tcuWGLGetDevice *cuWGLGetDevice;
 #endif
 #endif
 
+// 先把名称拼好，再用 # 转成字符串。下面按平台选择一种动态加载实现。
 #define STRINGIFY(X) #X
 
 #if defined(WIN32) || defined(_WIN32) || defined(WIN64) || defined(_WIN64)
@@ -236,6 +245,7 @@ static LPCSTR __CudaLibName = "nvcuda.dll";
 
 typedef HMODULE CUDADRIVER;
 
+// Windows 分支用 LoadLibrary 打开 nvcuda.dll，用 GetProcAddress 逐个查找函数。
 static CUresult LOAD_LIBRARY(CUDADRIVER *pInstance)
 {
     *pInstance = LoadLibrary(__CudaLibName);
@@ -300,11 +310,15 @@ static char __CudaLibName[] = "/system/vendor/lib64/libcuda.so";
 static char __CudaLibName[] = "/system/vendor/lib/libcuda.so";
 #endif
 #else
+// Linux 本次走这里。libcuda.so.1 提供用户态 CUDA Driver API。这里还没有传入 PTX，也没有启动线程块。
 static char __CudaLibName[] = "libcuda.so.1";
 #endif
 
 typedef void *CUDADRIVER;
 
+// pInstance 是调用者局部变量 CudaDrvLib 的地址。dlopen 返回动态库句柄，后面 dlsym 要用它。
+// RTLD_NOW 要求装载时解析库所需的未定义符号。下面列出的 CUDA 入口仍需程序逐一查询。
+// 失败会直接退出。若停在这里，先查驱动库和动态链接器搜索路径，暂时不用查矩阵下标。
 static CUresult LOAD_LIBRARY(CUDADRIVER *pInstance)
 {
     *pInstance = dlopen(__CudaLibName, RTLD_NOW);
@@ -317,6 +331,7 @@ static CUresult LOAD_LIBRARY(CUDADRIVER *pInstance)
     return CUDA_SUCCESS;
 }
 
+// 供错误处理路径使用。RTLD_LAZY 允许延迟解析函数引用，随后仍会显式取得 cuGetErrorString 的地址。
 CUresult GET_DRIVER_HANDLE(CUDADRIVER *pInstance)
 {
     *pInstance = dlopen(__CudaLibName, RTLD_LAZY);
@@ -328,6 +343,14 @@ CUresult GET_DRIVER_HANDLE(CUDADRIVER *pInstance)
     }
 }
 
+/*
+ * 手动展开 GET_PROC_EX(cuInit, _cuInit, 1)，就能看懂后面的长表。
+ *   t##name  拼成函数类型 tcuInit。
+ *   #name    把标识符变成字符串 "cuInit"，动态链接器据此在库中找符号。
+ *   alias    决定把地址存到哪个变量，这里是 _cuInit。
+ * 于是第一行相当于 _cuInit = (tcuInit *)dlsym(CudaDrvLib, "cuInit")。
+ * required 为 1 时缺少符号就从外层函数返回错误，为 0 时调用方还要自己检查指针。
+ */
 #define GET_PROC_EX(name, alias, required)                                               \
     alias = (t##name *)dlsym(CudaDrvLib, #name);                                         \
     if (alias == NULL && required) {                                                     \
@@ -335,6 +358,8 @@ CUresult GET_DRIVER_HANDLE(CUDADRIVER *pInstance)
         return CUDA_ERROR_UNKNOWN;                                                       \
     }
 
+// GET_PROC_V2(cuMemAlloc) 最终查找 "cuMemAlloc_v2"，保存地址的变量仍叫 cuMemAlloc。
+// _v2 是这个函数导出符号的版本。它和 GPU 的计算能力、PTX 的版本号各自描述不同的事情。
 #define GET_PROC_EX_V2(name, alias, required)                                                           \
     alias = (t##name *)dlsym(CudaDrvLib, STRINGIFY(name##_v2));                                         \
     if (alias == NULL && required) {                                                                    \
@@ -360,6 +385,7 @@ CUresult GET_DRIVER_HANDLE(CUDADRIVER *pInstance)
 #error unsupported platform
 #endif
 
+// 只求值一次。失败时把 CUresult 交给调用者，成功才继续查下一项。do/while (0) 让宏像一条语句一样使用。
 #define CHECKED_CALL(call)            \
     do {                              \
         CUresult result = (call);     \
@@ -368,12 +394,14 @@ CUresult GET_DRIVER_HANDLE(CUDADRIVER *pInstance)
         }                             \
     } while (0)
 
+// 大多数变量与库中的符号同名。GET_PROC(cuDeviceGet) 传给 GET_PROC_EX 的前两项因此都是 cuDeviceGet。
 #define GET_PROC_REQUIRED(name) GET_PROC_EX(name, name, 1)
 #define GET_PROC_OPTIONAL(name) GET_PROC_EX(name, name, 0)
 #define GET_PROC(name)          GET_PROC_REQUIRED(name)
 #define GET_PROC_V2(name)       GET_PROC_EX_V2(name, name, 1)
 #define GET_PROC_V3(name)       GET_PROC_EX_V3(name, name, 1)
 
+// 若初始化中途失败，错误检查函数可能还拿不到 cuGetErrorString。这里单独查它，供 helper_cuda_drvapi.h 打印错误。
 CUresult INIT_ERROR_FUNCTIONS(void)
 {
     CUDADRIVER CudaDrvLib;
@@ -383,18 +411,25 @@ CUresult INIT_ERROR_FUNCTIONS(void)
     return result;
 }
 
+// 从 matrixMulDynlinkJIT.cpp 的 initCUDA 进入这里。本次 Flags 为 0，cudaVersion 为本地头文件写定的 5000。
+// 先装载库，取出并调用真正的 cuInit，再根据版本取得其余 CPU 函数地址。成功后回到 initCUDA 枚举设备。
 CUresult CUDAAPI cuInit(unsigned int Flags, int cudaVersion)
 {
     CUDADRIVER CudaDrvLib;
     int        driverVer = 1000;
 
+    // CudaDrvLib 本身是局部变量，函数返回不会自动调用 dlclose。原例让库保持加载直到进程结束，
+    // 这样全局函数指针仍能使用。后面 cuModuleUnload 释放的是设备模块，和这里的动态库句柄分开管理。
     CHECKED_CALL(LOAD_LIBRARY(&CudaDrvLib));
 
     // cuInit is required; alias it to _cuInit
+    // 先取地址，再只传入 Flags 调用驱动。第二个参数 cudaVersion 留给本文件后面的版本判断。
     GET_PROC_EX(cuInit, _cuInit, 1);
     CHECKED_CALL(_cuInit(Flags));
 
     // available since 2.2. if not present, version 1.0 is assumed
+    // 旧驱动可能没有这个接口。若查到它，driverVer 才从初值 1000 更新为驱动支持的 CUDA 版本。
+    // 本次返回 13020，按 1000 × 主版本 + 10 × 次版本解读为 13.2。这里没有查询设备的 SM 版本。
     GET_PROC_OPTIONAL(cuDriverGetVersion);
 
     if (cuDriverGetVersion) {
@@ -402,6 +437,7 @@ CUresult CUDAAPI cuInit(unsigned int Flags, int cudaVersion)
     }
 
     // fetch all function pointers
+    // 下面这些宏只填表。例如查到 cuDeviceGetCount 时没有执行设备计数，直到返回主程序才会调用。
     GET_PROC(cuDeviceGet);
     GET_PROC(cuDeviceGetCount);
     GET_PROC(cuDeviceGetName);
@@ -423,6 +459,7 @@ CUresult CUDAAPI cuInit(unsigned int Flags, int cudaVersion)
     GET_PROC(cuModuleLoad);
     GET_PROC(cuModuleLoadData);
     GET_PROC(cuModuleUnload);
+    // 现在查找字符串 "cuModuleGetFunction"。稍后主程序会通过它在设备模块里查找 "matrixMul_bs32_32bit"。
     GET_PROC(cuModuleGetFunction);
     GET_PROC(cuModuleGetTexRef);
     GET_PROC(cuMemFreeHost);
@@ -490,6 +527,7 @@ CUresult CUDAAPI cuInit(unsigned int Flags, int cudaVersion)
     }
 
     // These could be _v2 interfaces
+    // 这里检查调用方传来的版本与编译期的声明。两者本次均为 5000，切换到下面列出的新版符号。
     if (cudaVersion >= 4000 && __CUDA_API_VERSION >= 4000) {
         GET_PROC_V2(cuCtxDestroy);
         GET_PROC_V2(cuCtxPopCurrent);
@@ -498,6 +536,7 @@ CUresult CUDAAPI cuInit(unsigned int Flags, int cudaVersion)
         GET_PROC_V2(cuEventDestroy);
     }
 
+    // 例如主程序里的 cuCtxCreate 和 cuMemAlloc，会分别指向 cuCtxCreate_v2 和 cuMemAlloc_v2。
     if (cudaVersion >= 3020 && __CUDA_API_VERSION >= 3020) {
         GET_PROC_V2(cuDeviceTotalMem);
         GET_PROC_V2(cuCtxCreate);
@@ -591,6 +630,7 @@ CUresult CUDAAPI cuInit(unsigned int Flags, int cudaVersion)
     }
 
     // The following functions are specific to CUDA versions
+    // 从这里开始检查实际查询到的 driverVer。T400 所用驱动报告 13020，因而会进入这一支。
     if (driverVer >= 4000) {
         GET_PROC(cuCtxSetCurrent);
         GET_PROC(cuCtxGetCurrent);
@@ -598,6 +638,7 @@ CUresult CUDAAPI cuInit(unsigned int Flags, int cudaVersion)
         GET_PROC(cuMemHostUnregister);
         GET_PROC(cuMemcpy);
         GET_PROC(cuMemcpyPeer);
+        // dlsym 在这里查找 "cuLaunchKernel"。稍后 main 通过这个指针提交 4 × 6 个线程块。
         GET_PROC(cuLaunchKernel);
         GET_PROC(cuProfilerStop);
     }
@@ -647,6 +688,7 @@ CUresult CUDAAPI cuInit(unsigned int Flags, int cudaVersion)
 #endif
     }
 
+    // 本例载入 PTX 的入口在这一组。先取得函数地址，模块加载和 JIT 的参数稍后由 initCUDA 提供。
     if (driverVer >= 2010) {
         GET_PROC(cuModuleLoadDataEx);
         GET_PROC(cuModuleLoadFatBinary);
@@ -664,5 +706,6 @@ CUresult CUDAAPI cuInit(unsigned int Flags, int cudaVersion)
         GET_PROC(cuGraphicsD3D9RegisterResource);
 #endif
     }
+    // 完成动态加载。回到 matrixMulDynlinkJIT.cpp 看 cuDeviceGetCount、cuCtxCreate、cuModuleLoadDataEx。
     return CUDA_SUCCESS;
 }
