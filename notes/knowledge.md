@@ -886,3 +886,29 @@ PTX 是虚拟指令集，SASS 是目标 GPU 机器码的汇编表示。这次 [t
 | [第二次传入 g1、g0](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L274) | GPU 0 | 从 GPU 1 读出 `g1[4101] = 10` | `g0[4101] = 20` |
 
 [第一次同步](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L262)让 CPU 等 GPU 1 写完 `g1` 才启动下一次计算。[第二次同步](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L277)等 GPU 0 写完 `g0`，随后结果拷回 `h0`。远端读取省去了显式复制整块输入的步骤，数据仍要经过硬件互连。[自测](questions.md#谁在读另一张卡的显存)
+
+## 跨进程共享显存和事件
+
+[simpleIPC 的 main](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L410) 按参数个数区分父子进程。[父进程](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L250)为每张入选的 GPU 分配 64 MiB 显存和一个事件，分别[导出显存句柄](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L360)和[事件句柄](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L364)。每张入选的卡对应一个计算子进程，父进程只负责管理资源。单卡满足条件时，仍有一个父进程和一个子进程。
+
+在 Linux 上，父进程用自己的 PID 命名并[创建共享内存](../Common/helper_multiprocess.cpp#L32)，再通过 [fork 和 execvp](../Common/helper_multiprocess.cpp#L149) 带上子进程编号重新执行程序。[子进程](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L105)用父进程的 PID 找到并[映射同一个对象](../Common/helper_multiprocess.cpp#L75)。这里有两种共享，数据的归属不同。
+
+| 进程共享什么 | 子进程怎样使用 |
+| --- | --- |
+| 主机上的 `shmStruct` | 读设备表和 CUDA 句柄，更新进程屏障的计数与放行标志。 |
+| 父进程分配的显存和事件 | [导入显存](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L168)得到本进程可用的设备指针，地址数值可以与父进程不同。[导入事件](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L170)后可在本进程的流里等待另一进程记录的工作。 |
+
+[选取缓冲区](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L188)用 `(轮次 + 子进程编号) % 子进程数`，[核函数](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L73)把每个字节写成发起计算的进程编号。下面用 `buf0` 和 `buf1` 表示两块缓冲区，跟踪每轮块 0 的线程 5 第一次写入的位置。下标从 0 开始。
+
+| 轮次 | 进程 0 写入 | 进程 1 写入 |
+| --- | --- | --- |
+| 0 | `buf0[5] = 0` | `buf1[5] = 1` |
+| 1 | `buf1[5] = 0` | `buf0[5] = 1` |
+
+### 进程和流各等什么
+
+[进程屏障](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L206)让所有子进程都提交本轮的[事件记录](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L199)后才进入下一轮。因为[流等待](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L192)取调用时最近一次记录的状态，若进程 0 过早等待缓冲区 1，事件可能还没有被记录。第一次记录前事件代表空工作，之后补交的记录不会改变已经发出的等待。[CUDA 事件记录语义](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__EVENT.html)
+
+第二轮进程 0 的流等进程 1 写完缓冲区 1 才能覆盖它。最终进程 0 [回读缓冲区 0](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L214)，再由 CPU [等待自己的流完成](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L219)后检查数据。设有 `n` 个子进程，最后一轮写入者 `p` 满足 `(n - 1 + p) % n = id`，所以[预期字节值](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L226)为 `(id + 1) % n`。原例发现不匹配只打印提示，检查结果时也要看 `Verification mismatch`。
+
+[子进程关闭导入的映射](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L241)，父进程[等待所有子进程退出](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L391)后[释放原始显存](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L403)。[CUDA IPC 接口](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__DEVICE.html) · [自测](questions.md#进程屏障和跨进程事件)

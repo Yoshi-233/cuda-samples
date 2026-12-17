@@ -75,16 +75,22 @@
     }
 #endif
 
+/*
+ * 每个进程各自保存一份映射信息。addr 是本进程的主机虚拟地址，size 是映射字节数。
+ * simpleIPC 将 addr 转为 shmStruct *，通过这块共享区域传递设备号、屏障状态和 CUDA 句柄。
+ */
 typedef struct sharedMemoryInfo_st {
     void *addr;
     size_t size;
 #if defined(WIN32) || defined(_WIN32) || defined(WIN64) || defined(_WIN64)
     HANDLE shmHandle;
 #else
+    // Linux 上是 shm_open 返回的文件描述符，本进程用它建立映射。
     int shmFd;
 #endif
 } sharedMemoryInfo;
 
+// Create 和 Open 成功时都返回 0，并把映射信息写入调用者提供的 info。
 int sharedMemoryCreate(const char *name, size_t sz, sharedMemoryInfo *info);
 
 int sharedMemoryOpen(const char *name, size_t sz, sharedMemoryInfo *info);
@@ -95,6 +101,7 @@ void sharedMemoryClose(sharedMemoryInfo *info);
 #if defined(WIN32) || defined(_WIN32) || defined(WIN64) || defined(_WIN64)
 typedef PROCESS_INFORMATION Process;
 #else
+// 父进程保存操作系统分配的子进程 PID，waitProcess 据此指定等待对象。
 typedef pid_t Process;
 #endif
 

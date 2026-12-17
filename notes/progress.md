@@ -4,13 +4,13 @@
 
 ## 下次从这里开始
 
-**2026-12-17 · 已讲解并注释 [simpleP2P](knowledge.md#跨卡拷贝和远端读取)。** 从 [main](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L71) 读到两次 [SimpleKernel](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L53) 和[回读校验](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L290)，跟踪下标 4101 的值从 5 变为 10 再变为 20。本机只有一张可见的 GPU，按[设备数判断](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L90)会跳过测试。本次仅按双卡推演并验证[离线交互图](../cpp/0_Introduction/simpleP2P/simpleP2P.html)，未编译或运行样例。
+**2026-12-17 · 已讲解并注释 [simpleIPC](knowledge.md#跨进程共享显存和事件)。** 从 [main](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L410) 跟到父进程导出、子进程导入和轮流写入，最后看了[子进程关闭映射](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L241)和[父进程等待退出并释放显存](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L391)。单卡和双卡都按源码推演，未编译或运行样例。
 
-目前没有明确遗留问题。下一例从 [simpleIPC.cu 的 main](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L343) 开始，先看怎样区分父、子进程，再沿 [parentProcess](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L203) 看父进程如何[导出显存和事件句柄](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L300)，最后到 [childProcess](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L90) 看子进程怎样[打开这些句柄](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L140)。
+目前没有明确遗留问题。下一例从 [cudaOpenMP.cu 的 main](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L56) 开始，先看[创建 OpenMP 并行区](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L116)和[每个主机线程选卡](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L124)，再跟踪数组分段及[核函数调用](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L137)。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
-**讲解习惯**　优先回答指定的代码片段。读完整示例时按最容易理解的顺序选入口，多数可以从 `main()` 开始。涉及多个文件或回调时，可以先看数据流和关键对象，再沿一次调用走完，标明从哪里进入、返回到哪里。已讲过的语句简述作用即可。有离线交互图时，放在对应用例的源码目录，按“示例名.html”命名。源码注释写同目录文件名，笔记用相对链接。
+**讲解习惯**　优先回答指定的代码片段。读完整示例时按最容易理解的顺序选入口，多数可以从 `main()` 开始。涉及多个文件或回调时，可以先看数据流和关键对象，再沿一次调用走完，标明从哪里进入、返回到哪里。已讲过的语句简述作用即可。按内容决定是否画图，代码和数值能讲清时就省略。需要离线交互图时，放在对应用例的源码目录，按“示例名.html”命名。源码注释写同目录文件名，笔记用相对链接。
 
 **注释范围**　讲解时跟进了哪些仓库源码，写注释时就一起覆盖对应段落。包括主程序、核函数、实际读过的公共头文件和构建规则。例如从 `vectorAdd.cpp` 进入 `Common/nvrtc_helper.h` 后，调用处写清输入和返回值，辅助函数内解释实现、资源归属和回到主程序的位置。保留原逻辑，按需校正笔记的源码行号，保持示例索引不变。
 
@@ -43,6 +43,7 @@
 | 已讨论、加注释并运行 | [simpleTextureDrv](knowledge.md#纹理数据和采样规则) 复习二维拷贝、纹理对象与归一化坐标。跟踪输出 `(300, 256)` 从[双线性采样](../cpp/0_Introduction/simpleTextureDrv/simpleTexture_kernel.cu#L59)到保存为灰度 194，并核对纹理句柄的参数偏移。[自测](questions.md#纹理句柄和灰度值) |
 | 已讨论并加注释 | [simpleMultiGPU](knowledge.md#多卡分段求和) 用一个 CPU 线程给每张卡提交工作。跟踪线程 773 的跨步累加、块内归约和 CPU 汇总。[自测](questions.md#多卡提交和归约) |
 | 已讨论并加注释 | [simpleP2P](knowledge.md#跨卡拷贝和远端读取) 用 UVA 判断拷贝方向，用 P2P 让核函数直接读取另一张卡上的输入。[交互图](../cpp/0_Introduction/simpleP2P/simpleP2P.html) · [自测](questions.md#谁在读另一张卡的显存) |
+| 已讨论并加注释 | [simpleIPC](knowledge.md#跨进程共享显存和事件) 通过主机共享内存传递 CUDA 句柄，区分子进程提交工作和 GPU 完成写入。[自测](questions.md#进程屏障和跨进程事件) |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证

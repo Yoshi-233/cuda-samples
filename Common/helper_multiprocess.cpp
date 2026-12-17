@@ -49,17 +49,21 @@ int sharedMemoryCreate(const char *name, size_t sz, sharedMemoryInfo *info) {
 
   info->size = sz;
 
+  // 父进程按名字读写共享内存对象，O_CREAT 表示不存在时创建。返回值是文件描述符。
   info->shmFd = shm_open(name, O_RDWR | O_CREAT, 0777);
   if (info->shmFd < 0) {
     return errno;
   }
 
+  // 新对象的初始长度为 0。simpleIPC 传入 sizeof(shmStruct)，只给元数据分配空间。
   status = ftruncate(info->shmFd, sz);
   if (status != 0) {
     return status;
   }
 
+  // 从偏移 0 映射 sz 字节。MAP_SHARED 让映射同一对象的进程能看到彼此的写入。
   info->addr = mmap(0, sz, PROT_READ | PROT_WRITE, MAP_SHARED, info->shmFd, 0);
+  // 注意 Linux 上 mmap 失败返回 MAP_FAILED，原例这里和 Open 中的 NULL 检查会漏掉它。
   if (info->addr == NULL) {
     return errno;
   }
@@ -86,11 +90,13 @@ int sharedMemoryOpen(const char *name, size_t sz, sharedMemoryInfo *info) {
 #else
   info->size = sz;
 
+  // 子进程按同一个名字打开父进程准备好的对象，沿用已有长度，省去创建和调整大小的步骤。
   info->shmFd = shm_open(name, O_RDWR, 0777);
   if (info->shmFd < 0) {
     return errno;
   }
 
+  // 子进程拿到的虚拟地址可以与父进程不同。返回后用各自的 addr 访问相同偏移处的成员。
   info->addr = mmap(0, sz, PROT_READ | PROT_WRITE, MAP_SHARED, info->shmFd, 0);
   if (info->addr == NULL) {
     return errno;
@@ -109,6 +115,8 @@ void sharedMemoryClose(sharedMemoryInfo *info) {
     CloseHandle(info->shmHandle);
   }
 #else
+  // munmap 和 close 分别解除本进程的映射、关闭文件描述符。
+  // 本函数没有调用 shm_unlink，Linux 上该共享内存对象的名字可能在进程结束后仍然存在。
   if (info->addr) {
     munmap(info->addr, info->size);
   }
@@ -137,8 +145,11 @@ int spawnProcess(Process *process, const char *app, char *const *args) {
 
   return status ? 0 : GetLastError();
 #else
+  // 父进程得到子进程的 PID，子进程得到 0。负数表示创建失败。
   *process = fork();
   if (*process == 0) {
+    // execvp 成功时用目标程序替换子进程的执行映像，直接进入新程序，不再返回此处。
+    // simpleIPC 传入相同的程序名和一个额外的编号，新 main 据此走 childProcess 分支。
     if (0 > execvp(app, args)) {
       return errno;
     }
@@ -160,10 +171,12 @@ int waitProcess(Process *process) {
 #else
   int status = 0;
   do {
+    // 只等待 *process 指定的子进程。第三个参数为 0，父进程在这里阻塞等待。
     if (0 > waitpid(*process, &status, 0)) {
       return errno;
     }
   } while (!WIFEXITED(status));
+  // 正常退出后，从状态字提取子进程的退出码，交给父进程判断是否成功。
   return WEXITSTATUS(status);
 #endif
 }
