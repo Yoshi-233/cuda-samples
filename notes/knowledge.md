@@ -640,7 +640,7 @@ checkCudaErrors(simpleFreeMultiDeviceMmap(ptr, mappedBytes));
 | 单卡固定大小数组 | 直接用 `cudaMalloc` 或 `cuMemAlloc`。 |
 | 单卡缓冲区逐步增长，已有指针要继续有效 | 先预留较大的虚拟地址范围，再在尾部增配显存、建立映射并授权。只要预留空间足够，就能保留原有地址和数据。[NVIDIA 的扩容示例](https://developer.nvidia.com/blog/introducing-low-level-gpu-virtual-memory-management/) |
 | 各卡独立计算自己的数据 | [simpleMultiGPU](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L159) 用 `cudaSetDevice` 选卡，分别分配缓冲区、创建流并启动计算。 |
-| 直接读写另一张卡的普通设备分配 | [simpleP2P](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L129) 检查能力后按方向启用访问。若只需复制，也可用 `cudaMemcpyPeerAsync`。[多 GPU 编程](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html) |
+| 直接读写另一张卡的普通设备分配 | [simpleP2P](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L166) 检查能力后按方向启用访问。若只需复制，也可用 `cudaMemcpyPeerAsync`。[多 GPU 编程](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html) |
 | 一段连续地址背后要指定各卡的物理分配 | 用本例的 VMM 接口。已有对应通信环境时，也可以了解 [WholeMemory 的连续设备内存模式](https://docs.nvidia.com/cugraph/latest/wholegraph/basics/wholememory_implementation_details/)。 |
 | 只想让系统管理数据驻留和迁移 | [统一内存](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-programming-guide/04-special-topics/unified-memory.html)在支持的平台上可以超额分配。`cudaMallocManaged` 本身不保证两张卡各自固定存放 6 GiB。 |
 
@@ -867,3 +867,22 @@ PTX 是虚拟指令集，SASS 是目标 GPU 机器码的汇编表示。这次 [t
 [提交循环](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L195)里每张卡的上传、归约、回传共用一条流。切换当前设备不会等待前一张卡完成。[等待循环](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L218)开始时，所有卡都已收到任务，CPU 等 GPU 0 回传时 GPU 1 仍可执行。用浏览器打开[双卡示意图](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.html)，可以对照每提交一张卡就等待的情况。[NVIDIA 多 GPU 编程说明](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html)
 
 [起点](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L184)和[终点](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L251)都记录在 GPU 0 的默认流上。CPU 先等待各卡、汇总并释放资源，再提交终点事件。因此事件间隔可能包含 GPU 0 等待主机继续提交工作的空闲时间。CPU 用 double 从头累加原始输入的校验过程在计时区间外。[多卡自测](questions.md#多卡提交和归约)
+
+## 跨卡拷贝和远端读取
+
+[simpleP2P](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L71) 在同一个进程中分配两块独立显存。假设选中了 GPU 0 和 GPU 1，`g0` 属于前者，`g1` 属于后者。用浏览器打开[跨卡读取交互图](../cpp/0_Introduction/simpleP2P/simpleP2P.html)，切换两次核函数调用，观察访问方和数据来源怎样交换。
+
+[cudaDeviceCanAccessPeer(&can_access_peer, i, j)](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L123) 查询 GPU i 能否直接访问 GPU j 的显存。API 返回状态码，能力结果写进 `can_access_peer`。[选卡条件](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L135)只要求一个方向支持，后面却需要双向访问。复用逻辑时应确认两个方向都可用。选中一对设备后，[先允许 GPU 0 访问 GPU 1](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L166)，再[允许 GPU 1 访问 GPU 0](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L169)。[NVIDIA 的单向授权说明](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__PEER.html)
+
+### 拷贝测速与计算校验
+
+[拷贝循环](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L210)用 `cudaMemcpy(目标, 源, 字节数, cudaMemcpyDefault)`。在统一虚拟地址空间（UVA）中，运行时能从指针判断内存归属。两个方向各拷贝 50 次，共 `100 × 64 MiB = 6.25 GiB`。源码的打印标签写作 GB/s，公式按 GiB/s 换算。[计时结束](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L217)后才[准备校验数据](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L232)。[UVA 和拷贝方向](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__UNIFIED.html)
+
+核函数的参数顺序是 [SimpleKernel(源, 目标)](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L53)。[上传输入](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L237)只写 `g0`。两次启动各有 32768 个块，每块 512 个线程。块 8 的线程 5 对应下标 `8 × 512 + 5 = 4101`，初值为 `4101 % 4096 = 5`。
+
+| 调用 | 发起访问的 GPU | 远端读取 | 本地写入 |
+| --- | --- | --- | --- |
+| [第一次传入 g0、g1](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L259) | GPU 1 | 从 GPU 0 读出 `g0[4101] = 5` | `g1[4101] = 10` |
+| [第二次传入 g1、g0](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L274) | GPU 0 | 从 GPU 1 读出 `g1[4101] = 10` | `g0[4101] = 20` |
+
+[第一次同步](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L262)让 CPU 等 GPU 1 写完 `g1` 才启动下一次计算。[第二次同步](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L277)等 GPU 0 写完 `g0`，随后结果拷回 `h0`。远端读取省去了显式复制整块输入的步骤，数据仍要经过硬件互连。[自测](questions.md#谁在读另一张卡的显存)

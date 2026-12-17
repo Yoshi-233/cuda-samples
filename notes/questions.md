@@ -466,6 +466,26 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 </details>
 
+## 谁在读另一张卡的显存
+
+假设只执行了 `cudaSetDevice(0)` 和 `cudaDeviceEnablePeerAccess(1, 0)` 这一组授权。[第一次核函数调用](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L259)读 `g0` 写 `g1`，已经具备所需权限了吗？
+
+<details>
+<summary>先确定核函数在哪张卡上运行</summary>
+
+还缺 GPU 1 访问 GPU 0 的权限。第一次是 GPU 1 发起读取，数据从 GPU 0 回到 GPU 1。需要先选 GPU 1，再调用 `cudaDeviceEnablePeerAccess(0, 0)`。[对照两次调用的方向](knowledge.md#跨卡拷贝和远端读取)
+
+</details>
+
+在[交互图](../cpp/0_Introduction/simpleP2P/simpleP2P.html)中把下标换成 4095，哪一个线程负责它？两次核函数分别写入什么值？
+
+<details>
+<summary>跟踪块边界上的最后一个线程</summary>
+
+`4095 = 7 × 512 + 511`，对应块 7 的线程 511。初值为 4095，GPU 1 写 `g1[4095] = 8190`，GPU 0 再写 `g0[4095] = 16380`。前面 100 次带宽拷贝发生在校验输入初始化之前。[对照初始化和校验顺序](knowledge.md#拷贝测速与计算校验)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

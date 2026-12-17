@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>跨卡读取的两个方向 · simpleP2P</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f4f6f9, #10151c);
+    --paper: light-dark(#fff, #191f29);
+    --ink: light-dark(#172337, #edf1f8);
+    --muted: light-dark(#52627a, #abbbcf);
+    --line: light-dark(#dbe2eb, #354256);
+    --read: light-dark(#155bbb, #82b5ff);
+    --write: light-dark(#00735c, #63d7be);
+  }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.6 system-ui, sans-serif }
+  main { width: min(820px, 94%); margin: 5vw auto }
+  a, .read { color: var(--read) }
+  .write { color: var(--write) }
+  h1 { font-size: clamp(22px, 4vw, 30px); margin: 6px 0 12px }
+  section { background: var(--paper); border: 1px solid var(--line); padding: clamp(12px, 3vw, 25px); border-radius: 14px }
+  input { accent-color: var(--write) }
+  input[type=number] { font: inherit; width: 7em; padding: 4px; border: 1px solid var(--line); border-radius: 5px }
+  .row { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; margin-bottom: 10px }
+  label { padding-block: 6px; cursor: pointer }
+  .diagram { display: grid; grid-template-columns: 1fr 1.1fr 1fr; gap: 8px; text-align: center; align-items: center }
+  .gpu { border-radius: 10px; background: color-mix(in srgb, currentColor 8%, var(--paper)); padding: 20px 4px }
+  .gpu b { font-size: 18px }
+  .gpu code { display: block; margin-top: 8px }
+  .arrow { display: block; font: 600 30px/1.2 system-ui, sans-serif }
+  .arrows { font-size: 14px }
+  .hint { color: var(--muted); font-size: 14px }
+  section:has(#idx:invalid) :is(.diagram, output, #wait) { display: none }
+  code, output { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere }
+  output { display: block; padding: 12px 0; margin-top: 18px; border-top: 1px solid var(--line) }
+  p { margin: 8px 0 }
+  @media(max-width: 540px) {
+    body, .arrows { font-size: 14px }
+    .diagram { gap: 4px; grid-template-columns: 1fr 5em 1fr }
+    .gpu code { font-size: 12px }
+    input[type=number] { font-size: 16px }
+  }
+</style>
+</head>
+<body>
+<main>
+  <a href="simpleP2P.cu">simpleP2P.cu</a> / SimpleKernel
+  <h1>谁发起访问，数据往哪走？</h1>
+  <section>
+    <div class="row">
+      <label>元素下标 <input type="number" id="idx" min="0" max="16777215" step="1" value="4101" required></label>
+      <span id="thread" class="hint"></span>
+    </div>
+    <div class="row" role="group" aria-label="选择核函数调用">
+      <label><input type="radio" name="step" id="first" checked> 第一次，GPU 1 执行</label>
+      <label><input type="radio" name="step" id="second"> 第二次，GPU 0 执行</label>
+    </div>
+    <div class="diagram">
+      <div class="gpu" id="gpu0"><b>GPU 0</b><div id="role0"></div><code id="value0"></code></div>
+      <div class="arrows">
+        <div class="write">访问权限<span class="arrow" id="access"></span></div>
+        <div class="read">读回数据<span class="arrow" id="data"></span></div>
+      </div>
+      <div class="gpu" id="gpu1"><b>GPU 1</b><div id="role1"></div><code id="value1"></code></div>
+    </div>
+    <output id="operation" aria-live="polite"></output>
+    <p id="wait"></p>
+  </section>
+  <p class="hint">按双卡推演，图中只标出本次读取用到的权限。原例已开启两个方向的访问。输入为 idx % 4096，前面的 100 次带宽测试不参与这里的计算。</p>
+</main>
+<script>
+  const get = id => document.getElementById(id);
+  const input = get("idx");
+  function update() {
+    if (!input.validity.valid) {
+      get("thread").textContent = "请输入 0～16777215 的整数";
+      return;
+    }
+    const idx = input.valueAsNumber;
+    const first = get("first").checked;
+    const src = first ? 0 : 1, dst = 1 - src;
+    const value = (idx % 4096) * (first ? 1 : 2);
+    get("thread").textContent = "块 " + Math.floor(idx / 512) + "，块内线程 " + idx % 512;
+    get("gpu" + src).className = "gpu read";
+    get("gpu" + dst).className = "gpu write";
+    get("role" + src).textContent = "远端输入";
+    get("role" + dst).textContent = "本地写入";
+    get("value" + src).textContent = "g" + src + "[" + idx + "] = " + value;
+    get("value" + dst).textContent = "g" + dst + "[" + idx + "] = " + value * 2;
+    get("access").textContent = first ? "←" : "→";
+    get("data").textContent = first ? "→" : "←";
+    get("operation").textContent = "GPU " + dst + " 读 g" + src + "[" + idx + "]，算出 " +
+      value + " × 2 = " + value * 2 + "，写入 g" + dst + "[" + idx + "]。";
+    get("wait").textContent = first
+      ? "CPU 等 GPU 1 写完 g1，才在 GPU 0 上启动第二次计算。"
+      : "CPU 等 GPU 0 写完 g0，再把数据拷回 h0。此处的校验值为 " + (idx % 4096) * 4 + "。";
+  }
+  document.querySelectorAll("input").forEach(control => control.addEventListener("input", update));
+  update();
+</script>
+</body>
+</html>

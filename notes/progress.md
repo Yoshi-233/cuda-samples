@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-17 · 已讲解并注释 [simpleMultiGPU](knowledge.md#多卡分段求和)。** 从 [main](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L119) 跟到 [reduceKernel](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L85)，最后看了逐卡等待、CPU 汇总和[相对误差校验](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L275)。本机仅检测到一张 GPU，[设备数判断](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L131)会提前返回。本次用双卡推演，未编译或运行样例。[离线图](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.html)可切换 CPU 的等待位置。
+**2026-12-17 · 已讲解并注释 [simpleP2P](knowledge.md#跨卡拷贝和远端读取)。** 从 [main](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L71) 读到两次 [SimpleKernel](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L53) 和[回读校验](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L290)，跟踪下标 4101 的值从 5 变为 10 再变为 20。本机只有一张可见的 GPU，按[设备数判断](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L90)会跳过测试。本次仅按双卡推演并验证[离线交互图](../cpp/0_Introduction/simpleP2P/simpleP2P.html)，未编译或运行样例。
 
-目前没有明确遗留问题。下一例从 [simpleP2P.cu 的 main](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L54) 开始。上例各卡只读自己的显存，这次沿调用顺序看[如何查询哪张卡可以访问另一张卡](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L99)，再看[为什么要分两个方向启用访问](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L130)。
+目前没有明确遗留问题。下一例从 [simpleIPC.cu 的 main](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L343) 开始，先看怎样区分父、子进程，再沿 [parentProcess](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L203) 看父进程如何[导出显存和事件句柄](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L300)，最后到 [childProcess](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L90) 看子进程怎样[打开这些句柄](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L140)。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -42,6 +42,7 @@
 | 已讨论、加注释并运行 | [matrixMulDynlinkJIT](knowledge.md#动态加载和即时编译各做什么) 区分 CPU 函数地址和 GPU 入口，追踪 [PTX 到 SASS 的寄存器复用](knowledge.md#从一条乘加读懂寄存器复用)及[块在 SM 上的驻留限制](knowledge.md#一个块怎样在-sm-上执行)。[PTX 逐段导读](../cpp/0_Introduction/matrixMulDynlinkJIT/extras/README.TXT) · [寄存器记录](../cpp/0_Introduction/matrixMulDynlinkJIT/sm75/registers.txt) |
 | 已讨论、加注释并运行 | [simpleTextureDrv](knowledge.md#纹理数据和采样规则) 复习二维拷贝、纹理对象与归一化坐标。跟踪输出 `(300, 256)` 从[双线性采样](../cpp/0_Introduction/simpleTextureDrv/simpleTexture_kernel.cu#L59)到保存为灰度 194，并核对纹理句柄的参数偏移。[自测](questions.md#纹理句柄和灰度值) |
 | 已讨论并加注释 | [simpleMultiGPU](knowledge.md#多卡分段求和) 用一个 CPU 线程给每张卡提交工作。跟踪线程 773 的跨步累加、块内归约和 CPU 汇总。[自测](questions.md#多卡提交和归约) |
+| 已讨论并加注释 | [simpleP2P](knowledge.md#跨卡拷贝和远端读取) 用 UVA 判断拷贝方向，用 P2P 让核函数直接读取另一张卡上的输入。[交互图](../cpp/0_Introduction/simpleP2P/simpleP2P.html) · [自测](questions.md#谁在读另一张卡的显存) |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
