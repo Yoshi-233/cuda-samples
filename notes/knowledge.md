@@ -438,7 +438,7 @@ OpenGL 用 `pbo` 绑定缓冲区，CUDA 用 `cuda_pbo_resource` 管理注册关�
 - **相机每帧做固定处理**。去畸变、缩放和归一化的核函数在构建时就已确定。用 Runtime 预分配缓冲区，在流中按帧提交任务即可。换图像通常只需更新数据。
 - **程序在运行中才知道要用哪个算子**。例如插件带来一份设备代码和一个入口名。可以沿用现有的 Runtime 缓冲区和流，只在加载及启动时用本例的 Driver 接口。较新的 Runtime 也提供 [`cudaLibraryLoadData` 和 `cudaLibraryGetKernel`](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__LIBRARY.html)。
 - **框架要管理资源归属**。多个插件共享主上下文时，一个插件擅自调用 `cudaDeviceReset` 可能让别的插件丢失资源。需要单独管理上下文时可用 Driver API，但多建上下文有内存和切换开销。只想让几条任务流水线并发时，通常先考虑同一上下文中的多条流。[两套 API 的取舍](https://docs.nvidia.com/cuda/cuda-runtime-api/driver-vs-runtime-api.html)
-- **需要控制 GPU 虚拟地址映射**。例如 [vectorAddMMAP](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L99) 先保留连续虚拟地址，再把各段物理分配映射进去。这类需求可以直接查看 Driver 的虚拟内存接口。
+- **需要控制 GPU 虚拟地址映射**。例如 [vectorAddMMAP](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L139) 先保留连续虚拟地址，再把各段物理分配映射进去。这类需求可以直接查看 Driver 的虚拟内存接口。
 
 ### 上下文和流各管什么
 
@@ -561,3 +561,85 @@ cmake --build build/simpleDrvRuntime --parallel 2
 比较最后三个参数。`(NULL, args, NULL)` 和 `(NULL, NULL, config)` 的第一个 `NULL` 都代表默认流。后两个位置分别是 `kernelParams` 和 `extra`，两者互斥。[原分支的启动调用](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L276) 直接把数据交给了 `extra`，缺少描述数据的配置表。单改数组类型仍然无法正确启动。
 
 已知参数签名时用 `args` 最直接。算子框架或跨语言绑定若已经准备好了符合设备端布局的连续参数，可以用 `extra`。换签名要核对每项大小、偏移和对齐填充，不能一律按大小直接相加。两种方式都会将同样的实参交给 [VecAdd_kernel](../cpp/0_Introduction/vectorAddDrv/vectorAdd_kernel.cu#L42)。[官方 cuLaunchKernel 与 cuFuncGetParamInfo 说明](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__EXEC.html) · [自测](questions.md#参数数组和字节偏移)
+
+## 虚拟内存和多卡显存
+
+从 [vectorAddMMAP.cpp 中给 d_A 分配显存的位置](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L231) 读起。上一例用 [cuMemAlloc](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L151) 得到一个设备地址。这一例用 [simpleMallocMultiDeviceMmap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L48) 选择每段显存的位置和读写权限。两种方式最终都可以把一个连续的数组地址交给 [VecAdd_kernel](../cpp/0_Introduction/vectorAddMMAP/vectorAdd_kernel.cu#L51)。[打开离线交互图](diagrams/vectorAddMMAP.html)
+
+### 物理分配和访问设备
+
+- [getBackingDevices](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L94) 先加入主设备，再检查主设备能否访问候选卡的显存。返回的 `backingDevices` 对应[函数声明](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.hpp#L82)里的 `residentDevices`。列表的顺序决定各段物理显存的位置。
+- [mappingDevices](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L162) 列出需要读写整个地址范围的 GPU。两张卡提供显存时，仍可以只给 GPU 0 设置权限。
+- 本例只在选中的设备上创建上下文并[启动一次核函数](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L251)。假设显存来自 `{0, 1}`，访问设备为 `{0}`，读第二段的线程仍在 GPU 0 上执行。
+
+多卡时要检查访问方向。[cuDeviceCanAccessPeer](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L115) 查询主设备能否访问候选设备。原样例在[下一项能力检查](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L125)中又传了 `cuDevice`，没有逐张验证候选卡 `dev` 的 VMM 能力。单卡运行会跳过这段逻辑。
+
+### 从预留地址到解除映射
+
+按 [NVIDIA VMM 文档](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-programming-guide/04-special-topics/virtual-memory-management.html) 和本例的执行顺序，分别追踪虚拟地址、物理分配句柄以及访问权限。
+
+| 调用 | 此时可以做什么 |
+| --- | --- |
+| [cuMemAddressReserve](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L139) | 往 `*dptr` 写入预留范围的首地址。尚未把任何物理显存映射进来。 |
+| [cuMemCreate](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L158) | 按 `prop.location.id` 在指定 GPU 上分配一段显存，用句柄标识。这里的 `PINNED` 配合 `DEVICE` 使用。 |
+| [cuMemMap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L184) | 第 `idx` 段映射到 `*dptr + stripeSize * idx`。每次使用新句柄，所以每份物理分配内的起始偏移都是 0。 |
+| [cuMemRelease](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L189) | 释放手中的句柄引用。已建立的映射仍然保留物理分配。 |
+| [cuMemSetAccess](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L225) | 对完整映射范围一次授权。每个访问设备对应一条描述符。临时副本用 `cuMemGetAccess` 实测，授权前为 0，授权后为 3，即可读写。 |
+| [cuMemUnmap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L255) | 解除映射。本例已经释放了句柄，最后一份映射解除后物理显存也能释放，虚拟地址仍然预留。 |
+| [cuMemAddressFree](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L264) | 归还完整预留范围，原地址不能继续使用。 |
+
+[cuMemRelease 的生命周期规则](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__VA.html) 也适用于多重映射。若另一个地址仍映射到同一份物理分配，或仍保留着句柄引用，仅解除这一处映射不会释放该分配。
+
+### 为什么只拷贝 200000 字节却释放 2 MiB
+
+本次 T400 在[查询最小粒度](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L80)时返回 2097152 字节。示例取所有参与设备最小粒度的最大值 `G`，每个提供显存的列表项分到等长的一段。若有 `k` 段，[总长度](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L126)必须按 `k × G` 的倍数取整，才能保证每段满足这里的粒度要求。
+
+- 原例 `N = 50000`，数组长度 `size = 50000 × 4 = 200000` 字节。函数只改动形参副本，主程序仍按这个长度[拷入](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L237)和[拷回](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L256)。如果按映射容量拷贝，就会越过主机数组的末尾。
+- 单卡时 `allocationSize = stripeSize = 2097152` 字节。A、B、C 各自分配 2 MiB，共 6 MiB。B 和 C 的第二个参数传 `NULL` 只省去重复写回长度。三者各自都要用真实的映射长度[解除映射并释放](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L280)。
+- 块 195 的线程 79 计算 `i = 49999`，读写三个数组中偏移 199996 到 199999 的字节。临时副本回读得到 `0.649626732 + 0.307642996 ≈ 0.957269728`。线程 80 对应 `i = 50000`，虽然映射区还有 1897152 字节，仍须跳过读写。
+
+### 连续地址怎样跨过两段显存
+
+在[交互图](diagrams/vectorAddMMAP.html)中选择“双卡 50000 个数”。假设两张卡粒度均为 2 MiB，总长度会取整到 4 MiB，前 200000 字节全在第一段。第二张卡虽已分配显存，却没有存放任何有效元素。
+
+再切换到“双卡 4 MiB”，一个数组刚好装下 1048576 个 `float`。每段有 524288 项。在 GPU 0 执行的两个线程会分别访问下面的位置。
+
+| 块号与线程号 | 元素 | 距虚拟首地址的字节偏移 | 假设两段由不同 GPU 提供 |
+| --- | --- | ---: | --- |
+| 块 2047，线程 255 | `A[524287]` | 2097148 | GPU 0 第一段的最后 4 字节 |
+| 块 2048，线程 0 | `A[524288]` | 2097152 | GPU 1 第二段的最初 4 字节 |
+
+**实际验证了单卡跨段访问。** 临时副本把设备 0 放入提供显存的列表两次，独立分配两段，每段 2 MiB，`N` 改为 1048576。核函数保持原样，校验通过。这台机器只有一张 T400，图中的双卡访问和 12 GiB 情形均为推算。
+
+### 两张卡怎样提供一个 12 GiB 数组
+
+CUDA 13.2 的 `cudaMalloc` 在当前设备上分配内存。需要明确指定两张卡各出 6 GiB、返回单一连续设备地址时，可以复用这个样例的 [头文件](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.hpp) 和 [实现](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp)。`simpleMallocMultiDeviceMmap` 是样例对 Driver API 的封装。下面只演示一个数组的分配与释放，假设已创建 GPU 0 上的上下文，已检查两卡 VMM 支持、GPU 0 到 GPU 1 的访问能力以及每张卡的可用显存。
+
+```cpp
+CUdeviceptr ptr = 0;
+size_t mappedBytes = 0;
+const std::vector<CUdevice> residentDevices{0, 1};
+const std::vector<CUdevice> mappingDevices{0};
+checkCudaErrors(simpleMallocMultiDeviceMmap(
+    &ptr, &mappedBytes, 12ULL << 30, residentDevices, mappingDevices));
+
+// 在这里使用 ptr。等到所有用它的拷贝和核函数完成后再释放。
+checkCudaErrors(simpleFreeMultiDeviceMmap(ptr, mappedBytes));
+```
+
+按 2 MiB 粒度计算，12 GiB 刚好均分。两张标称 8 GiB 的卡还得各有足够空闲显存。若 A、B、C 都各占 12 GiB，合计需要 36 GiB。单个 12 GiB 数组就能容纳 3221225472 个 `float`，超过原例的 `int N` 范围，实际计算需要分批或改用足够宽的长度、下标和地址计算类型。
+
+复用时还要检查[失败清理逻辑](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L231)。预留成功、只映射了部分区段就报错时，应记录并解除已经成功的映射，再释放完整预留范围。示例的错误分支尝试一次解除整个范围，没有逐段记录完成情况。
+
+### 什么时候需要自己管理映射
+
+| 需求 | 可选做法 |
+| --- | --- |
+| 单卡固定大小数组 | 直接用 `cudaMalloc` 或 `cuMemAlloc`。 |
+| 单卡缓冲区逐步增长，已有指针要继续有效 | 先预留较大的虚拟地址范围，再在尾部增配显存、建立映射并授权。只要预留空间足够，就能保留原有地址和数据。[NVIDIA 的扩容示例](https://developer.nvidia.com/blog/introducing-low-level-gpu-virtual-memory-management/) |
+| 各卡独立计算自己的数据 | [simpleMultiGPU](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L125) 用 `cudaSetDevice` 选卡，分别分配缓冲区、创建流并启动计算。 |
+| 直接读写另一张卡的普通设备分配 | [simpleP2P](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L129) 检查能力后按方向启用访问。若只需复制，也可用 `cudaMemcpyPeerAsync`。[多 GPU 编程](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html) |
+| 一段连续地址背后要指定各卡的物理分配 | 用本例的 VMM 接口。已有对应通信环境时，也可以了解 [WholeMemory 的连续设备内存模式](https://docs.nvidia.com/cugraph/latest/wholegraph/basics/wholememory_implementation_details/)。 |
+| 只想让系统管理数据驻留和迁移 | [统一内存](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-programming-guide/04-special-topics/unified-memory.html)在支持的平台上可以超额分配。`cudaMallocManaged` 本身不保证两张卡各自固定存放 6 GiB。 |
+
+[自测分配长度、物理位置与访问权限](questions.md#虚拟地址和显存分段)

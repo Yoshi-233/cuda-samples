@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>跟踪一个 GPU 虚拟地址 · vectorAddMMAP</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f4f6f9, #10151c);
+    --paper: light-dark(white, #191f29);
+    --ink: light-dark(#172337, #edf1f8);
+    --muted: light-dark(#506078, #bcc7d6);
+    --line: light-dark(#d2dbe7, #425065);
+    --data: light-dark(#2d78c2, #6db3fb);
+    --link: light-dark(#1757ae, #92bfff);
+    --focus: light-dark(#aa4600, #ffb378);
+    --unused: repeating-linear-gradient(120deg, var(--page) 0 5px, var(--line) 5px 6px);
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; font: 16px/1.55 system-ui, "Microsoft YaHei", sans-serif; font-variant-numeric: tabular-nums; color: var(--ink); background: var(--page) }
+  main { width: min(920px, 94%); margin: clamp(14px, 3vw, 36px) auto }
+  nav, .row, .keys { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px }
+  a { color: var(--link) }
+  h1, h2, p, dl, dd { margin: 0 }
+  h1 { font-size: clamp(22px, 3vw, 32px); margin: 6px 0 }
+  h2 { font-size: 17px }
+  nav, .keys, dt, footer { font-size: 14px; color: var(--muted) }
+  section { margin: 16px 0; padding: clamp(14px, 3vw, 24px); background: var(--paper); border: 1px solid var(--line); border-radius: 14px }
+  .controls, dl { display: grid; grid-template-columns: 1fr 1fr; gap: 14px }
+  label, dl div { min-width: 0 }
+  select { display: block; width: 100%; margin-top: 5px; padding: 8px; min-height: 44px; font: inherit; background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: 7px }
+  .row { justify-content: space-between; margin: 18px 0 8px }
+  .keys i { display: inline-block; width: 18px; height: 11px; margin-right: 5px }
+  .valid { background: var(--data) }
+  .free, .track { background: var(--unused) }
+  .track { height: 32px; position: relative }
+  .track .valid { height: 100% }
+  .pin { position: absolute; width: 2px; background: var(--ink); top: -2px; bottom: -2px; transform: translateX(-1px) }
+  .pin::after { content: ""; position: absolute; left: -4px; bottom: -6px; border: 5px solid transparent; border-bottom-color: var(--ink) }
+  .ticks { display: flex; justify-content: space-between; position: relative; font: 14px/1.8 ui-monospace, monospace }
+  #middle { position: absolute; left: 50%; transform: translateX(-50%) }
+  .group { display: flex; justify-content: center; gap: 16px }
+  .stripe { width: 50%; min-width: 0; text-align: center }
+  .arrow { color: var(--muted); font-size: 25px }
+  .frame { border: 1px solid var(--line); border-radius: 6px; padding: 9px; margin-bottom: 6px }
+  .selected .frame { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus) }
+  .selected .arrow { color: var(--focus) }
+  .amount { font-size: 14px; color: var(--muted) }
+  dl { grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--line); margin-top: 18px; padding: 14px 0 }
+  dd, code { overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace }
+  #detail { background: var(--page); padding: 10px 12px; border-radius: 7px }
+  @media (max-width: 650px) {
+    .controls, dl { grid-template-columns: 1fr; gap: 8px }
+    .group { gap: 10px }
+    .stripe { font-size: 14px }
+    .stripe:only-child { width: 80% }
+    .amount { font-size: 12px }
+    .ticks { font-size: 13px }
+    select { padding: 6px 3px }
+  }
+</style>
+<main>
+  <nav>
+    <a href="../../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp">vectorAddMMAP.cpp</a>
+    <a href="../../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp">multidevicealloc_memmap.cpp</a>
+    <a href="../../cpp/0_Introduction/vectorAddMMAP/vectorAdd_kernel.cu">vectorAdd_kernel.cu</a>
+  </nav>
+  <h1>A 的虚拟地址落在哪段显存上？</h1>
+  <p>只跟踪数组 A。选双卡 4 MiB，依次看第一段的末项和第二段的首项。两个地址相距 4 字节，显存来自不同的卡。</p>
+  <section>
+    <div class="controls">
+      <label>分配方式
+        <select id="mode">
+          <option>原例单卡 50000 个数 · 实测</option>
+          <option>双卡 50000 个数 · 推算</option>
+          <option>双卡 4 MiB · 推算</option>
+          <option>单卡两段 4 MiB · 实测</option>
+          <option>双卡 12 GiB · 推算</option>
+        </select>
+      </label>
+      <label>跟踪的元素<select id="element"></select></label>
+    </div>
+    <div class="row">
+      <h2 id="total"></h2>
+      <div class="keys"><span><i class="valid"></i>有效数据</span><span><i class="free"></i>对齐余量</span><span>▲ 所选位置</span></div>
+    </div>
+    <div class="ticks"><span>d_A</span><span id="middle"></span><span id="end"></span></div>
+    <div id="virtual"></div>
+    <div class="group" id="segments"></div>
+    <div aria-live="polite" aria-atomic="true">
+      <dl>
+        <div><dt>GPU 0 访问的元素</dt><dd id="index"></dd></div>
+        <div><dt>距 d_A 的偏移</dt><dd id="offset"></dd></div>
+        <div><dt>设备与段内偏移</dt><dd id="target"></dd></div>
+      </dl>
+      <p id="detail"></p>
+    </div>
+  </section>
+  <footer>按每个 float 占 4 字节、最小分配粒度为 2 MiB 计算。实测来自 T400 原例和单卡两次分配的临时副本。双卡场景假设 GPU 0 可访问 GPU 1，且两张卡均支持 VMM 并有足够可用显存。</footer>
+</main>
+<script>
+  const get = id => document.getElementById(id);
+  const mode = get('mode'), element = get('element');
+  const MiB = 2 ** 20, GiB = 2 ** 30, granularity = 2 * MiB;
+  const cases = [
+    {bytes: 200000, devices: [0]},
+    {bytes: 200000, devices: [0, 1]},
+    {bytes: 4 * MiB, devices: [0, 1]},
+    {bytes: 4 * MiB, devices: [0, 0]},
+    {bytes: 12 * GiB, devices: [0, 1]}
+  ];
+  const bytesLabel = n => n === 0 ? '0 B' : n % GiB === 0 ? n / GiB + ' GiB'
+                        : n % MiB === 0 ? n / MiB + ' MiB' : n.toLocaleString('en-US') + ' B';
+  function add(parent, cls, text = '') {
+    const div = document.createElement('div');
+    div.className = cls;
+    div.textContent = text;
+    parent.append(div);
+    return div;
+  }
+  function track(parent, length, used, offset) {
+    const bar = add(parent, 'track');
+    add(bar, 'valid').style.width = 100 * used / length + '%';
+    if (offset !== null) add(bar, 'pin').style.left = 100 * (offset + 2) / length + '%';
+  }
+  function layout() {
+    const {bytes, devices} = cases[mode.selectedIndex];
+    const unit = devices.length * granularity;
+    const total = Math.ceil(bytes / unit) * unit;
+    return {bytes, devices, total, stripe: total / devices.length};
+  }
+  function choose() {
+    const {bytes, stripe} = layout();
+    const last = bytes / 4 - 1, split = stripe / 4;
+    element.replaceChildren();
+    const option = (i, label) => element.add(new Option('A[' + i + '] · ' + label, i));
+    option(0, '起点');
+    if (split <= last) {
+      option(split - 1, '第一段末项');
+      option(split, '第二段首项');
+    }
+    option(last, '末项');
+    element.value = String(Math.min(split, last));
+    draw();
+  }
+  function draw() {
+    const {bytes, devices, total, stripe} = layout();
+    const i = Number(element.value), offset = i * 4;
+    const part = Math.floor(offset / stripe), local = offset % stripe;
+    get('total').textContent = '连续虚拟地址 · ' + bytesLabel(total);
+    get('middle').textContent = devices.length === 2 ? '+' + bytesLabel(stripe) : '';
+    get('end').textContent = '+' + bytesLabel(total);
+    get('virtual').replaceChildren();
+    track(get('virtual'), total, bytes, offset);
+    get('segments').replaceChildren();
+    devices.forEach((gpu, j) => {
+      const used = Math.max(0, Math.min(stripe, bytes - stripe * j));
+      const selected = j === part;
+      const col = add(get('segments'), selected ? 'stripe selected' : 'stripe');
+      add(col, 'arrow', '↓');
+      track(add(col, 'frame'), stripe, used, selected ? local : null);
+      add(col, 'owner', 'GPU ' + gpu + ' · 第 ' + (j + 1) + ' 段');
+      add(col, 'amount', '分配 ' + bytesLabel(stripe));
+      add(col, 'amount', '有效 ' + bytesLabel(used));
+    });
+    get('index').textContent = 'A[' + i + ']';
+    get('offset').textContent = offset.toLocaleString('en-US') + ' B';
+    get('target').textContent = 'GPU ' + devices[part] + ' + ' + local.toLocaleString('en-US') + ' B';
+    let info = 'GPU 0 上块号为 ' + Math.floor(i / 256) + '、线程号为 ' + (i % 256) + ' 的线程读取这个元素。';
+    if (bytes < stripe) info += '本例仅使用前 200000 字节，全部有效数据都落在第一段。';
+    if (bytes === 12 * GiB) info = '这里只推算一个数组的地址。12 GiB 可容纳 3221225472 个 float，超过原核函数 int N 的范围。实际处理需分批或使用 64 位长度和下标。';
+    get('detail').textContent = info;
+  }
+  mode.addEventListener('change', choose);
+  element.addEventListener('change', draw);
+  choose();
+</script>
+</html>

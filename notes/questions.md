@@ -310,6 +310,35 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 </details>
 
+## 虚拟地址和显存分段
+
+原例中 `N = 50000`，T400 的最小分配粒度为 2 MiB。为什么 [cuMemcpyHtoD](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L237) 只传 200000，而 [simpleFreeMultiDeviceMmap](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L280) 要传 2097152？块 195 的线程 80 能用剩下的空间多算一个元素吗？
+
+<details>
+<summary>区分数组长度与映射容量</summary>
+
+主机数组只有 50000 个 float，共 200000 字节。设备端实际预留并映射了 2097152 字节，释放时要归还完整范围。线程 80 的下标为 50000，已经超过最后一个有效下标 49999。即使地址仍落在映射区内，也没有对应的有效输入。[按单卡粒度取整](knowledge.md#为什么只拷贝-200000-字节却释放-2-mib)
+
+</details>
+
+刚执行完 [cuMemRelease](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L189)，还未执行 `cuMemSetAccess`。此时物理显存还在吗？核函数可以读取 `A[0]` 吗？
+
+<details>
+<summary>分别看资源是否存在和设备有没有权限</summary>
+
+映射成功后，映射仍引用那份物理分配，释放句柄不会立即释放显存。此时访问权限仍为 0，要等 `cuMemSetAccess` 给执行核函数的 GPU 授权后才能访问。[分配与映射的生命周期](knowledge.md#从预留地址到解除映射)
+
+</details>
+
+在[交互图](diagrams/vectorAddMMAP.html)中选“双卡 4 MiB”。假设 `residentDevices = {0, 1}`，`mappingDevices = {0}`，哪张卡执行读取 `A[524288]` 的线程？这个数在第几段，距该段起点多少字节？
+
+<details>
+<summary>从数组下标算出虚拟地址和段内偏移</summary>
+
+本例在 GPU 0 上启动计算。块 2048 的线程 0 读取的下标为 524288，距 `d_A` 的偏移为 2097152 字节，恰好是 GPU 1 提供的第二段起点，段内偏移为 0。前一个元素仍在 GPU 0 的显存中。[跨过两段的边界](knowledge.md#连续地址怎样跨过两段显存)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
@@ -346,3 +375,5 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 | 游戏显示“正在准备着色器”时，也在动态编译吗？ | [对照上一例的 GLSL 编译、链接和游戏管线缓存](knowledge.md#游戏为什么要准备着色器) |
 | `vectorAddDrv` 与 `simpleDrvRuntime` 主要差在 `cuLaunchKernel` 吗？哪些操作从 Runtime 换成了 Driver？ | [两个示例的分配、拷贝和启动对照](knowledge.md#从混用两套-api-到只用-driver) |
 | `else` 里的 `offset` 怎么累加？为什么原来的手动打包方式会出错？ | [按字节推算四个位置](knowledge.md#offset-在数什么) 和 [extra 配置表](knowledge.md#extra-如何描述打包好的参数) |
+| 单卡程序需要 VMM 吗？让多张卡一起计算，或者让一张卡读另一张卡的显存，有哪些现成接口？ | [单卡扩容、多卡分工和 P2P](knowledge.md#什么时候需要自己管理映射) |
+| 两张 8 GiB 卡怎样各出 6 GiB 显存并返回一个连续地址？需要自己实现整个分配函数吗？ | [复用示例分配函数的条件和限制](knowledge.md#两张卡怎样提供一个-12-gib-数组) |

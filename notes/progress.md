@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-17 · 已讨论并注释 [vectorAddDrv](knowledge.md#vectoradddrv-的两种传参方式)。** 对照上一例的混合调用，读了 [Driver API 分配和拷贝](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L151)、[实际执行的 cuLaunchKernel](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L191) 和 [cuMemcpyDtoH](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L289)。最后逐项推算了 [else 中的 offset](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L193)。原分支被 `if (1)` 跳过，字节偏移和 `extra` 格式问题仍保留在原代码中，[参考写法](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L247) 仅写在注释里。本次未编译或运行。没有明确遗留问题，可用[自测](questions.md#参数数组和字节偏移)复习。
+**2026-12-17 · 已理解并注释 [vectorAddMMAP](knowledge.md#虚拟内存和多卡显存)，原例在 T400 上运行通过。** 从 [simpleMallocMultiDeviceMmap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L48) 读到 [simpleFreeMultiDeviceMmap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L243)。学习者已确认理解映射的基本原理，最后讨论了[单卡扩容、多卡分工](knowledge.md#什么时候需要自己管理映射)和[两张卡各提供 6 GiB 的条件](knowledge.md#两张卡怎样提供一个-12-gib-数组)。双卡部分是推算。本次没有明确遗留问题，可用[交互图](diagrams/vectorAddMMAP.html)和[自测](questions.md#虚拟地址和显存分段)复习。
 
-按[示例索引](README.md#0_introduction)，下一例是 `vectorAddMMAP`。先看 [vectorAddMMAP.cpp 中给 d_A 分配显存的位置](../cpp/0_Introduction/vectorAddMMAP/vectorAddMMAP.cpp#L190)，再跳到 [multidevicealloc_memmap.cpp 的 simpleMallocMultiDeviceMmap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L32)。跟着 `d_A` 看 [cuMemAddressReserve](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L99)、[cuMemCreate](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L115)、[cuMemMap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L125) 和 [cuMemSetAccess](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L160) 怎样一起完成分配。重点区分保留地址、分配物理内存、建立映射和设置访问权限。
+按[示例索引](README.md#0_introduction)，下一例是 [vectorAdd_nvrtc 的 vectorAdd.cpp](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L54)。先跟踪 `kernel_file`、`cubin`、`module` 三个变量。进入 [compileFileToCUBIN](../Common/nvrtc_helper.h#L50)，看 [nvrtcCompileProgram](../Common/nvrtc_helper.h#L153) 怎样编译 [vectorAdd_kernel.cu](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd_kernel.cu#L35)，再跟着 [nvrtcGetCUBIN](../Common/nvrtc_helper.h#L176) 回到 [loadCUBIN](../Common/nvrtc_helper.h#L185)。和之前[运行时加载现成的 fatbin](knowledge.md#动态加载和运行时编译)对照，向量加法和普通传参可以略讲。
 
 **讲解习惯**　优先回答指定的代码片段。读完整示例时按最容易理解的顺序选入口，多数可以从 `main()` 开始。涉及多个文件或回调时，可以先看数据流和关键对象，再沿一次调用走完，标明从哪里进入、返回到哪里。已讲过的语句简述作用即可。写注释遇到空间关系时，可以在对应代码旁附上离线 HTML 图的相对路径。
 
@@ -32,6 +32,7 @@
 | 已讨论并加注释 | [simpleCUDA2GL](knowledge.md#cuda-生成图像与-opengl-纹理) 从像素 `(37, 10)` 追踪两条纹理更新路径、裁剪坐标到 NDC 的变换和 UV 插值。已确认理解默认投影下左下角的顶点坐标。按公式推算的 262144 个像素与参考 PPM 的 RGB 一致。[交互图](diagrams/simpleCUDA2GL.html)可切换路径或翻转 V，反查对应的 CUDA 线程。[自测](questions.md#从窗口反查纹素和线程) |
 | 已讨论、加注释并运行 | [simpleDrvRuntime](knowledge.md#runtime-与-driver-混用) 用 Driver API 加载模块，用 Runtime 分配数组和流。对照[参数布局与最后一个有效线程](knowledge.md#从主机参数到最后一个线程)，区分[设备代码和 Linux 共享库](knowledge.md#设备代码与-linux-共享库)。 |
 | 已讨论并加注释 | [vectorAddDrv](knowledge.md#vectoradddrv-的两种传参方式) 用 Driver API 完成向量加法。对照 [32 字节的指针数组与 28 字节的参数值](knowledge.md#offset-在数什么)，区分默认流中的执行顺序和主机等待。[自测](questions.md#参数数组和字节偏移) |
+| 已理解、加注释并运行 | [vectorAddMMAP](knowledge.md#虚拟内存和多卡显存) 区分虚拟地址、物理显存、句柄和访问权限。用[交互图](diagrams/vectorAddMMAP.html)查看相邻元素怎样落到两份物理分配里。[自测](questions.md#虚拟地址和显存分段) |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
@@ -47,8 +48,16 @@
 | `./build/cdpQuadtree/cdpQuadtree` | `Results: OK`。可对照 [35 个点的例子](simpleVoteIntrinsics.md#让一个-warp-分批处理-35-个点)。 |
 | `./build/reduction/reduction -n=65536 -threads=128 -kernel=7` | CPU 和 GPU 结果相同，输出 `Test passed`。 |
 | `(cd build/simpleDrvRuntime && ./simpleDrvRuntime)` | 找到 `./vectorAdd_kernel64.fatbin`，输出 `Result = PASS`。另用临时副本核对了上下文和四个参数的偏移，复用主上下文也通过校验。 |
+| `(cd build/vectorAddMMAP && ./vectorAddMMAP)` | 设备 0 输出 `VIRTUAL ADDRESS MANAGEMENT SUPPORTED = 1` 和 `Result = PASS`。另用临时副本测得最小粒度 2 MiB，映射后权限由 0 变为授权后的 3。单卡分成两段、元素增至 1048576 的实验也通过校验。 |
 
-`simpleDrvRuntime` 的自定义构建命令需要数字架构，T400 使用 [单独的构建和运行命令](knowledge.md#构建和运行-simpledrvruntime)。下面的 `native` 循环适用于其余列出的示例。
+T400 上的 `simpleDrvRuntime` 和 `vectorAddMMAP` 都用数字架构 75。前者见[单独的构建命令](knowledge.md#构建和运行-simpledrvruntime)。后者从仓库根目录执行以下命令，进入构建目录即可找到配套的 fatbin。
+
+```bash
+cmake -S cpp/0_Introduction/vectorAddMMAP -B build/vectorAddMMAP \
+    -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build/vectorAddMMAP --parallel 2
+(cd build/vectorAddMMAP && ./vectorAddMMAP)
+```
 
 首次在一台机器上运行时，先构建示例。只想编译其中一个示例时，循环里可以只保留对应路径。下面的 Bash 命令使用 CMake 3.24 或更高版本，在有可见 GPU 的机器上用 `native` 选择当前架构。先让 `cmake` 和 `nvcc` 在命令行可用。
 
