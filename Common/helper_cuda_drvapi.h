@@ -385,12 +385,15 @@ inline bool checkCudaCapabilitiesDRV(int major_version, int minor_version,
   }
 }
 #endif
+// matrixMulDrv 的 initCUDA 从这里取得两个输出。module_path 记录找到的路径，ostrm 保存文件的二进制内容。
+// 这一步只在主机上找文件、读文件。回到调用处才由 cuModuleLoadData 把内容加载成 CUDA 模块。
 bool inline findFatbinPath(const char *module_file, std::string &module_path, char **argv, std::ostringstream &ostrm)
 {
     char *actual_path = sdkFindFilePath(module_file, argv[0]);
 
     if (actual_path)
     {
+        // std::string 会复制路径。sdkFindFilePath 用 malloc 创建的 actual_path 在复制后可以 free，原例省略了释放。
         module_path = actual_path;
     }
     else
@@ -409,6 +412,8 @@ bool inline findFatbinPath(const char *module_file, std::string &module_path, ch
         printf("> findModulePath found file at <%s>\n", module_path.c_str());
         if (module_path.rfind("fatbin") != std::string::npos)
         {
+            // 按二进制方式读取，rdbuf() 让输出流接收完整字节序列，包括中间的 0。
+            // 函数返回 true 时仍可能没有读到内容，所以 matrixMulDrv 随后还要检查 fatbin.str().size()。
             std::ifstream fileIn(module_path.c_str(), std::ios::binary);
             ostrm << fileIn.rdbuf();
             fileIn.close();

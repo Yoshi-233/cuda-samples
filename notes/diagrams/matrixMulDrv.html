@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>分块矩阵乘法 · matrixMulDrv</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --paper: #f4f5f7; --base: #fff; --ink: #1c2939; --muted: #516176;
+  --line: #d7dee6; --grid: #bcc9d4; --soft: #edf1f6;
+  --a: #006e65; --b: #a84b09; --c: #5142bb; --active: #4235a2; --on-active: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #101419; --base: #181f28; --ink: #eef3fc; --muted: #b4c1d1;
+    --line: #364152; --grid: #536379; --soft: #232d3b;
+    --a: #5ce1c4; --b: #ffb375; --c: #b8b1ff; --active: #b8b1ff; --on-active: #181b30;
+  }
+}
+* { box-sizing: border-box }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font: 15px/1.6 system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+main { max-width: 1020px; margin: auto; padding: 32px 24px 42px }
+h1, h2, h3, p, figure { margin: 0 }
+h1 { font-size: clamp(25px, 4vw, 32px); line-height: 1.35; letter-spacing: .015em }
+h2 { font-size: 19px; line-height: 1.4 }
+h3 { font-size: 16px }
+code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace }
+header p { color: var(--muted); margin-top: 7px }
+.eyebrow { color: var(--c); font-weight: 650; margin-bottom: 5px; letter-spacing: .05em }
+.line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px }
+.spread { justify-content: space-between }
+.box { margin-top: 20px; background: var(--base); border: 1px solid var(--line); border-radius: 16px; padding: 22px 26px }
+.small { color: var(--muted); font-size: 13px }
+.a { color: var(--a) }
+.b { color: var(--b) }
+.c { color: var(--c) }
+button, input {
+  font: inherit; color: var(--ink); background: var(--base); accent-color: var(--active);
+  border-radius: 8px; border: 1px solid var(--grid); min-height: 38px;
+}
+button { cursor: pointer; padding: 6px 13px; font-weight: 550; font-size: 14px }
+button:hover:enabled { border-color: var(--c); color: var(--c) }
+button:disabled { opacity: .45; cursor: default }
+button[aria-pressed=true], button[aria-pressed=true]:hover:enabled {
+  background: var(--active); color: var(--on-active); border-color: var(--active);
+}
+input[type=number] { width: 4.6em; padding: 4px 6px; font-size: 16px }
+input[type=range] { width: 100%; margin: 0; display: block; cursor: pointer }
+.mode, .actions, .fields { display: flex; flex-wrap: wrap; align-items: center; gap: 7px }
+.fields { gap: 9px 16px }
+.fields label { white-space: nowrap }
+#inputs { margin: 12px 0; color: var(--muted); font-size: 14px }
+.track { padding: 12px 0; border-block: 1px solid var(--line) }
+#who { font-size: 14px; display: flex; flex-wrap: wrap; gap: 0 14px }
+.matrices { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; align-items: center; gap: 6px; margin: 18px auto 12px; max-width: 800px }
+.matrices figure { text-align: center; min-width: 0 }
+.op { font-size: 25px; color: var(--muted) }
+.mname { font-size: 18px; display: flex; gap: 6px; align-items: baseline; justify-content: center; flex-wrap: wrap; line-height: 1.3 }
+.mname small { font-size: 13px; font-weight: 500; color: var(--muted) }
+.diagram { width: min(100%, 152px); margin: 10px auto; aspect-ratio: 2 / 3; display: grid; align-items: center }
+svg { display: block; width: 100%; overflow: visible }
+.read { font-weight: 600; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere }
+figcaption .small { display: block; overflow-wrap: anywhere }
+#guide { text-align: center; margin: 12px 0 18px; color: var(--muted); font-size: 14px }
+.rounds { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px }
+.rounds button { line-height: 1.5; padding: 7px 0 }
+.rounds span { display: block; font-weight: 400; font-size: 13px }
+.navigator { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 22px; margin-top: 15px }
+.slider { min-width: 0 }
+.slider label { font-size: 14px; font-weight: 600 }
+.actions button { padding-inline: 11px }
+.calc { padding: 16px; margin-top: 10px; background: var(--soft); border-radius: 10px }
+#equation { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 17px; font-weight: 600 }
+#accumulator { margin: 7px 0 3px; font-size: 15px }
+#outcome { color: var(--c); font-weight: 600 }
+#roundEnd { color: var(--muted); font-size: 14px }
+#sums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; font-size: 13px }
+#sums div { color: var(--muted); border-top: 3px solid var(--grid); padding-top: 4px }
+#sums .current { color: var(--c); font-weight: 650; border-top-color: currentColor }
+#sums span { display: block; overflow-wrap: anywhere }
+.key { display: flex; flex-wrap: wrap; gap: 0 15px; font-size: 14px }
+.key b { font-size: 17px }
+#sharing { margin-top: 10px; color: var(--muted) }
+.local { display: grid; grid-template-columns: auto 1fr; gap: 3px 18px; align-items: center; margin-top: 12px }
+.local label { font-size: 14px }
+.tables { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; margin-top: 20px }
+.tables figure { display: grid; grid-template-columns: minmax(110px, 42%) 1fr; align-items: center; gap: 14px }
+.tables figcaption { overflow-wrap: anywhere }
+.tables p { font-size: 14px; margin-top: 8px; line-height: 1.55 }
+.tables .load { color: var(--muted) }
+.tables b { font-weight: 600 }
+.barriers { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 14px; font-size: 14px }
+.barriers p + p { margin-top: 6px }
+details { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 16px }
+summary { cursor: pointer; font-weight: 600 }
+details p { margin-top: 9px; font-size: 14px; color: var(--muted) }
+.offsets { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 7px 16px; margin: 12px 0 0; font-size: 14px }
+.offsets dt { font-weight: 650 }
+.offsets dd { margin: 0; overflow-wrap: anywhere }
+footer { margin-top: 16px; overflow-wrap: anywhere }
+.sr-only { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+@media (max-width: 920px) {
+  .tables figure { grid-template-columns: 1fr }
+  .tables svg { max-width: 210px; margin: auto }
+  .tables figcaption { text-align: center }
+  .tables p { margin-top: 5px }
+}
+@media (max-width: 700px) {
+  main { padding: 20px 12px 28px }
+  .box { padding: 17px 14px; margin-top: 14px }
+  .navigator { grid-template-columns: 1fr; margin-top: 12px }
+  .actions { justify-content: space-between }
+  .actions button { flex: 1 0 auto; padding-inline: 5px }
+  .mname { display: block; font-size: 16px }
+  .mname small { display: block; font-size: 12px }
+  .op { font-size: 17px }
+  .matrices { gap: 7px }
+  .read { font-size: 13px }
+  .matrices .small { font-size: 12px }
+  .rounds button, .rounds span { font-size: 12px }
+  .calc { padding: 12px }
+  #sums { grid-template-columns: repeat(2, 1fr) }
+  .tables { gap: 18px }
+  .tables p { font-size: 13px }
+  .tables h3 { font-size: 14px }
+  .offsets { grid-template-columns: 1fr; gap: 2px }
+  .offsets dd { margin-bottom: 7px }
+  .local { grid-template-columns: 1fr }
+}
+@media (max-width: 460px) {
+  .mode { width: 100% }
+  .mode button { flex: 1; padding-inline: 4px }
+  .box { padding-inline: 10px }
+  .matrices { gap: 4px }
+  .read { font-size: 11px; font-family: inherit }
+  #who { font-size: 13px }
+  .rounds { gap: 4px }
+  .rounds span { font-size: 11px }
+  #equation { font-size: 15px }
+  .actions button { font-size: 13px }
+  .tables { gap: 12px }
+  .tables .load { display: block }
+}
+@media (pointer: coarse) {
+  button, input { min-height: 44px }
+}
+@media print {
+  .box { break-inside: avoid }
+  .actions, input[type=range] { display: none }
+  main { padding: 0 }
+  body { print-color-adjust: exact }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow mono">CUDA / matrixMulDrv</div>
+    <h1>分块矩阵乘法</h1>
+    <p>一个线程算出 C 的一个元素。沿着 <b class="a">A 的一行</b> 和 <b class="b">B 的一列</b>，把 128 对数分成 4 轮，每轮累加 32 项。下标从 0 开始。</p>
+  </header>
+  <noscript>请在允许运行 JavaScript 的浏览器中打开本页。所有计算都在本地完成。</noscript>
+
+  <section class="box" aria-labelledby="overall">
+    <div class="line spread">
+      <h2 id="overall">沿着一个点积看四轮分块</h2>
+      <div class="mode" role="group" aria-label="选择输入矩阵">
+        <button id="original" aria-pressed="true">原例常量</button>
+        <button id="sparse" aria-pressed="false">只留 2 和 3</button>
+      </div>
+    </div>
+    <p id="inputs"></p>
+    <div class="line spread track">
+      <div class="fields">
+        <label>C 的行 <input id="row" type="number" min="0" max="191" step="1" value="39" aria-label="C 的行下标，0 至 191"></label>
+        <label>列 <input id="col" type="number" min="0" max="127" step="1" value="35" aria-label="C 的列下标，0 至 127"></label>
+      </div>
+      <div id="who" class="mono"><span id="block"></span><span id="thread"></span></div>
+    </div>
+    <div class="matrices">
+      <figure class="a">
+        <h3 class="mname">A <small>192 × 128</small></h3>
+        <div class="diagram"><svg id="mapA" role="img"></svg></div>
+        <figcaption><div class="read mono" id="pointA"></div><span id="flatA" class="small mono"></span></figcaption>
+      </figure>
+      <span class="op" aria-hidden="true">×</span>
+      <figure class="b">
+        <h3 class="mname">B <small>128 × 128</small></h3>
+        <div class="diagram"><svg id="mapB" role="img"></svg></div>
+        <figcaption><div class="read mono" id="pointB"></div><span id="flatB" class="small mono"></span></figcaption>
+      </figure>
+      <span class="op" aria-hidden="true">=</span>
+      <figure class="c">
+        <h3 class="mname">C <small>192 × 128</small></h3>
+        <div class="diagram"><svg id="mapC" role="img"></svg></div>
+        <figcaption><div class="read mono" id="pointC"></div><span id="flatC" class="small mono"></span></figcaption>
+      </figure>
+    </div>
+    <p id="guide">每格 32 × 32 个元素。进入下一轮时，<b class="a">A 向右 →</b>，<b class="b">B 向下 ↓</b>，<b class="c">C 的目标位置固定</b>。<br>圆点标出当前元素。<b>p</b> 同时是 A 的列下标和 B 的行下标，<b>k</b> 是它在本轮的下标。</p>
+
+    <div class="rounds" role="group" aria-label="外层循环，切换时保留本轮的 k">
+      <button data-t="0">第 1 轮<span>p = 0–31</span></button>
+      <button data-t="1">第 2 轮<span>p = 32–63</span></button>
+      <button data-t="2">第 3 轮<span>p = 64–95</span></button>
+      <button data-t="3">第 4 轮<span>p = 96–127</span></button>
+    </div>
+    <div class="navigator">
+      <div class="slider">
+        <label for="k">本轮第 <span id="nth"></span> 项 · <span id="index" class="mono"></span></label>
+        <input id="k" type="range" min="0" max="31" step="1" value="5">
+      </div>
+      <div class="actions">
+        <button id="back">上一项</button>
+        <button id="play">播放</button>
+        <button id="forward">下一项</button>
+        <button id="example">回到示例</button>
+      </div>
+    </div>
+    <div class="calc">
+      <div class="mono" id="equation">
+        <span>Csub +=</span>
+        <span class="a" id="termA"></span><span>×</span><span class="b" id="termB"></span>
+      </div>
+      <div id="accumulator" class="mono"></div>
+      <div id="outcome"></div>
+      <p id="roundEnd"></p>
+      <div id="sums"></div>
+    </div>
+    <p id="announce" class="sr-only" aria-live="polite" aria-atomic="true"></p>
+  </section>
+
+  <section class="box" aria-labelledby="zoom">
+    <div class="line spread">
+      <h2 id="zoom">放大本轮的共享内存</h2>
+      <div class="key"><span><b>□</b> 该线程搬入</span><span><b>●</b> 该线程读取</span></div>
+    </div>
+    <p id="sharing"></p>
+    <div class="local">
+      <label for="localK">拖动 k，观察 <span class="mono" id="expression"></span></label>
+      <input id="localK" type="range" min="0" max="31" value="5">
+    </div>
+    <div class="tables">
+      <figure>
+        <svg class="a" id="sharedA" role="img"></svg>
+        <figcaption>
+          <h3 id="rowLabel" class="a"></h3>
+          <p class="load" id="ownA"></p>
+          <p class="a"><b id="getA"></b><br><span id="fromA"></span></p>
+        </figcaption>
+      </figure>
+      <figure>
+        <svg class="b" id="sharedB" role="img"></svg>
+        <figcaption>
+          <h3 id="colLabel" class="b"></h3>
+          <p class="load" id="ownB"></p>
+          <p class="b"><b id="getB"></b><br><span id="fromB"></span></p>
+        </figcaption>
+      </figure>
+    </div>
+    <div class="barriers">
+      <p><b>① 写完再读。</b>本块 1024 个线程各写一格 As 和一格 Bs。第一次 <code>__syncthreads()</code> 等全块写完，才能读别的线程搬来的值。</p>
+      <p><b>② 读完再覆盖。</b>As 的每一行、Bs 的每一列都供 32 个线程复用。第二次 <code>__syncthreads()</code> 等全块读完，下一轮才可向同一批格子写新数据。</p>
+    </div>
+    <details>
+      <summary>对照源码计算一维下标和字节偏移</summary>
+      <p>从 0 开始数，坐标写 (x, y)，矩阵写 [行][列]。下式中的 a、b、c 指向小块左上角，每一项以 float 为单位。</p>
+      <dl class="offsets">
+        <dt>外层循环</dt><dd id="bounds"></dd>
+        <dt class="a">A 的起点</dt><dd id="addrA"></dd>
+        <dt class="b">B 的起点</dt><dd id="addrB"></dd>
+        <dt class="a">本项读取 A</dt><dd id="offsetA"></dd>
+        <dt class="b">本项读取 B</dt><dd id="offsetB"></dd>
+        <dt class="c">最终写回 C</dt><dd id="offsetC"></dd>
+      </dl>
+    </details>
+  </section>
+  <footer class="small">按 matrixMulDrv 的 32 × 32 线程块演示，网格为 4 × 6。页面用 JavaScript 模拟单个线程的 FP32 累加，便于对照 matrixMul_kernel.cu。播放速度与 GPU 实际耗时无关。</footer>
+</main>
+<script>
+'use strict';
+const S = 32, WA = 4 * S, WB = 4 * S, HA = 6 * S;
+const byId = id => document.getElementById(id);
+const put = (id, value) => { byId(id).textContent = value; };
+const xy = (x, y) => '(' + x + ', ' + y + ')';
+const cell = (name, row, col) => name + '[' + row + '][' + col + ']';
+const flat = (name, i) => name + '[' + i + ']';
+const decimal = x => Number(x.toFixed(9)).toString();
+let row = 39, col = 35, p = 37;
+let sparse = false, timer = null;
+
+// 稀疏实验的非零位置固定。切换目标行或列时，输入矩阵保持原样。
+function A(r, i) { return sparse ? (r === 39 && i === 37 ? 2 : 0) : 1; }
+function B(i, c) { return sparse ? (i === 37 && c === 35 ? 3 : 0) : 0.01; }
+
+// sums[i] 是第 i 项计算前的 Csub，sums[i+1] 是计算后的值。
+// 这两种输入的乘积都能精确表示为 float（B 的 0.01 先按 float 舍入）。
+function accumulate() {
+  const sums = [0];
+  for (let i = 0; i < WA; i++) {
+    const a = Math.fround(A(row, i)), b = Math.fround(B(i, col));
+    sums.push(Math.fround(sums[i] + a * b));
+  }
+  return sums;
+}
+
+// 所有图的坐标单位都是一个矩阵元素。圆心放在单元格中心。
+const ns = 'http://www.w3.org/2000/svg';
+function shape(svg, tag, attrs) {
+  const element = document.createElementNS(ns, tag);
+  for (const [key, val] of Object.entries(attrs)) element.setAttribute(key, val);
+  svg.append(element);
+}
+function draw(id, w, h, r, c, axis, label, own) {
+  const svg = byId(id), step = own ? 1 : S;
+  const x = c + 0.5, y = r + 0.5;
+  svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+  svg.setAttribute('aria-label', label);
+  svg.replaceChildren();
+  shape(svg, 'rect', {width: w, height: h, fill: 'var(--soft)'});
+  if (!own) {
+    shape(svg, 'rect', {x: c - c % S, y: r - r % S, width: S, height: S,
+      fill: 'currentColor', 'fill-opacity': .28});
+  }
+  let d = '';
+  for (let i = 0; i <= w; i += step) d += 'M' + i + ',0 V' + h;
+  for (let i = 0; i <= h; i += step) d += 'M0,' + i + ' H' + w;
+  shape(svg, 'path', {d, fill: 'none', stroke: 'var(--grid)', 'stroke-width': own ? .09 : .85});
+  if (axis) {
+    const horizontal = axis === 'row';
+    const thickness = own ? 1 : 2.5;
+    shape(svg, 'rect', {
+      x: horizontal ? 0 : x - thickness / 2, y: horizontal ? y - thickness / 2 : 0,
+      width: horizontal ? w : thickness, height: horizontal ? thickness : h,
+      fill: 'currentColor', 'fill-opacity': own ? .45 : .75
+    });
+  }
+  if (own) {
+    shape(svg, 'rect', {x: own.tx - .65, y: own.ty - .65, width: 2.3, height: 2.3,
+      stroke: 'var(--ink)', 'stroke-width': .31, fill: 'none'});
+  }
+  shape(svg, 'circle', {cx: x, cy: y, r: own ? .77 : 3.9, fill: 'currentColor',
+    stroke: 'var(--base)', 'stroke-width': own ? .21 : 1.15});
+}
+
+function render() {
+  const bx = Math.floor(col / S), by = Math.floor(row / S);
+  const tx = col % S, ty = row % S;
+  const t = Math.floor(p / S), k = p % S;
+  const aBegin = by * S * WA, bBegin = bx * S;
+  const a = aBegin + t * S, b = bBegin + t * S * WB, c = by * S * WB + bx * S;
+  const ai = a + ty * WA + k, bi = b + k * WB + tx, ci = c + ty * WB + tx;
+  const ma = cell('A', row, p), mb = cell('B', p, col), mc = cell('C', row, col);
+  const as = cell('As', ty, k), bs = cell('Bs', k, tx);
+  const ownCol = t * S + tx, ownRow = t * S + ty;
+  const aVal = A(row, p), bVal = B(p, col);
+  const sums = accumulate();
+  const result = decimal(sums[p + 1]);
+  put('inputs', sparse
+    ? '仅 A[39][37] = 2 和 B[37][35] = 3，其余输入都是 0。试着换到第 1 轮，或把 C 的列改为 36。'
+    : 'A 的每个元素都是 1，B 的每个元素都是 0.01。每个输出的数学结果为 128 × 0.01 = 1.28。');
+  put('block', 'blockIdx = ' + xy(bx, by));
+  put('thread', 'threadIdx = ' + xy(tx, ty));
+  draw('mapA', WA, HA, row, p, 'row', ma + '，块坐标 ' + xy(t, by));
+  draw('mapB', WB, WA, p, col, 'col', mb + '，块坐标 ' + xy(bx, t));
+  draw('mapC', WB, HA, row, col, null, mc + '，块坐标 ' + xy(bx, by));
+  put('pointA', ma); put('pointB', mb); put('pointC', mc);
+  put('flatA', flat('A', ai)); put('flatB', flat('B', bi)); put('flatC', flat('C', ci));
+
+  byId('original').setAttribute('aria-pressed', !sparse);
+  byId('sparse').setAttribute('aria-pressed', sparse);
+  for (const button of document.querySelectorAll('[data-t]')) {
+    button.setAttribute('aria-pressed', Number(button.dataset.t) === t);
+  }
+  byId('back').disabled = p === 0;
+  byId('forward').disabled = p === WA - 1;
+  byId('k').value = byId('localK').value = k;
+  put('nth', k + 1);
+  put('index', 'k = ' + k + '，p = ' + (t * S) + ' + ' + k + ' = ' + p);
+  put('termA', ma); put('termB', mb);
+  put('accumulator', decimal(sums[p]) + ' + ' + aVal + ' × ' + bVal + (sparse ? ' = ' : ' ≈ ') + result);
+  put('outcome', p === WA - 1
+    ? '四轮结束，线程 ' + xy(tx, ty) + ' 将 ' + result + ' 写入 ' + flat('C', ci) + '。'
+    : '已累加 ' + (p + 1) + ' / ' + WA + ' 项，结果仍在该线程的 Csub 中。');
+  put('roundEnd', sparse
+    ? '下方预览各轮结束时的累计值。只有 C[39][35] 在 p = 37 时加上 6。'
+    : '下方预览各轮结束时的累计值。单精度逐项相加会有舍入误差。');
+  byId('sums').replaceChildren();
+  for (let i = 0; i < WA / S; i++) {
+    const end = document.createElement('div'), val = document.createElement('span');
+    end.textContent = '第 ' + (i + 1) + ' 轮末';
+    if (i === t) end.className = 'current';
+    val.className = 'mono';
+    val.textContent = decimal(sums[(i + 1) * S]);
+    end.append(val);
+    byId('sums').append(end);
+  }
+
+  const aLoader = xy(k, ty), bLoader = xy(tx, k);
+  draw('sharedA', S, S, ty, k, 'row', as + ' 由线程 ' + aLoader + ' 搬入', {tx, ty});
+  draw('sharedB', S, S, k, tx, 'col', bs + ' 由线程 ' + bLoader + ' 搬入', {tx, ty});
+  put('sharing', '线程 ' + xy(tx, ty) + ' 先写入 ' + cell('As', ty, tx) + ' 和 ' + cell('Bs', ty, tx) +
+    '。第 ' + (t + 1) + ' 轮中，k = ' + k + ' 时，它取 ' + as + ' 和 ' + bs + ' 相乘。');
+  put('expression', 'As[' + ty + '][k] × Bs[k][' + tx + ']');
+  put('rowLabel', 'As 固定行 ' + ty + '，列随 k 变');
+  put('colLabel', 'Bs 固定列 ' + tx + '，行随 k 变');
+  put('ownA', '□ 自己搬入 ' + cell('A', row, ownCol) + ' = ' + A(row, ownCol));
+  put('ownB', '□ 自己搬入 ' + cell('B', ownRow, col) + ' = ' + B(ownRow, col));
+  put('getA', '● ' + as + ' = ' + aVal);
+  put('getB', '● ' + bs + ' = ' + bVal);
+  put('fromA', '来自线程 ' + aLoader + (k === tx ? '（自己）' : ''));
+  put('fromB', '来自线程 ' + bLoader + (k === ty ? '（自己）' : ''));
+
+  put('bounds', 't = ' + t + '，p = t × 32 + k = ' + p + '。aBegin = ' + aBegin +
+    '，aEnd = ' + (aBegin + WA - 1) + '，最后一轮的 a = ' + (aBegin + WA - S) + '。');
+  put('addrA', 'a = ' + aBegin + ' + ' + t + ' × 32 = ' + a + '，向右跨 32 列。');
+  put('addrB', 'b = ' + bBegin + ' + ' + t + ' × 4096 = ' + b + '，向下跨 32 行。');
+  put('offsetA', a + ' + ' + ty + ' × 128 + ' + k + ' = ' + ai + '，距 A 首地址 ' + ai * 4 + ' 字节。');
+  put('offsetB', b + ' + ' + k + ' × 128 + ' + tx + ' = ' + bi + '，距 B 首地址 ' + bi * 4 + ' 字节。');
+  put('offsetC', 'c = ' + c + '。' + c + ' + ' + ty + ' × 128 + ' + tx + ' = ' + ci +
+    '，距 C 首地址 ' + ci * 4 + ' 字节。');
+  if (!timer) put('announce', mc + '，第 ' + (t + 1) + ' 轮，k 为 ' + k +
+    '，' + ma + ' 乘以 ' + mb + '，累加后为 ' + result + '。');
+}
+
+function pause() {
+  clearInterval(timer);
+  timer = null;
+  put('play', '播放');
+}
+function seek(i) {
+  pause();
+  p = Math.max(0, Math.min(WA - 1, i));
+  render();
+}
+function example() {
+  row = 39; col = 35;
+  byId('row').value = row;
+  byId('col').value = col;
+  seek(37);
+}
+for (const id of ['row', 'col']) {
+  const control = byId(id);
+  function update() {
+    if (id === 'row') row = control.valueAsNumber;
+    else col = control.valueAsNumber;
+    seek(p);
+  }
+  control.addEventListener('input', () => {
+    if (control.value && control.validity.valid) update();
+  });
+  control.addEventListener('change', () => {
+    const n = control.valueAsNumber;
+    control.value = Number.isFinite(n)
+      ? Math.max(0, Math.min(Number(control.max), Math.trunc(n))) : (id === 'row' ? row : col);
+    update();
+  });
+}
+byId('original').onclick = () => { sparse = false; seek(p); };
+byId('sparse').onclick = () => { sparse = true; example(); };
+byId('example').onclick = example;
+for (const button of document.querySelectorAll('[data-t]')) {
+  button.onclick = () => seek(Number(button.dataset.t) * S + p % S);
+}
+for (const id of ['k', 'localK']) {
+  byId(id).oninput = event => seek(event.target.valueAsNumber + Math.floor(p / S) * S);
+}
+byId('back').onclick = () => seek(p - 1);
+byId('forward').onclick = () => seek(p + 1);
+byId('play').onclick = () => {
+  if (timer) {
+    pause();
+  } else {
+    if (p === WA - 1) p = 0;
+    put('play', '暂停');
+    timer = setInterval(() => {
+      p++;
+      if (p === WA - 1) pause();
+      render();
+    }, 230);
+  }
+  render();
+};
+example();
+</script>
+</body>
+</html>

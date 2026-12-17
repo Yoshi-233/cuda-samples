@@ -292,6 +292,7 @@ class StopWatchLinux : public StopWatchInterface {
 //! Start time measurement
 ////////////////////////////////////////////////////////////////////////////////
 inline void StopWatchLinux::start() {
+  // 在 CPU 上记录起始时间。这里没有向任何 CUDA 流插入事件，也不会自动等待 GPU 完成任务。
   gettimeofday(&start_time, 0);
   running = true;
 }
@@ -301,6 +302,7 @@ inline void StopWatchLinux::start() {
 //! variable. Also increment the number of times this clock has been run.
 ////////////////////////////////////////////////////////////////////////////////
 inline void StopWatchLinux::stop() {
+  // 本次区间记在 diff_time，再累加到 total_time。只有调用方在停止前等到了 GPU，耗时才包含那段等待。
   diff_time = getDiffTime();
   total_time += diff_time;
   running = false;
@@ -349,6 +351,7 @@ inline float StopWatchLinux::getAverageTime() {
 
 ////////////////////////////////////////////////////////////////////////////////
 inline float StopWatchLinux::getDiffTime() {
+  // 秒差乘 1000，微秒差乘 0.001，两项都换成毫秒后相加。
   struct timeval t_time;
   gettimeofday(&t_time, 0);
 
@@ -367,6 +370,7 @@ inline float StopWatchLinux::getDiffTime() {
 //! @param  name of the new timer, 0 if the creation failed
 ////////////////////////////////////////////////////////////////////////////////
 inline bool sdkCreateTimer(StopWatchInterface **timer_interface) {
+  // 例子见 matrixMulDrv.cpp。调用方传 &timer，下面按操作系统创建主机计时器并写回指针，最后由 sdkDeleteTimer 删除。
 // printf("sdkCreateTimer called object %08x\n", (void *)*timer_interface);
 #if defined(WIN32) || defined(_WIN32) || defined(WIN64) || defined(_WIN64)
   *timer_interface = reinterpret_cast<StopWatchInterface *>(new StopWatchWin());
@@ -397,6 +401,7 @@ inline bool sdkDeleteTimer(StopWatchInterface **timer_interface) {
 //! @param name  name of the timer to start
 ////////////////////////////////////////////////////////////////////////////////
 inline bool sdkStartTimer(StopWatchInterface **timer_interface) {
+  // 转到对应平台的 start()。matrixMulDrv 在设置启动参数前开始计时，此前已调用过两次输入拷贝。
   // printf("sdkStartTimer called object %08x\n", (void *)*timer_interface);
   if (*timer_interface) {
     (*timer_interface)->start();
@@ -410,6 +415,7 @@ inline bool sdkStartTimer(StopWatchInterface **timer_interface) {
 //! @param name  name of the timer to stop
 ////////////////////////////////////////////////////////////////////////////////
 inline bool sdkStopTimer(StopWatchInterface **timer_interface) {
+  // matrixMulDrv 在 cuMemcpyDtoH 成功返回后调用这里，测到的区间包括提交、等待和结果回传。
   // printf("sdkStopTimer called object %08x\n", (void *)*timer_interface);
   if (*timer_interface) {
     (*timer_interface)->stop();
@@ -454,6 +460,7 @@ inline float sdkGetAverageTimerValue(StopWatchInterface **timer_interface) {
 //! @param name  name of the timer to obtain the value of.
 ////////////////////////////////////////////////////////////////////////////////
 inline float sdkGetTimerValue(StopWatchInterface **timer_interface) {
+  // 读取累计毫秒数。matrixMulDrv 只计一个区间，不能直接与只计核函数的 CUDA Event 平均耗时比较。
   // printf("sdkGetTimerValue called object %08x\n", (void *)*timer_interface);
   if (*timer_interface) {
     return (*timer_interface)->getTime();

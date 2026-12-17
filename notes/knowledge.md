@@ -20,6 +20,8 @@
 
 ## 一个线程怎样算出矩阵乘积
 
+复习 Driver 版时可打开[分块矩阵乘法交互图](diagrams/matrixMulDrv.html)，对照[同一线程的四轮计算](#四轮怎样算出同一个元素)。
+
 沿用 `matrixMul` 默认尺寸。按行数 × 列数，A 是 320 × 320，B 是 320 × 640，C 是 320 × 640。矩阵下标从 0 开始，`dim3` 的 x 对应列，y 对应行。每块 32 × 32 个线程，每个线程负责 C 的一个元素。[核函数和块起点](../cpp/0_Introduction/matrixMul/matrixMul.cu#L65)
 
 跟踪第 40 行、第 36 列，即 `C[39][35]`。块坐标是 `(bx, by) = (1, 1)`，线程坐标是 `(tx, ty) = (3, 7)`。
@@ -707,3 +709,68 @@ checkCudaErrors(simpleFreeMultiDeviceMmap(ptr, mappedBytes));
 2. 只让 `i == 49999` 的线程做减法。两次回读的输入都约为 0.664940238 和 0.307642996，输出从约 0.972583234 变成 0.357297242。[主机校验](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L175)仍按加法检查，准确报出下标 49999。
 
 **复用辅助函数时的资源管理。** 原样例[用 new[] 分配代码数组](../Common/nvrtc_helper.h#L232)，加载后却[调用 free](../Common/nvrtc_helper.h#L280)，存在未定义行为。应配对使用 `delete[]`。取出编译结果后可以销毁 `prog`，加载后可以释放主机上的代码数组。只要模块和上下文仍然有效，后续还可以使用该函数句柄。收尾时还要处理路径、源码缓冲区、模块和自行创建的上下文，具体位置已在辅助函数中标明。[自测编译与启动](questions.md#运行时编译与核函数入口)
+
+## Driver API 分块矩阵乘法
+
+用浏览器打开[分块矩阵乘法交互图](diagrams/matrixMulDrv.html)。先保留 `C[39][35]`，按第 1 至第 4 轮依次切换。A 的高亮块向右走，B 的高亮块向下走，C 的目标格始终不动。再选“只留 2 和 3”，把 `k` 从 4 拖到 5，观察哪个线程搬数、哪个线程做乘加。
+
+### 从主机找到矩阵乘法入口
+
+1. [CMake 调用 nvcc](../cpp/0_Introduction/matrixMulDrv/CMakeLists.txt#L59) 把三个入口放进 `matrixMul_kernel64.fatbin`。从 [runTest](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L124) 进入 [initCUDA](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L316)，跟到 [findFatbinPath](../Common/helper_cuda_drvapi.h#L390) 读文件，再回到 [cuModuleLoadData](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L360) 加载模块。
+2. 主机按边长 32、16、8 依次[查找入口](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L373)，用[占用率建议值](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L383)筛选。本次 T400 第一次返回最少 6 块、建议每块 1024 个线程。`32 × 32 ≤ 1024` 成立，选中 [matrixMul_bs32_64bit](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L186)。建议值只能说明资源约束下的理论占用率。实际速度要测量。[NVIDIA 占用率 API](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__OCCUPANCY.html)
+3. 回到 [matrixMul.h 的尺寸宏](../cpp/0_Introduction/matrixMulDrv/matrixMul.h#L47)，A 为 192 × 128，B 为 128 × 128，C 为 192 × 128。每个块写 32 × 32 个输出，所以 [grid](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L193) 取 `(128 / 32, 192 / 32) = (4, 6)`，共 24 块。改选边长 16 时，矩阵也随之缩小，不能直接拿两次耗时比较块大小的优劣。
+4. [参数数组](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L203)依次传 `C、A、B、wA、wB` 五个值各自在主机上的地址。[cuLaunchKernel](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L212) 用选好的函数句柄启动计算，设备端入口调用同一份 [matrixMul 模板](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L58)。本次直接走 `if (1)`。未执行的 [extra 分支](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L252)中，五个参数起点分别是字节 0、8、16、24、32，共 40 字节。`CU_LAUNCH_PARAM_BUFFER_SIZE` 后应传 `size_t` 的地址，复用时要修正原例的 `int offset`，并处理好对齐。[NVIDIA 核函数启动参数](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__EXEC.html)
+
+### 四轮怎样算出同一个元素
+
+矩阵下标用 `[行][列]`，块和线程坐标用 `(x, y)`，都从 0 开始。`C[39][35]` 的线程位于块 `(1, 1)` 内的 `(3, 7)`。行号 `39 = 1 × 32 + 7`，列号 `35 = 1 × 32 + 3`。这个线程从头到尾负责同一个输出。
+
+**固定 A 的行和 B 的列，沿着 A 的列和 B 的行同步移动。** [外层循环](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L110)每轮搬一对 32 × 32 的小块。[内层循环](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L154)每项读取 `As[7][k]` 和 `Bs[k][3]`。设轮号 `t` 从 0 开始，原矩阵的点积下标就是 `p = 32 × t + k`。
+
+| 轮次 | A 左上角与 a | B 左上角与 b | 本轮的 p | 保留前缀时实测的 C[5027] |
+| --- | --- | --- | --- | --- |
+| 1 | `A[32][0]` → 4096 | `B[0][32]` → 32 | 0～31 | 0.319999963 |
+| 2 | `A[32][32]` → 4128 | `B[32][32]` → 4128 | 32～63 | 0.639999688 |
+| 3 | `A[32][64]` → 4160 | `B[64][32]` → 8224 | 64～95 | 0.959999382 |
+| 4 | `A[32][96]` → 4192 | `B[96][32]` → 12320 | 96～127 | 1.279999137 |
+
+`aBegin = 4096`，`aEnd = 4096 + 127 = 4223`。`a` 每次加 32，最后一次从 4192 开始，下一次 4224 已超出范围。`b` 每次加 `32 × 128 = 4096`。以上都是相对各自首地址的元素下标。
+
+表格末列来自四次独立的 T400 对照运行。保持 A 全为 1，让 B 的前 32、64、96、128 行分别保留 `0.01f`，其余清零。这样可以从最终回读值推断每一轮结束时的部分和。原核函数只在[最后写回一次](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L171)，`C[39 × 128 + 35]` 即 `C[5027]`，相对首地址偏移 20108 字节。
+
+[原例的 CPU 校验](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L285)用 `128 × 0.01f` 得到约 1.279999971。GPU 逐项累加后约为 1.279999137，差约 `8.34 × 10⁻⁷`，小于容差 `1e-5`。对照 [Runtime 版本](#一个线程怎样算出矩阵乘积)时，同一对二维下标对应的行宽改为 640，写回位置随之变成 `C[24995]`，点积也从 4 轮变成 10 轮。
+
+### 自己搬入的数和乘法所读的数
+
+选“只留 2 和 3”。让 `A[39][37] = 2`、`B[37][35] = 3`，其余输入全为 0。第二轮 `t = 1`，第六项 `k = 5`，所以 `p = 37`。
+
+| 谁在工作 | [搬入共享内存](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L127)或[读取并计算](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L155) |
+| --- | --- |
+| 线程 `(3, 7)` | 搬入 `A[39][35]` 和 `B[39][35]`，写到 `As[7][3]` 和 `Bs[7][3]`，都是 0。 |
+| 线程 `(5, 7)` | 把 `A[39][37]` 即 `A[5029]` 的 2 写到 `As[7][5]`。 |
+| 线程 `(3, 5)` | 把 `B[37][35]` 即 `B[4771]` 的 3 写到 `Bs[5][3]`。 |
+| 线程 `(3, 7)` | 等[第一道屏障](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L133)通过后，在 `k = 5` 时读到 2 和 3，得到 `Csub = 0 + 2 × 3 = 6`。 |
+
+固定 `ty = 7` 的 32 个线程共享 As 的一行，固定 `tx = 3` 的 32 个线程共享 Bs 的一列。[第二道屏障](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L162)等全块用完两张表，保护仍在读本轮数据的线程。后两轮加的都是 0，T400 临时实验中 24576 个输出只有 `C[5027]` 为 6。这个实验能发现取错行列的错误，原例的常量输入可能掩盖它。
+
+**共享内存。** 两张静态表合计 `2 × 32 × 32 × 4 = 8192` 字节。本次查询静态用量也是 8192 字节。原例启动时又额外申请了 8192 字节动态区，核函数没有使用 `extern __shared__`。用同一个 fatbin 仅把启动时的动态字节数改成 0，输出逐项相同。仓库保留了原始启动参数。
+
+**计时。** [sdkStartTimer](../Common/helper_timer.h#L403) 和 [sdkStopTimer](../Common/helper_timer.h#L417) 读取主机时钟。区间从[设置启动参数前](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L184)到[结果拷回后](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L271)，包含主机提交、等待和拷回。和前面用 CUDA 事件计时的 [300 次核函数执行](#矩阵乘法计时)统计范围不同。
+
+### 工程中怎样调用现成的矩阵乘法
+
+[示例开头](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L31)说明了教学目的。做常规稠密矩阵乘法时，可以先用 NVIDIA [cuBLAS 的 GEMM](https://docs.nvidia.com/cuda/cublas/index.html#cublas-t-gemm) 验证结果和测量性能。单精度接口 `cublasSgemm` 计算 `C = α op(A) op(B) + β C`。本例取 `α = 1`、`β = 0`，只需要新乘积。分块、复用和线程协作交给库里的实现。
+
+要注意存储顺序。这里每一行连续，传统 cuBLAS 按列解释同一段内存，于是看到的是转置。利用 `Cᵀ = Bᵀ Aᵀ`，先传 B，再传 A，并调换输出的行列数。无须额外搬数据。例如 `C[39][35]` 在行主序中是 `39 × 128 + 35`，列主序的 `Cᵀ[35][39]` 是 `35 + 39 × 128`，二者都在下标 5027。
+
+下面是参数对照，假设矩阵紧密连续，`handle` 已在当前上下文中创建并使用默认的主机标量指针模式。`Adev`、`Bdev` 为 `const float *`，`Cdev` 为 `float *`，都指向设备内存。原样例中的 `CUdeviceptr` 如要用于这里，需要先转换成对应的设备指针类型。
+
+```cpp
+const int M = 192, N = 128, K = 128;  // A 为 M×K，B 为 K×N，C 为 M×N
+const float alpha = 1.0f, beta = 0.0f;
+cublasStatus_t status = cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
+                                    N, M, K, &alpha,
+                                    Bdev, N, Adev, K, &beta, Cdev, N);
+```
+
+两个 `CUBLAS_OP_N` 都表示按库看到的形状直接相乘。三个跨度 `N、K、N` 分别来自原 B、A、C 的行宽。使用时通过 `cublasCreate` 创建并复用句柄，检查返回的 `cublasStatus_t`，等待相应流上的计算和回读完成后再释放缓冲区，最后用 `cublasDestroy` 销毁句柄。也可以在 [cuBLASLt 矩阵布局](https://docs.nvidia.com/cuda/cublas/index.html#cublasltorder-t) 中显式指定 `CUBLASLT_ORDER_ROW`。这里仅做调用对照，原例运行的是手写核函数。[三道自测](questions.md#分块点积和线程协作)

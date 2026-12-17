@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-17 · 已讲解并注释 [vectorAdd_nvrtc](knowledge.md#nvrtc-运行时编译)，原例在 T400 上运行通过。** 从 [main 查找源码](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L72) 进入 [compileFileToCUBIN](../Common/nvrtc_helper.h#L72) 和 [loadCUBIN](../Common/nvrtc_helper.h#L251)，再回到 [cuModuleGetFunction](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L84)，读到 [vectorAdd 核函数](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd_kernel.cu#L45)和 [CPU 结果校验](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L175)。最后讨论了[计算着色器的对应关系](knowledge.md#和计算着色器对照)和[运行时编译的应用场景](knowledge.md#什么时候值得运行时编译)。目前没有明确遗留问题，可用[三道自测](questions.md#运行时编译与核函数入口)复习。
+**2026-12-17 · 已讲解并注释 [matrixMulDrv](knowledge.md#driver-api-分块矩阵乘法)，原例在 T400 上运行通过。** 从 [runTest](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L124) 追到 [initCUDA 选择核函数](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L383)，经 [cuLaunchKernel](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L212) 进入 [32 × 32 的入口](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L186)。跟着块 `(1, 1)` 内的线程 `(3, 7)` 算到 [C 的写回](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L171)和 [CPU 校验](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L285)。已能复述小块移动和数据复用的思路。复习时注意 As 固定行、Bs 固定列，`k` 同时改变 As 的列和 Bs 的行。可以打开[离线交互图](diagrams/matrixMulDrv.html)看 `2 × 3` 的例子，再做[三道自测](questions.md#分块点积和线程协作)。
 
-按[示例索引](README.md#0_introduction)，下一例是 [matrixMulDrv 的 runTest](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L112)。跟着 `&matrixMul` 和 `&block_size` 进入 [initCUDA](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L270)，先看[怎样从三个入口选一个](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L310)，再对应到 [matrixMul_kernel.cu](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L115)。这里可以复习按名称查找函数，已经讲过的分块点积略讲。
+目前没有明确遗留问题。按[示例索引](README.md#0_introduction)，下一例是 [matrixMulDynlinkJIT](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L225)。从 [initCUDA](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L90) 看 [cuInit 为什么多传一个版本号](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L99)，再对照 [cuModuleLoadDataEx 接收的 PTX 和 JIT 选项](../cpp/0_Introduction/matrixMulDynlinkJIT/matrixMulDynlinkJIT.cpp#L187)与本例的 [cuModuleLoadData 加载 fatbin](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L360)。矩阵乘法的重复部分简述即可。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -38,6 +38,7 @@
 | 已讨论并加注释 | [vectorAddDrv](knowledge.md#vectoradddrv-的两种传参方式) 用 Driver API 完成向量加法。对照 [32 字节的指针数组与 28 字节的参数值](knowledge.md#offset-在数什么)，区分默认流中的执行顺序和主机等待。[自测](questions.md#参数数组和字节偏移) |
 | 已理解、加注释并运行 | [vectorAddMMAP](knowledge.md#虚拟内存和多卡显存) 区分虚拟地址、物理显存、句柄和访问权限。用[交互图](diagrams/vectorAddMMAP.html)查看相邻元素怎样落到两份物理分配里。[自测](questions.md#虚拟地址和显存分段) |
 | 已讨论、加注释并运行 | [vectorAdd_nvrtc](knowledge.md#从源码到函数句柄) 从源码生成 CUBIN，按名称查找核函数，再启动计算。用[两个实验](knowledge.md#从报错定位到源码)区分函数查找失败和 GPU 结果与预期不符。 |
+| 已讨论、加注释并运行 | [matrixMulDrv](knowledge.md#从主机找到矩阵乘法入口) 的入口选择、[分块点积](knowledge.md#四轮怎样算出同一个元素)、[共享内存中的读写](knowledge.md#自己搬入的数和乘法所读的数)和主机计时。另有 [cuBLAS 调用对照](knowledge.md#工程中怎样调用现成的矩阵乘法)，未接入原例。 |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
@@ -55,6 +56,16 @@
 | `(cd build/simpleDrvRuntime && ./simpleDrvRuntime)` | 找到 `./vectorAdd_kernel64.fatbin`，输出 `Result = PASS`。另用临时副本核对了上下文和四个参数的偏移，复用主上下文也通过校验。 |
 | `(cd build/vectorAddMMAP && ./vectorAddMMAP)` | 设备 0 输出 `VIRTUAL ADDRESS MANAGEMENT SUPPORTED = 1` 和 `Result = PASS`。另用临时副本测得最小粒度 2 MiB，映射后权限由 0 变为授权后的 3。单卡分成两段、元素增至 1048576 的实验也通过校验。 |
 | 在临时构建目录中运行 `./vectorAdd_nvrtc` | 添加注释前，临时补齐 NVRTC 13.2.51 后原例输出 `CUDA kernel launch with 196 blocks of 256 threads` 和 `Test PASSED`。修改临时源码副本做了两次对照，恢复后再次通过。临时依赖和构建目录已清理。 |
+| `(cd build/matrixMulDrv && ./matrixMulDrv)` | 加注释前，原例输出 `32 block size selected` 和 `Result = PASS`。用同一个 fatbin 做了[前缀累加、稀疏输入和动态共享内存对照](knowledge.md#四轮怎样算出同一个元素)。本次加注释后没有重新编译 CUDA，另在浏览器里核对了交互图的下标和累加值。 |
+
+复现 `matrixMulDrv` 时，从仓库根目录构建，再到生成的 `matrixMul_kernel64.fatbin` 所在目录运行。这里的架构 75 对应 T400。
+
+```bash
+cmake -S cpp/0_Introduction/matrixMulDrv -B build/matrixMulDrv \
+    -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/matrixMulDrv --parallel 2
+(cd build/matrixMulDrv && ./matrixMulDrv)
+```
 
 复现 `vectorAdd_nvrtc` 时需要可用的 NVRTC 头文件、库和匹配的内置库。下面按 T400 和完整的 CUDA Toolkit 写出从仓库根目录构建的命令。进入输出目录后程序会先查找本地的 `vectorAdd_kernel.cu`。运行时的编译目标由程序[重新查询所选 GPU](../Common/nvrtc_helper.h#L115)得到。
 
