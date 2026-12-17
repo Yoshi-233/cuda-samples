@@ -32,11 +32,25 @@
  * number of elements numElements.
  */
 
+/*
+ * 主机程序通过 NVRTC 编译这个文件，再用 cuModuleGetFunction 按名字查找入口。
+ * __global__ 声明可以由主机发起、在 GPU 上执行的核函数。extern "C" 让导出名保持为 vectorAdd。
+ * 在临时副本中只去掉 extern "C"，编译和加载仍然成功，符号却变成了 _Z9vectorAddPKfS0_Pfi。
+ * 主程序继续查找 "vectorAdd" 就会得到 CUDA_ERROR_NOT_FOUND，尚未执行下面的任何一条加法。
+ *
+ * 对照 GLSL 计算着色器，下面的 i 相当于 gl_GlobalInvocationID.x。
+ * 一个 block 对应一个工作组，blockIdx.x 是组号，threadIdx.x 是组内编号，均从 0 开始。
+ * 这里每组 256 个线程由主机启动时传入，对应 GLSL 中 layout(local_size_x = 256) 的组大小。
+ */
 extern "C" __global__ void vectorAdd(const float *A, const float *B, float *C, int numElements)
 {
+    // 最后一块的 79 号线程算出 i = 195 × 256 + 79 = 49999，对应每个数组首地址后 199996 字节。
     int i = blockDim.x * blockIdx.x + threadIdx.x;
 
+    // 80 号线程算出 50000，已经越界。最后一块的 80～255 号线程均跳过读写。
     if (i < numElements) {
+        // 在 T400 的一次实测中，79 号线程读到约 0.664940238 和 0.307642996，写回 C[49999] ≈ 0.972583234。
+        // 它只负责这一项。主机稍后从显存拷回整个 C，才会在 h_C[49999] 读到这个值。
         C[i] = A[i] + B[i];
     }
 }

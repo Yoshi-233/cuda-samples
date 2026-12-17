@@ -487,7 +487,7 @@ OpenGL 用 `pbo` 绑定缓冲区，CUDA 用 `cuda_pbo_resource` 管理注册关�
 判断程序做了哪一步，先看它运行时读进来的文件。
 
 - **本例读现成的设备代码包**。[CMake](../cpp/0_Introduction/simpleDrvRuntime/CMakeLists.txt#L64) 在构建时调用 `nvcc -fatbin`。运行时 [findModulePath](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L294) 读入 `vectorAdd_kernel64.fatbin`。T400 可以直接使用其中的 `sm_75` 代码，整个流程没有调用 NVRTC。
-- **[vectorAdd_nvrtc](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L54) 读取 CUDA C++ 源码**。辅助函数把源码交给 [nvrtcCreateProgram 和 nvrtcCompileProgram](../Common/nvrtc_helper.h#L150)，用 [nvrtcGetCUBIN](../Common/nvrtc_helper.h#L176) 取出编译结果，最后仍用 [cuModuleLoadData](../Common/nvrtc_helper.h#L206) 加载。换用虚拟架构编译时，[NVRTC](https://docs.nvidia.com/cuda/nvrtc/index.html) 也能输出 PTX。
+- **[vectorAdd_nvrtc](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L72) 读取 CUDA C++ 源码**。辅助函数把源码交给 [nvrtcCreateProgram 和 nvrtcCompileProgram](../Common/nvrtc_helper.h#L197)，用 [nvrtcGetCUBIN](../Common/nvrtc_helper.h#L233) 取出编译结果，最后仍用 [cuModuleLoadData](../Common/nvrtc_helper.h#L277) 加载。换用虚拟架构编译时，[NVRTC](https://docs.nvidia.com/cuda/nvrtc/index.html) 也能输出 PTX。
 
 例如每帧只改亮度系数 `gain`，可以把它作为参数传给同一份核函数。若图像框架要等用户选好一串运算后，才决定把哪些步骤合到一个核函数里，就可以生成对应的 CUDA C++ 字符串，用 NVRTC 编译一次，缓存后供后续帧复用。
 
@@ -508,7 +508,7 @@ cmake --build build/simpleDrvRuntime --parallel 2
 (cd build/simpleDrvRuntime && ./simpleDrvRuntime)
 ```
 
-[sdkFindFilePath](../Common/helper_string.h#L288) 先查当前工作目录。本次在仓库根目录直接运行 `./build/simpleDrvRuntime/simpleDrvRuntime` 时没有找到配套的 fatbin。进入构建目录后，输出中出现 `./vectorAdd_kernel64.fatbin`，最后一行是 `Result = PASS`。[回到自测](questions.md#跨-api-启动向量加法)
+[sdkFindFilePath](../Common/helper_string.h#L296) 先查当前工作目录。本次在仓库根目录直接运行 `./build/simpleDrvRuntime/simpleDrvRuntime` 时没有找到配套的 fatbin。进入构建目录后，输出中出现 `./vectorAdd_kernel64.fatbin`，最后一行是 `Result = PASS`。[回到自测](questions.md#跨-api-启动向量加法)
 
 ## vectorAddDrv 的两种传参方式
 
@@ -519,7 +519,7 @@ cmake --build build/simpleDrvRuntime --parallel 2
 | 操作 | simpleDrvRuntime | vectorAddDrv |
 | --- | --- | --- |
 | 主程序链接的 CUDA 库 | [Runtime 和 Driver](../cpp/0_Introduction/simpleDrvRuntime/CMakeLists.txt#L33) | [只链接 Driver](../cpp/0_Introduction/vectorAddDrv/CMakeLists.txt#L31) |
-| 选设备 | `findCudaDevice` 内部调用 `cudaSetDevice` | [findCudaDeviceDRV](../Common/helper_cuda_drvapi.h#L273) 使用 `cuDeviceGet` 取得设备句柄 |
+| 选设备 | `findCudaDevice` 内部调用 `cudaSetDevice` | [findCudaDeviceDRV](../Common/helper_cuda_drvapi.h#L281) 使用 `cuDeviceGet` 取得设备句柄 |
 | 主机数组 | `cudaMallocHost` 分配锁页内存，`cudaFreeHost` 释放 | `malloc` 分配普通主机内存，`free` 释放 |
 | 设备数组 | `float *` 配合 `cudaMalloc`、`cudaFree` | `CUdeviceptr` 配合 [cuMemAlloc](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L151)、[cuMemFree](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L313) |
 | 拷贝和启动 | `cudaMemcpyAsync` 和核函数使用同一条自建非阻塞流 | [cuMemcpyHtoD](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L161)、[核函数](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L191) 和 [cuMemcpyDtoH](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L289) 使用默认流 |
@@ -643,3 +643,67 @@ checkCudaErrors(simpleFreeMultiDeviceMmap(ptr, mappedBytes));
 | 只想让系统管理数据驻留和迁移 | [统一内存](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-programming-guide/04-special-topics/unified-memory.html)在支持的平台上可以超额分配。`cudaMallocManaged` 本身不保证两张卡各自固定存放 6 GiB。 |
 
 [自测分配长度、物理位置与访问权限](questions.md#虚拟地址和显存分段)
+
+## NVRTC 运行时编译
+
+打开 [vectorAdd.cpp](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L66)，先跟着编译结果走到 `cuLaunchKernel`，再跟着第 49999 号元素回到 CPU。代码和数据在启动核函数时才碰到一起。程序为这次调用准备了一个 `CUfunction` 和[四个实参](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L144)。
+
+### 从源码到函数句柄
+
+| 从哪里进入 | 得到什么 | 接下来交给谁 |
+| --- | --- | --- |
+| [CMake 构建主程序](../cpp/0_Introduction/vectorAdd_nvrtc/CMakeLists.txt#L21)和[复制核函数源码](../cpp/0_Introduction/vectorAdd_nvrtc/CMakeLists.txt#L37) | 主机可执行文件和配套的 `vectorAdd_kernel.cu` | 运行时由 [sdkFindFilePath](../Common/helper_string.h#L284) 查找源码，返回路径 `kernel_file`。 |
+| [compileFileToCUBIN](../Common/nvrtc_helper.h#L72) | 读入以空字符结尾的源码字符串 `memBlock`。查询选中设备的计算能力，拼出目标架构 | [nvrtcCreateProgram](../Common/nvrtc_helper.h#L197) 接收源码，创建编译对象 `prog`。 |
+| [nvrtcCompileProgram](../Common/nvrtc_helper.h#L201) | `res` 表示成功或失败，编译结果保存在 `prog` 中 | 先取[编译日志](../Common/nvrtc_helper.h#L210)，再检查 `res`。错误时可以看到文件名、行号和具体诊断。 |
+| [nvrtcGetCUBINSize 和 nvrtcGetCUBIN](../Common/nvrtc_helper.h#L231) | 在主机内存中得到 GPU 二进制代码 | 将地址和字节数写回 `main` 的 `cubin`、`cubinSize`。回到 [loadCUBIN 的调用处](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L78)。 |
+| [loadCUBIN](../Common/nvrtc_helper.h#L251) | 在选定设备上创建上下文，[cuModuleLoadData](../Common/nvrtc_helper.h#L277) 加载代码并写回 `module` | [cuModuleGetFunction](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L84) 在模块里按名字查找 `vectorAdd`，得到句柄 `kernel_addr`。 |
+| [cuLaunchKernel](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L151) | 在默认流上提交 196 个块，每块 256 个线程 | GPU 运行 [vectorAdd](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd_kernel.cu#L45)，CPU 等待[当前上下文中此前的任务](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L164)，再[拷回结果](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L169)。 |
+
+无参数运行时会看到两行相同的设备名。[第一次选卡](../Common/nvrtc_helper.h#L111)决定编译目标，[第二次选卡](../Common/nvrtc_helper.h#L261)决定在哪张卡上创建上下文。两处调用同一个 [findCudaDeviceDRV](../Common/helper_cuda_drvapi.h#L281)，也都可以用 `-device=0` 指定设备。向量加法只启动一次。
+
+在 T400 和 NVRTC 13.2.51 上，实际编译选项只有 `--gpu-architecture=sm_75`。添加中文注释前，源码占 1929 字节，编译后的 CUBIN 占 3112 字节，前四个字节为 ELF 标识 `7f 45 4c 46`。这两个长度随输入和工具链变化。向量本身的长度另外计算，每个数组有 50000 个 `float`，各占 200000 字节。
+
+### 什么时候值得运行时编译
+
+同一家厂商的不同 GPU 也会有机器码兼容范围。普通 `sm_86` 的 CUBIN 可以在计算能力 8.9 的设备上使用，无法直接在 9.0 上使用。CUDA 的架构版本描述设备能力，NVRTC 面向 NVIDIA GPU。CPU 侧也有针对指令集扩展预编译多份实现、运行时再选择的做法。[NVIDIA 的二进制兼容规则](https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/cuda-platform.html) · [GCC 的 x86 和 AArch64 函数多版本示例](https://gcc.gnu.org/onlinedocs/gcc/Function-Multiversioning.html)
+
+| 运行前已知什么 | 可以选择的做法 |
+| --- | --- |
+| 算法固定，只有输入数据、元素数量或亮度系数变化 | 用 `nvcc` 提前编译，运行时传参数。可用 fatbin 携带多个架构的机器码。 |
+| 算法固定，希望支持将来的兼容 GPU | 随程序提供合适的 PTX，驱动可以在需要时将其即时编译成目标机器码。 |
+| 运行时才知道要把哪些逐像素操作放在一起 | 例如按用户选项把亮度、对比度和 Gamma 变换合成一段 CUDA C++ 源码，交给 NVRTC 编译。相同源码、选项和兼容设备可以复用编译结果。 |
+
+本例用固定加法演示第三种机制，每次运行都调用编译接口。实际框架可以缓存结果，例如 [CuPy RawKernel](https://docs.cupy.dev/en/stable/reference/generated/cupy.RawKernel.html) 默认使用 NVRTC，在首次调用时按需编译，并可复用磁盘缓存。如果把本例的目标换成虚拟架构 `compute_75`，`nvrtcGetCUBINSize` 返回的大小会是 0，后续要改用 `nvrtcGetPTXSize` 和 `nvrtcGetPTX`。[NVRTC 编译选项与输出接口](https://docs.nvidia.com/cuda/archive/13.2.0/nvrtc/index.html)
+
+### 和计算着色器对照
+
+之前的 [simpleCUDA2GL](../cpp/0_Introduction/simpleCUDA2GL/main.cpp#L663) 把顶点和片段着色器源码交给 OpenGL 编译、链接，再绘制四边形。本例也把文本交给编译器。如果关注一个线程怎样处理数组中的一项，更接近的是 **Compute Shader**。下面按用途对照，几个接口之间没有逐个替换的关系。
+
+| 关注点 | 本例的 CUDA | OpenGL 计算着色器 |
+| --- | --- | --- |
+| 提交源码并编译 | `nvrtcCreateProgram` 和 `nvrtcCompileProgram` | `glShaderSource` 和 `glCompileShader` |
+| 准备执行 | 驱动加载模块，按名称取得 `CUfunction`，启动时传入该句柄 | 链接着色器程序，再用 `glUseProgram` 选中程序 |
+| 分配工作 | `cuLaunchKernel` 指定 196 个块、每块 256 个线程 | 着色器声明 `layout(local_size_x = 256) in`，主机调用 `glDispatchCompute(196, 1, 1)` |
+| 确定全局下标 | `blockIdx.x * blockDim.x + threadIdx.x` | `gl_GlobalInvocationID.x` 等于 `gl_WorkGroupID.x * gl_WorkGroupSize.x + gl_LocalInvocationID.x` |
+
+两种写法中，[最后一块的 79 号线程](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd_kernel.cu#L48)都算出 `195 × 256 + 79 = 49999`。它从 A、B 各自首地址后 199996 字节处读取一个数，向 C 的相同偏移写回结果。下一个线程的下标为 50000，必须先通过边界判断才能访问数组。[GLSL 内置变量](https://docs.vulkan.org/glsl/latest/chapters/builtins.html) · [CUDA 模块与函数句柄](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MODULE.html)
+
+### 从报错定位到源码
+
+先确认最后成功的调用，再找第一次出现偏差的地方。编译器负责生成设备代码，用户态驱动负责加载并提交工作。一次启动可能复用已编译的代码。继续往内核驱动、固件和硬件追踪时，需要对应平台的实现或跟踪记录。单凭这里的 [cuLaunchKernel](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L151) 无法推出 [ioctl 的次数](#runtime-和-driver-怎么选)或某个 SoC 寄存器的地址。
+
+| 现象 | 优先检查哪里 |
+| --- | --- |
+| CMake 找不到 `CUDA::nvrtc` | 看[链接依赖](../cpp/0_Introduction/vectorAdd_nvrtc/CMakeLists.txt#L29)，确认同一套工具链中能找到 NVRTC 库和 `nvrtc.h`。此时连主机程序都还没启动。 |
+| 改了源码，重新启动仍旧输出原结果 | 查看 [kernel_file](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L72) 和当前工作目录。源码目录与构建目录可能各有一份文件，主程序无须重新构建时 [POST_BUILD](https://cmake.org/cmake/help/latest/command/add_custom_command.html#build-events) 也不会再次复制。 |
+| `nvrtcCompileProgram` 失败 | 看 [NVRTC 编译日志](../Common/nvrtc_helper.h#L210)，检查实际读入的文本、头文件和目标架构。 |
+| 已生成 CUBIN，`cuModuleLoadData` 失败 | 对照[编译目标](../Common/nvrtc_helper.h#L125)与[加载时的设备和上下文](../Common/nvrtc_helper.h#L261)。 |
+| `cuModuleGetFunction` 报 `named symbol not found` | 对照 [主机查找的名称](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L84)和 [核函数的导出名称](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd_kernel.cu#L45)。[报错行号](../Common/helper_cuda_drvapi.h#L68)来自主机 API 调用处。 |
+| 启动后同步报错，或者拷回后校验失败 | 同步报错可能来自此前的异步执行。若同步和拷回均成功，按错误下标反推块号与线程号，对照传参、核函数写入值和 CPU 期望值。 |
+
+**两次对照实验**都在 T400 上进行，临时目录里的 CPU 可执行文件校验值始终相同。每次只改实际读到的 `.cu` 副本，实验结束后恢复加法和原函数名，输出重新变为 `Test PASSED`。
+
+1. 去掉 `extern "C"` 后，编译和加载成功。读出 CUBIN 符号表，入口变成 `_Z9vectorAddPKfS0_Pfi`，按原名查找返回错误 500，尚未执行向量加法。
+2. 只让 `i == 49999` 的线程做减法。两次回读的输入都约为 0.664940238 和 0.307642996，输出从约 0.972583234 变成 0.357297242。[主机校验](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L175)仍按加法检查，准确报出下标 49999。
+
+**复用辅助函数时的资源管理。** 原样例[用 new[] 分配代码数组](../Common/nvrtc_helper.h#L232)，加载后却[调用 free](../Common/nvrtc_helper.h#L280)，存在未定义行为。应配对使用 `delete[]`。取出编译结果后可以销毁 `prog`，加载后可以释放主机上的代码数组。只要模块和上下文仍然有效，后续还可以使用该函数句柄。收尾时还要处理路径、源码缓冲区、模块和自行创建的上下文，具体位置已在辅助函数中标明。[自测编译与启动](questions.md#运行时编译与核函数入口)

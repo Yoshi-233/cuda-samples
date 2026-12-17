@@ -124,6 +124,8 @@ inline int getFileExtension(char *filename, char **extension) {
   return string_length;
 }
 
+// 传入 -device=0 时，去掉开头的 '-'，只比较等号前的 "device"。
+// 这里回答选项是否存在。具体的设备编号交给 getCmdLineArgumentInt 解析。
 inline bool checkCmdLineFlag(const int argc, const char **argv,
                              const char *string_ref) {
   bool bFound = false;
@@ -177,6 +179,8 @@ inline bool getCmdLineArgumentValue(const int argc, const char **argv,
   return bFound;
 }
 
+// gpuDeviceInitDRV 使用 "device="，matrixMul 使用 "wA"。匹配前缀后，若下一个字符是 '=' 就再跳过它。
+// 未找到时也返回 0，所以要区分“省略选项”和“显式指定 0”时，先调用 checkCmdLineFlag。
 inline int getCmdLineArgumentInt(const int argc, const char **argv,
                                  const char *string_ref) {
   bool bFound = false;
@@ -275,6 +279,8 @@ inline bool getCmdLineArgumentString(const int argc, const char **argv,
 //! @param filename         name of the file
 //! @param executable_path  optional absolute path of the executable
 //////////////////////////////////////////////////////////////////////////////
+// 以 vectorAdd_nvrtc 为例，调用者传入 "vectorAdd_kernel.cu" 和 argv[0]。
+// 本函数依次尝试候选路径，找到后返回文件名和路径。后续 compileFileToCUBIN 才会读取完整源码。
 inline char *sdkFindFilePath(const char *filename,
                              const char *executable_path) {
   // <executable_name> defines a variable that is replaced with the name of the
@@ -284,6 +290,8 @@ inline char *sdkFindFilePath(const char *filename,
   // input data, or JIT source files) The origin for the relative search may be
   // the .exe file, a .bat file launching an .exe, a browser .exe launching the
   // .exe or .bat, etc
+  // "./" 相对于进程的当前工作目录。从构建目录启动时，会优先命中 POST_BUILD 复制的 .cu 文件。
+  // 从另一目录通过绝对路径启动同一个程序时，当前工作目录可能不同。
   const char *searchPath[] = {
       "./",                                           // same dir
       "./data/",                                      // same dir
@@ -364,6 +372,7 @@ inline char *sdkFindFilePath(const char *filename,
   };
 
   // Extract the executable name
+  // 例如从 "./vectorAdd_nvrtc" 提取 "vectorAdd_nvrtc"，用于替换候选目录中的 <executable_name>。
   std::string executable_name;
 
   if (executable_path != 0) {
@@ -416,6 +425,7 @@ inline char *sdkFindFilePath(const char *filename,
       fclose(fp);
       // File found
       // returning an allocated array here for backwards compatibility reasons
+      // 返回的是单独复制的路径字符串，函数退出后仍有效。调用者用完应执行 free，查找失败则返回空指针。
       char *file_path = reinterpret_cast<char *>(malloc(path.length() + 1));
       STRCPY(file_path, path.length() + 1, path.c_str());
       return file_path;

@@ -272,7 +272,7 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 </details>
 
-在这次 T400 的构建目录里保留可执行文件和 `vectorAdd_kernel64.fatbin`，只修改源文件中的加法，直接再次启动程序会执行新算法吗？如果换成 [vectorAdd_nvrtc](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L54) 呢？
+在这次 T400 的构建目录里保留可执行文件和 `vectorAdd_kernel64.fatbin`，只修改源文件中的加法，直接再次启动程序会执行新算法吗？如果换成 [vectorAdd_nvrtc](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L72) 呢？
 
 <details>
 <summary>先找程序启动时实际读取的文件</summary>
@@ -339,6 +339,35 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 </details>
 
+## 运行时编译与核函数入口
+
+运行时打印了两次 `Using CUDA Device [0]`。核函数也启动了两次吗？如果只改 `numElements`，已经拿到的函数句柄还可以用吗？
+
+<details>
+<summary>分别数一数选卡、编译和启动调用</summary>
+
+[编译和加载各选了一次设备](knowledge.md#从源码到函数句柄)。本例只调用一次 `nvrtcCompileProgram` 和一次 `cuLaunchKernel`。在同一有效上下文和模块中，长度作为普通实参传入，可以复用函数句柄。改变长度时还要检查数组容量、拷贝长度、网格和校验范围。
+
+</details>
+
+只改目标选项，把 `sm_75` 换成 `compute_75`。假设编译成功，为什么不能继续照搬原来的 CUBIN 提取流程？
+
+<details>
+<summary>区分虚拟架构和实际架构</summary>
+
+`compute_75` 是虚拟架构。这种设置下 CUBIN 大小为 0，应先取得 PTX，再交给驱动编译加载。[架构和编译时机](knowledge.md#什么时候值得运行时编译)
+
+</details>
+
+两个实验分别在什么阶段出现问题？一个去掉了 `extern "C"`，另一个只让块 195 的线程 79 做减法。用计算着色器的写法定位后者，`gl_GlobalInvocationID.x` 是多少？
+
+<details>
+<summary>从导出符号和数组下标分别找证据</summary>
+
+前者在主机查找函数名称时失败。后者成功运行到 CPU 校验，错误位置为 `195 × 256 + 79 = 49999`，也就是 [计算着色器里的全局下标](knowledge.md#和计算着色器对照)。[两个实测结果](knowledge.md#从报错定位到源码)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
@@ -377,3 +406,6 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 | `else` 里的 `offset` 怎么累加？为什么原来的手动打包方式会出错？ | [按字节推算四个位置](knowledge.md#offset-在数什么) 和 [extra 配置表](knowledge.md#extra-如何描述打包好的参数) |
 | 单卡程序需要 VMM 吗？让多张卡一起计算，或者让一张卡读另一张卡的显存，有哪些现成接口？ | [单卡扩容、多卡分工和 P2P](knowledge.md#什么时候需要自己管理映射) |
 | 两张 8 GiB 卡怎样各出 6 GiB 显存并返回一个连续地址？需要自己实现整个分配函数吗？ | [复用示例分配函数的条件和限制](knowledge.md#两张卡怎样提供一个-12-gib-数组) |
+| 动态编译是因为显卡型号多吗？普通 CUDA 项目也常用 NVRTC 吗？ | [跨架构兼容、提前编译与按需生成核函数](knowledge.md#什么时候值得运行时编译) |
+| 运行时读取的 `.cu` 像 Shader 吗？工作组、组内编号和全局下标怎样对应？ | [对照 OpenGL 计算着色器](knowledge.md#和计算着色器对照) |
+| 从应用往下追时，怎样知道该查构建、编译、驱动还是核函数？ | [用最后成功的调用缩小范围](knowledge.md#从报错定位到源码) |

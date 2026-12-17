@@ -63,6 +63,8 @@ inline int ftoi(float value) {
 // This will output the proper CUDA error strings in the event that a CUDA host
 // call returns an error
 #ifndef checkCudaErrors
+// 把 Driver API 的返回码连同调用处的文件、行号交给下面的函数。NVRTC 的 nvrtcResult 另用 NVRTC_SAFE_CALL。
+// 例如找不到核函数时，错误指向调用 cuModuleGetFunction 的主机代码，可先核对模块和导出名称。
 #define checkCudaErrors(err) __checkCudaErrors(err, __FILE__, __LINE__)
 
 // These are the inline versions for all of the SDK helper functions
@@ -146,6 +148,7 @@ inline int _ConvertSMVer2CoresDRV(int major, int minor) {
 
 #ifdef __cuda_cuda_h__
 // General GPU Device CUDA Initialization
+// 显式选卡的路径。命令行 -device=0 指定设备序号 0，先初始化驱动，再检查序号范围和计算模式。
 inline int gpuDeviceInitDRV(int ARGC, const char **ARGV) {
   int cuDevice = 0;
   int deviceCount = 0;
@@ -198,6 +201,7 @@ inline int gpuDeviceInitDRV(int ARGC, const char **ARGV) {
 }
 
 // This function returns the best GPU based on performance
+// 自动选卡的路径。这里也先调用 cuInit，所以调用方返回后就可以查询设备属性，尚不需要创建计算上下文。
 inline int gpuGetMaxGflopsDeviceIdDRV() {
   CUdevice current_device = 0;
   CUdevice max_perf_device = 0;
@@ -244,6 +248,7 @@ inline int gpuGetMaxGflopsDeviceIdDRV() {
         sm_per_multiproc = _ConvertSMVer2CoresDRV(major, minor);
       }
 
+      // 用 SM 数量 × 每个 SM 的估计核心数 × 时钟频率给候选设备排序。实际运行特定核函数的耗时还要测量。
       unsigned long long compute_perf =
           ((unsigned long long)multiProcessorCount * sm_per_multiproc *
                                clockRate);
@@ -270,6 +275,9 @@ inline int gpuGetMaxGflopsDeviceIdDRV() {
 }
 
 // General initialization call to pick the best CUDA Device
+// 成功时返回 CUdevice 设备句柄。创建上下文、加载模块和启动核函数都由调用者另外完成。
+// 例如 nvrtc_helper.h 中，compileFileToCUBIN 先选卡来确定编译目标，loadCUBIN 再选卡来创建上下文。
+// 无参数运行 vectorAdd_nvrtc 时，两次进入下面的自动选择分支，会打印两行设备名，核函数只启动一次。
 inline CUdevice findCudaDeviceDRV(int argc, const char **argv) {
   CUdevice cuDevice;
   int devID = 0;

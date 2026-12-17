@@ -4,11 +4,15 @@
 
 ## 下次从这里开始
 
-**2026-12-17 · 已理解并注释 [vectorAddMMAP](knowledge.md#虚拟内存和多卡显存)，原例在 T400 上运行通过。** 从 [simpleMallocMultiDeviceMmap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L48) 读到 [simpleFreeMultiDeviceMmap](../cpp/0_Introduction/vectorAddMMAP/multidevicealloc_memmap.cpp#L243)。学习者已确认理解映射的基本原理，最后讨论了[单卡扩容、多卡分工](knowledge.md#什么时候需要自己管理映射)和[两张卡各提供 6 GiB 的条件](knowledge.md#两张卡怎样提供一个-12-gib-数组)。双卡部分是推算。本次没有明确遗留问题，可用[交互图](diagrams/vectorAddMMAP.html)和[自测](questions.md#虚拟地址和显存分段)复习。
+**2026-12-17 · 已讲解并注释 [vectorAdd_nvrtc](knowledge.md#nvrtc-运行时编译)，原例在 T400 上运行通过。** 从 [main 查找源码](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L72) 进入 [compileFileToCUBIN](../Common/nvrtc_helper.h#L72) 和 [loadCUBIN](../Common/nvrtc_helper.h#L251)，再回到 [cuModuleGetFunction](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L84)，读到 [vectorAdd 核函数](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd_kernel.cu#L45)和 [CPU 结果校验](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L175)。最后讨论了[计算着色器的对应关系](knowledge.md#和计算着色器对照)和[运行时编译的应用场景](knowledge.md#什么时候值得运行时编译)。目前没有明确遗留问题，可用[三道自测](questions.md#运行时编译与核函数入口)复习。
 
-按[示例索引](README.md#0_introduction)，下一例是 [vectorAdd_nvrtc 的 vectorAdd.cpp](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L54)。先跟踪 `kernel_file`、`cubin`、`module` 三个变量。进入 [compileFileToCUBIN](../Common/nvrtc_helper.h#L50)，看 [nvrtcCompileProgram](../Common/nvrtc_helper.h#L153) 怎样编译 [vectorAdd_kernel.cu](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd_kernel.cu#L35)，再跟着 [nvrtcGetCUBIN](../Common/nvrtc_helper.h#L176) 回到 [loadCUBIN](../Common/nvrtc_helper.h#L185)。和之前[运行时加载现成的 fatbin](knowledge.md#动态加载和运行时编译)对照，向量加法和普通传参可以略讲。
+按[示例索引](README.md#0_introduction)，下一例是 [matrixMulDrv 的 runTest](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L112)。跟着 `&matrixMul` 和 `&block_size` 进入 [initCUDA](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L270)，先看[怎样从三个入口选一个](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L310)，再对应到 [matrixMul_kernel.cu](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L115)。这里可以复习按名称查找函数，已经讲过的分块点积略讲。
+
+**学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
 **讲解习惯**　优先回答指定的代码片段。读完整示例时按最容易理解的顺序选入口，多数可以从 `main()` 开始。涉及多个文件或回调时，可以先看数据流和关键对象，再沿一次调用走完，标明从哪里进入、返回到哪里。已讲过的语句简述作用即可。写注释遇到空间关系时，可以在对应代码旁附上离线 HTML 图的相对路径。
+
+**注释范围**　讲解时跟进了哪些仓库源码，写注释时就一起覆盖对应段落。包括主程序、核函数、实际读过的公共头文件和构建规则。例如从 `vectorAdd.cpp` 进入 `Common/nvrtc_helper.h` 后，调用处写清输入和返回值，辅助函数内解释实现、资源归属和回到主程序的位置。保留原逻辑，按需校正笔记的源码行号，保持示例索引不变。
 
 ## 已有记录
 
@@ -33,6 +37,7 @@
 | 已讨论、加注释并运行 | [simpleDrvRuntime](knowledge.md#runtime-与-driver-混用) 用 Driver API 加载模块，用 Runtime 分配数组和流。对照[参数布局与最后一个有效线程](knowledge.md#从主机参数到最后一个线程)，区分[设备代码和 Linux 共享库](knowledge.md#设备代码与-linux-共享库)。 |
 | 已讨论并加注释 | [vectorAddDrv](knowledge.md#vectoradddrv-的两种传参方式) 用 Driver API 完成向量加法。对照 [32 字节的指针数组与 28 字节的参数值](knowledge.md#offset-在数什么)，区分默认流中的执行顺序和主机等待。[自测](questions.md#参数数组和字节偏移) |
 | 已理解、加注释并运行 | [vectorAddMMAP](knowledge.md#虚拟内存和多卡显存) 区分虚拟地址、物理显存、句柄和访问权限。用[交互图](diagrams/vectorAddMMAP.html)查看相邻元素怎样落到两份物理分配里。[自测](questions.md#虚拟地址和显存分段) |
+| 已讨论、加注释并运行 | [vectorAdd_nvrtc](knowledge.md#从源码到函数句柄) 从源码生成 CUBIN，按名称查找核函数，再启动计算。用[两个实验](knowledge.md#从报错定位到源码)区分函数查找失败和 GPU 结果与预期不符。 |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
@@ -49,6 +54,16 @@
 | `./build/reduction/reduction -n=65536 -threads=128 -kernel=7` | CPU 和 GPU 结果相同，输出 `Test passed`。 |
 | `(cd build/simpleDrvRuntime && ./simpleDrvRuntime)` | 找到 `./vectorAdd_kernel64.fatbin`，输出 `Result = PASS`。另用临时副本核对了上下文和四个参数的偏移，复用主上下文也通过校验。 |
 | `(cd build/vectorAddMMAP && ./vectorAddMMAP)` | 设备 0 输出 `VIRTUAL ADDRESS MANAGEMENT SUPPORTED = 1` 和 `Result = PASS`。另用临时副本测得最小粒度 2 MiB，映射后权限由 0 变为授权后的 3。单卡分成两段、元素增至 1048576 的实验也通过校验。 |
+| 在临时构建目录中运行 `./vectorAdd_nvrtc` | 添加注释前，临时补齐 NVRTC 13.2.51 后原例输出 `CUDA kernel launch with 196 blocks of 256 threads` 和 `Test PASSED`。修改临时源码副本做了两次对照，恢复后再次通过。临时依赖和构建目录已清理。 |
+
+复现 `vectorAdd_nvrtc` 时需要可用的 NVRTC 头文件、库和匹配的内置库。下面按 T400 和完整的 CUDA Toolkit 写出从仓库根目录构建的命令。进入输出目录后程序会先查找本地的 `vectorAdd_kernel.cu`。运行时的编译目标由程序[重新查询所选 GPU](../Common/nvrtc_helper.h#L115)得到。
+
+```bash
+cmake -S cpp/0_Introduction/vectorAdd_nvrtc -B build/vectorAdd_nvrtc \
+    -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/vectorAdd_nvrtc --parallel 2
+(cd build/vectorAdd_nvrtc && ./vectorAdd_nvrtc)
+```
 
 T400 上的 `simpleDrvRuntime` 和 `vectorAddMMAP` 都用数字架构 75。前者见[单独的构建命令](knowledge.md#构建和运行-simpledrvruntime)。后者从仓库根目录执行以下命令，进入构建目录即可找到配套的 fatbin。
 
