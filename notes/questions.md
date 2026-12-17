@@ -446,6 +446,26 @@ B2 是第 1 行第 2 列。CPU 每行 5 个元素，下标为 `1 × 5 + 2 = 7`�
 
 </details>
 
+## 多卡提交和归约
+
+把 [cudaStreamSynchronize](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L218) 移到提交循环内每张卡的回传操作之后，GPU 0 和 GPU 1 还能同时执行本例的核函数吗？
+
+<details>
+<summary>先看 CPU 什么时候能给第二张卡提交任务</summary>
+
+不能。只有一个 CPU 线程提交任务。它等 GPU 0 回传完成才能进入下一轮，此时 GPU 0 的核函数已经执行完了。[切换等待顺序](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.html)
+
+</details>
+
+假设两张卡均分数据，输入全为 1。块 3 的线程 5 在调用 [BlockReduce](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L112) 前得到多少？谁把什么值写到 `d_Result[3]`？
+
+<details>
+<summary>分清线程的局部和与块的部分和</summary>
+
+每个线程累加 `16777216 / 8192 = 2048` 个 1。块内 256 个线程一起归约，块 3 的线程 0 把 `2048 × 256 = 524288` 写入本卡的 `d_Result[3]`。原例使用随机输入，这里用全 1 便于手算。[查看数据量变化](knowledge.md#多卡分段求和)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

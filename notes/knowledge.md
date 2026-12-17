@@ -639,7 +639,7 @@ checkCudaErrors(simpleFreeMultiDeviceMmap(ptr, mappedBytes));
 | --- | --- |
 | 单卡固定大小数组 | 直接用 `cudaMalloc` 或 `cuMemAlloc`。 |
 | 单卡缓冲区逐步增长，已有指针要继续有效 | 先预留较大的虚拟地址范围，再在尾部增配显存、建立映射并授权。只要预留空间足够，就能保留原有地址和数据。[NVIDIA 的扩容示例](https://developer.nvidia.com/blog/introducing-low-level-gpu-virtual-memory-management/) |
-| 各卡独立计算自己的数据 | [simpleMultiGPU](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L125) 用 `cudaSetDevice` 选卡，分别分配缓冲区、创建流并启动计算。 |
+| 各卡独立计算自己的数据 | [simpleMultiGPU](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L159) 用 `cudaSetDevice` 选卡，分别分配缓冲区、创建流并启动计算。 |
 | 直接读写另一张卡的普通设备分配 | [simpleP2P](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L129) 检查能力后按方向启用访问。若只需复制，也可用 `cudaMemcpyPeerAsync`。[多 GPU 编程](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html) |
 | 一段连续地址背后要指定各卡的物理分配 | 用本例的 VMM 接口。已有对应通信环境时，也可以了解 [WholeMemory 的连续设备内存模式](https://docs.nvidia.com/cugraph/latest/wholegraph/basics/wholememory_implementation_details/)。 |
 | 只想让系统管理数据驻留和迁移 | [统一内存](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-programming-guide/04-special-topics/unified-memory.html)在支持的平台上可以超额分配。`cudaMallocManaged` 本身不保证两张卡各自固定存放 6 GiB。 |
@@ -850,3 +850,20 @@ PTX 是虚拟指令集，SASS 是目标 GPU 机器码的汇编表示。这次 [t
 默认走 [args 数组](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L226)，驱动按形参布局读取五个值。用 `cuFuncGetParamInfo` 查询本次 64 位构建的核函数，`d_data`、`width`、`height`、`angle`、`TexObject` 的起始字节偏移依次为 0、8、12、16、24。`angle` 结束于偏移 19，随后需要 4 字节填充，8 字节的纹理句柄才符合对齐要求。
 
 [原例的 else](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L270) 直接把句柄写在偏移 20，合计 28 字节，正确长度应为 32。[缓冲区大小参数](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L274)还需要传 `size_t *`，原例给的是 `int *`。这条分支未执行，保留原代码作为对照。[NVIDIA 启动参数规范](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__EXEC.html) · [自测](questions.md#纹理句柄和灰度值)
+
+## 多卡分段求和
+
+[simpleMultiGPU 的 main](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L119) 用一个 CPU 线程管理多张卡。每张卡的 [TGPUplan](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L62) 保存本卡的数据量、两端缓冲区和流。每张卡只读自己的输入，CPU 负责合并结果。以下按两张卡推算。
+
+| 顺着一次求和往下看 | 数据怎样变化 |
+| --- | --- |
+| [拆分输入](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L146) | 33554432 个 float 平分成两份，每卡 16777216 个，即 64 MiB。若不能整除，前几张卡各多分一项。 |
+| [网格跨步循环](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L106) | 每卡启动 32 × 256 个线程。块 3 中的线程 5 从下标 773 起步，每次加 8192，依次读 773、8965、17157，直到 16769797，共 2048 项。 |
+| [块内归约](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L112) | 256 个线程共同调用 `Sum`。每块合并 524288 项，块 3 的线程 0 写 `d_Result[3]`。每卡共回传 32 个 float，即 128 字节。 |
+| [CPU 汇总](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L225) | CPU 每次等一张卡回传完成，把 32 个数合成 `h_SumGPU[i]`，再把两张卡的结果相加。 |
+
+### 为什么分两个循环
+
+[提交循环](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L195)里每张卡的上传、归约、回传共用一条流。切换当前设备不会等待前一张卡完成。[等待循环](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L218)开始时，所有卡都已收到任务，CPU 等 GPU 0 回传时 GPU 1 仍可执行。用浏览器打开[双卡示意图](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.html)，可以对照每提交一张卡就等待的情况。[NVIDIA 多 GPU 编程说明](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html)
+
+[起点](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L184)和[终点](../cpp/0_Introduction/simpleMultiGPU/simpleMultiGPU.cu#L251)都记录在 GPU 0 的默认流上。CPU 先等待各卡、汇总并释放资源，再提交终点事件。因此事件间隔可能包含 GPU 0 等待主机继续提交工作的空闲时间。CPU 用 double 从头累加原始输入的校验过程在计时区间外。[多卡自测](questions.md#多卡提交和归约)

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>两张 GPU 何时能同时工作 · simpleMultiGPU</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper: light-dark(#fff, #191f29);
+    --page: light-dark(#f4f6f9, #10151c);
+    --ink: light-dark(#172337, #edf1f8);
+    --muted: light-dark(#52627a, #abbbcf);
+    --line: light-dark(#dbe2eb, #354256);
+    --copy: light-dark(#155bbb, #82b5ff);
+    --sum: light-dark(#00735c, #63d7be);
+  }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.65 system-ui, sans-serif }
+  main { width: min(880px, 94%); margin: 5vw auto }
+  a { color: var(--copy) }
+  h1 { font-size: clamp(21px, 3vw, 28px); margin: 8px 0 20px }
+  fieldset { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 14px;
+    padding: clamp(12px, 3vw, 28px); background: var(--paper) }
+  legend { font-weight: 600 }
+  input { accent-color: var(--sum) }
+  label { display: inline-block; padding: 8px 12px 8px 0; cursor: pointer }
+  input:checked + label { color: var(--sum); font-weight: 600 }
+  .break { display: none }
+  .plot { border-block: 1px solid var(--line); margin-top: 14px; padding: 16px 0 }
+  .track { display: grid; grid-template-columns: 4em repeat(13, 1fr); align-items: center; margin: 12px 0 }
+  .job { grid-column: 2 / span 6; display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px }
+  .job span { text-align: center; color: var(--copy); padding: 11px 0; border-radius: 5px;
+    background: color-mix(in srgb, currentColor 12%, var(--paper)) }
+  .job .kernel { color: var(--sum) }
+  .second .job { grid-column: 3 / span 6 }
+  #serial:checked ~ .plot .second .job { grid-column: 9 / span 6 }
+  .order { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 16px }
+  .order span { background: var(--page); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px }
+  #serial:checked ~ .parallel, #parallel:checked ~ .serial { display: none }
+  .hint { font-size: 14px; color: var(--muted); margin: 0 }
+  code { overflow-wrap: anywhere }
+  @media (max-width: 520px) {
+    body { font-size: 14px }
+    .break { display: inline }
+    .track { grid-template-columns: 3.6em repeat(13, 1fr); font-size: 12px }
+    .job { gap: 1px }
+    .order { gap: 4px }
+    .order span { padding: 4px; font-size: 12px }
+  }
+</style>
+</head>
+<body>
+<main>
+  <a href="simpleMultiGPU.cu">simpleMultiGPU.cu</a> / main
+  <h1>第二张卡要等第一张卡算完吗？</h1>
+  <fieldset>
+    <legend>切换 CPU 等待的位置</legend>
+    <input type="radio" name="mode" id="parallel" checked><label for="parallel">原例，全部提交后再等</label>
+    <br class="break">
+    <input type="radio" name="mode" id="serial"><label for="serial">对照，提交一张就等一张</label>
+    <div class="plot">
+      <p class="hint">每行是这张卡的独立流，执行顺序从左向右。条形仅示意可能的重叠，长度不代表实测耗时。</p>
+      <div class="track"><b>GPU 0</b><div class="job"><span>上传</span><span class="kernel">归约</span><span>回传</span></div></div>
+      <div class="track second"><b>GPU 1</b><div class="job"><span>上传</span><span class="kernel">归约</span><span>回传</span></div></div>
+      <p class="hint">每张卡上传 64 MiB，启动 32 个块，每块返回一个 float，共回传 128 字节。</p>
+    </div>
+    <p>CPU 的调用顺序</p>
+    <div class="parallel">
+      <div class="order"><span>提交 0</span>→<span>提交 1</span>→<span>等待 0</span>→<span>等待 1</span></div>
+      CPU 在第二个循环调用 <code>cudaStreamSynchronize</code>。当它等待 GPU 0 时，GPU 1 已收到任务，可以独立执行。
+    </div>
+    <div class="serial">
+      <div class="order"><span>提交 0</span>→<span>等待 0</span>→<span>提交 1</span>→<span>等待 1</span></div>
+      如果把 <code>cudaStreamSynchronize</code> 移到提交循环的末尾，CPU 得等 GPU 0 回传完成，才能给 GPU 1 提交任务。
+    </div>
+  </fieldset>
+  <p>每张卡回传完成后，CPU 才能将该卡的 32 个部分和合成一个数。最终结果为 <code>h_SumGPU[0] + h_SumGPU[1]</code>。</p>
+</main>
+</body>
+</html>
