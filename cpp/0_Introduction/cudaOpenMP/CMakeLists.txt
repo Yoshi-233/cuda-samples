@@ -15,6 +15,7 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# 检查主机端 C++ 的 OpenMP 支持。未找到时跳过本例，下面的 else 会打印原因。
 find_package(OpenMP)
 
 if(OpenMP_CXX_FOUND)
@@ -24,6 +25,7 @@ if(OpenMP_CXX_FOUND)
 
     target_compile_features(cudaOpenMP PRIVATE cxx_std_17 cuda_std_17)
 
+    # OpenMP::OpenMP_CXX 提供主机端 OpenMP 依赖，.cu 里的核函数由 CUDA 编译器处理。
     target_link_libraries(cudaOpenMP PUBLIC
         OpenMP::OpenMP_CXX
     )

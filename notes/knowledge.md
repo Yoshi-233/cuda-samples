@@ -912,3 +912,23 @@ PTX 是虚拟指令集，SASS 是目标 GPU 机器码的汇编表示。这次 [t
 第二轮进程 0 的流等进程 1 写完缓冲区 1 才能覆盖它。最终进程 0 [回读缓冲区 0](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L214)，再由 CPU [等待自己的流完成](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L219)后检查数据。设有 `n` 个子进程，最后一轮写入者 `p` 满足 `(n - 1 + p) % n = id`，所以[预期字节值](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L226)为 `(id + 1) % n`。原例发现不匹配只打印提示，检查结果时也要看 `Verification mismatch`。
 
 [子进程关闭导入的映射](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L241)，父进程[等待所有子进程退出](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L391)后[释放原始显存](../cpp/0_Introduction/simpleIPC/simpleIPC.cu#L403)。[CUDA IPC 接口](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__DEVICE.html) · [自测](questions.md#进程屏障和跨进程事件)
+
+## 主机线程选卡和数组分段
+
+[cudaOpenMP 的 main](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L65) 在同一个进程里分配主机数组 `a`。[omp_set_num_threads](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L133) 设置请求的 CPU 线程数。进入 [parallel 并行区](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L140)时，每个线程都执行同一段代码。这里没有 `omp for`，程序用[线程编号和实际线程总数](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L143)自己划分输入。[OpenMP 并行区](https://www.openmp.org/spec-html/5.1/openmpse14.html) · [如何确定实际线程数](https://www.openmp.org/spec-html/5.1/openmpsu40.html)
+
+[选卡](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L154)用 `cpu_thread_id % num_gpus`，[分段起点](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L163)用 `cpu_thread_id * n / num_cpu_threads`。前者决定本线程在哪里分配显存和启动核函数，后者决定它读写主机数组的哪一段。即使多个线程选中同一张卡，每个线程也会单独申请 `d_a`。[CUDA 当前设备与主机线程](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__DEVICE.html)
+
+以两张卡、实际两个线程为例，[总长度](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L106)为 `2 × 8192 = 16384` 个 int。下标从 0 开始，指针偏移按元素计数，[拷贝长度](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L165)按字节计数。
+
+| CPU 线程 | GPU | 主机区间（含两端） | 每次拷贝 | 每次启动 |
+| --- | --- | --- | --- | --- |
+| 0 | 0 | `a[0..8191]` | 32 KiB | 64 块，每块 128 个线程 |
+| 1 | 1 | `a[8192..16383]` | 32 KiB | 64 块，每块 128 个线程 |
+
+1. CPU 线程 1 [上传第二段](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L175)，`sub_a = a + 8192`。因此 `d_a[133]` 的初值来自 `a[8192 + 133] = 8325`。
+2. [核函数](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L41)中，GPU 1 上块 1 的线程 5 算出段内下标 `1 × 128 + 5 = 133`，就地加 3 得到 8328。
+3. [回传](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L181)把 `d_a[133]` 放回 `sub_a[133]`，也就是 `a[8325]`。这次 `cudaMemcpy` 返回时，本段已拷完。[CUDA 拷贝的同步行为](https://docs.nvidia.com/cuda/cuda-runtime-api/api-sync-behavior.html)
+4. [并行区结束](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L185)时，CPU 线程在隐式屏障汇合。各段都已回传，主线程可以直接[检查整个数组](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L197)，无需拼接结果。
+
+[块数公式](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L169)使用整数除法，核函数没有处理尾部。完整覆盖要求 `n` 能被 `128 × 实际 CPU 线程数` 整除。按默认配置每卡一个线程时每段 64 块，改成每卡两个线程时每段 32 块。实际分工可以对照[每个线程打印的编号和设备号](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L157)。[自测](questions.md#主机线程和分段下标)
