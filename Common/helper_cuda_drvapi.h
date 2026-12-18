@@ -70,6 +70,8 @@ inline int ftoi(float value) {
 // These are the inline versions for all of the SDK helper functions
 inline void __checkCudaErrors(CUresult err, const char *file, const int line) {
   if (CUDA_SUCCESS != err) {
+    // 失败时把 CUresult 转成驱动提供的说明文字。%04d 以十进制补足四位，0100 就是错误码 100。
+    // 这里会直接退出进程。若要比较一次预期失败和随后的成功，应先自己接收那次调用的返回码。
     const char *errorStr = NULL;
     cuGetErrorString(err, &errorStr);
     fprintf(stderr,
@@ -82,14 +84,20 @@ inline void __checkCudaErrors(CUresult err, const char *file, const int line) {
 #endif
 
 // This function wraps the CUDA Driver API into a template function
+// deviceQueryDrv 传入 &multiProcessorCount 时，attribute 已经指向 main 里的那个 int。
+// 把这个地址原样交给驱动，调用返回后 main 就能读到 6。若写成 &attribute，拿到的会是指针自身的地址。
+// 底层 cuDeviceGetAttribute 的第一个参数固定为 int *，模板不会自动把查询结果转换为其他类型。
 template <class T>
 inline void getCudaAttribute(T *attribute, CUdevice_attribute device_attribute,
                              int device) {
+  // 宏在这里展开。若多个属性查询都指向这一行，回到调用处核对 device_attribute 和 device。
   checkCudaErrors(cuDeviceGetAttribute(attribute, device_attribute, device));
 }
 #endif
 
 // Beginning of GPU Architecture definitions
+// 和 Runtime 示例中的 _ConvertSMVer2Cores 一样，这张表给出每个 SM 的核心数。
+// 调用方还要从设备查询 SM 总数，两者相乘才是样例打印的整卡 CUDA Core 数量。
 inline int _ConvertSMVer2CoresDRV(int major, int minor) {
   // Defines for GPU Architecture types (using the SM version to determine the #
   // of cores per SM
@@ -129,6 +137,7 @@ inline int _ConvertSMVer2CoresDRV(int major, int minor) {
 
   int index = 0;
 
+  // 例如计算能力 7.5 编成 (7 << 4) + 5 = 0x75，命中 {0x75, 64} 后立即返回 64。
   while (nGpuArchCoresPerSM[index].SM != -1) {
     if (nGpuArchCoresPerSM[index].SM == ((major << 4) + minor)) {
       return nGpuArchCoresPerSM[index].Cores;
@@ -139,6 +148,7 @@ inline int _ConvertSMVer2CoresDRV(int major, int minor) {
 
   // If we don't find the values, we default use the previous one to run
   // properly
+  // index 已指向结束标记 {-1, -1}。未知架构会借用最后一项的值，出现警告时需核对实际规格。
   printf(
       "MapSMtoCores for SM %d.%d is undefined.  Default to use %d Cores/SM\n",
       major, minor, nGpuArchCoresPerSM[index - 1].Cores);

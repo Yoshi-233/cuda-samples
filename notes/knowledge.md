@@ -521,7 +521,7 @@ cmake --build build/simpleDrvRuntime --parallel 2
 | 操作 | simpleDrvRuntime | vectorAddDrv |
 | --- | --- | --- |
 | 主程序链接的 CUDA 库 | [Runtime 和 Driver](../cpp/0_Introduction/simpleDrvRuntime/CMakeLists.txt#L33) | [只链接 Driver](../cpp/0_Introduction/vectorAddDrv/CMakeLists.txt#L31) |
-| 选设备 | `findCudaDevice` 内部调用 `cudaSetDevice` | [findCudaDeviceDRV](../Common/helper_cuda_drvapi.h#L281) 使用 `cuDeviceGet` 取得设备句柄 |
+| 选设备 | `findCudaDevice` 内部调用 `cudaSetDevice` | [findCudaDeviceDRV](../Common/helper_cuda_drvapi.h#L291) 使用 `cuDeviceGet` 取得设备句柄 |
 | 主机数组 | `cudaMallocHost` 分配锁页内存，`cudaFreeHost` 释放 | `malloc` 分配普通主机内存，`free` 释放 |
 | 设备数组 | `float *` 配合 `cudaMalloc`、`cudaFree` | `CUdeviceptr` 配合 [cuMemAlloc](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L151)、[cuMemFree](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L313) |
 | 拷贝和启动 | `cudaMemcpyAsync` 和核函数使用同一条自建非阻塞流 | [cuMemcpyHtoD](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L161)、[核函数](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L191) 和 [cuMemcpyDtoH](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L289) 使用默认流 |
@@ -661,7 +661,7 @@ checkCudaErrors(simpleFreeMultiDeviceMmap(ptr, mappedBytes));
 | [loadCUBIN](../Common/nvrtc_helper.h#L251) | 在选定设备上创建上下文，[cuModuleLoadData](../Common/nvrtc_helper.h#L277) 加载代码并写回 `module` | [cuModuleGetFunction](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L84) 在模块里按名字查找 `vectorAdd`，得到句柄 `kernel_addr`。 |
 | [cuLaunchKernel](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L151) | 在默认流上提交 196 个块，每块 256 个线程 | GPU 运行 [vectorAdd](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd_kernel.cu#L45)，CPU 等待[当前上下文中此前的任务](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L164)，再[拷回结果](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L169)。 |
 
-无参数运行时会看到两行相同的设备名。[第一次选卡](../Common/nvrtc_helper.h#L111)决定编译目标，[第二次选卡](../Common/nvrtc_helper.h#L261)决定在哪张卡上创建上下文。两处调用同一个 [findCudaDeviceDRV](../Common/helper_cuda_drvapi.h#L281)，也都可以用 `-device=0` 指定设备。向量加法只启动一次。
+无参数运行时会看到两行相同的设备名。[第一次选卡](../Common/nvrtc_helper.h#L111)决定编译目标，[第二次选卡](../Common/nvrtc_helper.h#L261)决定在哪张卡上创建上下文。两处调用同一个 [findCudaDeviceDRV](../Common/helper_cuda_drvapi.h#L291)，也都可以用 `-device=0` 指定设备。向量加法只启动一次。
 
 在 T400 和 NVRTC 13.2.51 上，实际编译选项只有 `--gpu-architecture=sm_75`。添加中文注释前，源码占 1929 字节，编译后的 CUBIN 占 3112 字节，前四个字节为 ELF 标识 `7f 45 4c 46`。这两个长度随输入和工具链变化。向量本身的长度另外计算，每个数组有 50000 个 `float`，各占 200000 字节。
 
@@ -716,7 +716,7 @@ checkCudaErrors(simpleFreeMultiDeviceMmap(ptr, mappedBytes));
 
 ### 从主机找到矩阵乘法入口
 
-1. [CMake 调用 nvcc](../cpp/0_Introduction/matrixMulDrv/CMakeLists.txt#L59) 把三个入口放进 `matrixMul_kernel64.fatbin`。从 [runTest](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L124) 进入 [initCUDA](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L316)，跟到 [findFatbinPath](../Common/helper_cuda_drvapi.h#L390) 读文件，再回到 [cuModuleLoadData](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L360) 加载模块。
+1. [CMake 调用 nvcc](../cpp/0_Introduction/matrixMulDrv/CMakeLists.txt#L59) 把三个入口放进 `matrixMul_kernel64.fatbin`。从 [runTest](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L124) 进入 [initCUDA](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L316)，跟到 [findFatbinPath](../Common/helper_cuda_drvapi.h#L400) 读文件，再回到 [cuModuleLoadData](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L360) 加载模块。
 2. 主机按边长 32、16、8 依次[查找入口](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L373)，用[占用率建议值](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L383)筛选。本次 T400 第一次返回最少 6 块、建议每块 1024 个线程。`32 × 32 ≤ 1024` 成立，选中 [matrixMul_bs32_64bit](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L186)。建议值只能说明资源约束下的理论占用率。实际速度要测量。[NVIDIA 占用率 API](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__OCCUPANCY.html)
 3. 回到 [matrixMul.h 的尺寸宏](../cpp/0_Introduction/matrixMulDrv/matrixMul.h#L47)，A 为 192 × 128，B 为 128 × 128，C 为 192 × 128。每个块写 32 × 32 个输出，所以 [grid](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L193) 取 `(128 / 32, 192 / 32) = (4, 6)`，共 24 块。改选边长 16 时，矩阵也随之缩小，不能直接拿两次耗时比较块大小的优劣。
 4. [参数数组](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L203)依次传 `C、A、B、wA、wB` 五个值各自在主机上的地址。[cuLaunchKernel](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L212) 用选好的函数句柄启动计算，设备端入口调用同一份 [matrixMul 模板](../cpp/0_Introduction/matrixMulDrv/matrixMul_kernel.cu#L58)。本次直接走 `if (1)`。未执行的 [extra 分支](../cpp/0_Introduction/matrixMulDrv/matrixMulDrv.cpp#L252)中，五个参数起点分别是字节 0、8、16、24、32，共 40 字节。`CU_LAUNCH_PARAM_BUFFER_SIZE` 后应传 `size_t` 的地址，复用时要修正原例的 `int offset`，并处理好对齐。[NVIDIA 核函数启动参数](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__EXEC.html)
@@ -841,7 +841,7 @@ Turing 每个 SM 有 4 个 warp 调度器。如果某条指令仍在等输入，
 
 本次 T400 回读的 `h_odata[131372]` 约为 `0.76447612`。[保存时乘 255 并截去小数](../Common/helper_image.h#L112)，得到灰度 194。[重读输出文件](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L337)后，比较的是 `194/255`。[compareData](../Common/helper_image.h#L525) 先统计绝对误差超过 0.005 的像素，再判断其占比是否严格小于 15%。本次额外用 `cmp` 核对过，输出文件与参考文件逐字节一致。
 
-结合上一课看 [CMake 的生成选项](../cpp/0_Introduction/simpleTextureDrv/CMakeLists.txt#L41)。配置架构 75 时，构建阶段已把 `sm_75` 机器码放进 fatbin。[查找并读取文件](../Common/helper_cuda_drvapi.h#L390)后，[cuModuleLoadData](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L404) 加载该模块，[cuModuleGetFunction](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L408) 按名字查找入口。
+结合上一课看 [CMake 的生成选项](../cpp/0_Introduction/simpleTextureDrv/CMakeLists.txt#L41)。配置架构 75 时，构建阶段已把 `sm_75` 机器码放进 fatbin。[查找并读取文件](../Common/helper_cuda_drvapi.h#L400)后，[cuModuleLoadData](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L404) 加载该模块，[cuModuleGetFunction](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L408) 按名字查找入口。
 
 PTX 是虚拟指令集，SASS 是目标 GPU 机器码的汇编表示。这次 [tex2D 和写回](../cpp/0_Introduction/simpleTextureDrv/simpleTexture_kernel.cu#L73)对应 `0x16a0` 处的 `TEX` 和 `0x16e0` 处的 `STG.E.SYS [R2], R5`。R5 暂存采样结果，偏移和寄存器号取决于具体构建。
 
@@ -1002,3 +1002,50 @@ readelf -d build/deviceQuery/deviceQuery | grep libcudart
 32 × 32 的块只占 8 KiB 共享内存，低于[每块默认的 48 KiB 上限](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L231)。即使 SM 的 64 KiB 共享内存还有余量，第一块的 1024 个线程已经用完线程额度。换成 16 × 16，每块 256 个线程，按线程数能放 4 块。能否放满还要结合寄存器、共享内存和架构限制。
 
 本次用 CUDA 13.2、`-O3 -arch=sm_75` 编译这两个模板实例。用 `cudaFuncGetAttributes` 读取 `numRegs` 和 `sharedSizeBytes`，再用 [cudaOccupancyMaxActiveBlocksPerMultiprocessor](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L416) 查询驻留上限。最后一个参数传 0，与 [matrixMul 的启动参数](../cpp/0_Introduction/matrixMul/matrixMul.cu#L227) 一致，两张静态共享数组已计入核函数本身。换编译选项后寄存器用量可能变化。[官方驻留查询接口](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__OCCUPANCY.html) · [自测](questions.md#设备属性与驻留上限)
+
+## Driver 查询设备与当前上下文
+
+[deviceQueryDrv.cpp](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L48) 直接调用 Driver API。[cuInit(0)](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L66) 中的 0 是初始化标志。[cuDeviceGetCount](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L70) 返回 `CUDA_SUCCESS`，通过地址写回设备数 1。之后 [dev = 0](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L82) 才表示第一张可见设备。也可以通过 `cuDeviceGet(&dev, ordinal)` 从序号取得设备句柄。[初始化](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__INITIALIZE.html) · [设备管理](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__DEVICE.html)
+
+### 跟踪一次属性查询
+
+| 想知道什么 | Runtime 版 | Driver 版 |
+| --- | --- | --- |
+| 可见设备数 | [cudaGetDeviceCount](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L87) | [cuDeviceGetCount](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L70) |
+| 计算能力 | [cudaGetDeviceProperties](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L115) 填写结构体的 `major` 和 `minor` | [cuDeviceGetAttribute](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L90) 分两次写入 7 和 5 |
+| 设备名 | `deviceProp.name` | [cuDeviceGetName](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L94) 写入主机字符数组 |
+| GPU 间访问能力 | [cudaDeviceCanAccessPeer](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L366) | [cuDeviceCanAccessPeer](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L382) |
+
+从 [SM 数量的查询](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L133) 走一遍。主机传入 `&multiProcessorCount`，[getCudaAttribute<int>](../Common/helper_cuda_drvapi.h#L91) 把这个地址直接传给 `cuDeviceGetAttribute`。CUDA 13.2 头文件中 `CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT` 的枚举值是 16，表示要查哪一项。设备 0 上实际写回的是 6，调用状态是 0。再按计算能力 7.5 [查表](../Common/helper_cuda_drvapi.h#L123)得到每个 SM 有 64 个核心，整卡共 384 个。
+
+### 查总量和查空闲量为什么不同
+
+`CUdevice` 指明设备。`CUcontext` 管理 GPU 执行环境，CPU 线程可以有一个当前上下文。[cuDeviceTotalMem](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L118) 的参数里已经有设备句柄。`cuMemGetInfo` 只有两个输出地址，查询时需要当前上下文。[上下文管理](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__CTX.html) · [显存管理](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MEM.html)
+
+下面是独立临时程序在同一 CPU 线程上的实测。原样例只查询设备属性和总量，没有创建上下文。
+
+| 操作 | `cuCtxGetCurrent` 写回的值 | 结果 |
+| --- | --- | --- |
+| 初始化驱动，查询设备 0 的名称、计算能力和总显存 | `NULL` | T400，7.5，1760100352 字节 |
+| 调用 `cuMemGetInfo` | `NULL` | 返回 201，即 `CUDA_ERROR_INVALID_CONTEXT` |
+| 像 [vectorAddDrv](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L110) 一样调用 `cuCtxCreate`，再查空闲量 | 新建的上下文 | 成功，空闲 1623.6875 MiB，总量 1678.5625 MiB |
+| [cuCtxDestroy](../cpp/0_Introduction/vectorAddDrv/vectorAddDrv.cpp#L332) 销毁本次创建的上下文 | `NULL` | 该线程回到没有当前上下文的状态 |
+
+重复这个实验时，先保存预期失败的 `CUresult`，用 `cuGetErrorName` 看错误名。直接将这次调用交给 [checkCudaErrors](../Common/helper_cuda_drvapi.h#L71) 会在 201 处退出，无法继续做第二次查询。空闲显存会随负载变化。
+
+### 独立显存与映射主机内存
+
+这张 T400 的 [integrated](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L264) 为 0，说明它是独显。[canMapHostMemory](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L267) 为 1，说明它还可以访问映射后的锁页主机内存。两个字段分别回答硬件类型和内存访问能力。
+
+本次用 NVML 的字节数核对，物理显存 2048 MiB 减去预留的 369.4375 MiB，恰好得到 CUDA 报告的 1678.5625 MiB。两个样例都按整数显示成 1679。这个总量已经包含正在使用的部分。[显存统计](https://docs.nvidia.com/deploy/nvidia-smi/index.html) · [自测](questions.md#设备句柄与显存查询)
+
+在 CMake 和 nvcc 都已加入 `PATH` 的 Linux 环境下，从仓库根目录执行以下命令。75 对应本次的 T400。
+
+```bash
+cmake -S cpp/1_Utilities/deviceQueryDrv -B build/deviceQueryDrv -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/deviceQueryDrv --parallel 2
+./build/deviceQueryDrv/deviceQueryDrv
+readelf -d build/deviceQueryDrv/deviceQueryDrv | grep libcuda
+```
+
+本次 [Driver 版链接目标](../cpp/1_Utilities/deviceQueryDrv/CMakeLists.txt#L33) 为 `CUDA::cuda_driver`，ELF 的 `NEEDED` 项包含 `libcuda.so.1`。上一例 [Runtime 版](#从编译命令核对实际链接方式) 直接依赖 `libcudart.so.13`。两份源码里的静态链接提示都是固定字符串。

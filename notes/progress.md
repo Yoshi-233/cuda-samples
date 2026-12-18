@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-18 · 已讲解、运行并注释 [deviceQuery](knowledge.md#从设备属性读懂线程块限制)。** 从 [cudaGetDeviceCount](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L87) 跟到 [cudaGetDeviceProperties](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L115)、[核心数查表](../Common/helper_cuda.h#L648)和[线程块限制](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L238)，最后读到 [P2P 查询](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L366)和[日志汇总](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L384)。本次只有一张可见显卡，未实测多卡分支。另查了两种矩阵分块的驻留上限，未比较性能。
+**2026-12-18 · 已讲解、运行并注释 [deviceQueryDrv](knowledge.md#driver-查询设备与当前上下文)。** 从 [cuInit](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L66) 读到 [cuDeviceTotalMem](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L118)，跟进了 [getCudaAttribute](../Common/helper_cuda_drvapi.h#L91) 和核心数查表，最后读到 [P2P 查询](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L382)。另用临时程序验证了当前上下文对显存查询的影响。单卡环境未运行多卡分支。
 
-目前没有明确遗留问题。下一例从 [deviceQueryDrv.cpp 的 main](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L42) 开始。先对照 [cuInit 和 cuDeviceGetCount](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L54) 与 Runtime 的设备枚举，再看 [cuDeviceGetAttribute](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L67) 如何分两次读出计算能力 7.5。
+目前没有明确遗留问题。下一例从 [topologyQuery.cu 的 main](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L40) 开始，对比两张 GPU 之间的属性查询和 GPU 与主机之间的原子操作支持。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -47,6 +47,7 @@
 | 已掌握并加注释 | [cudaOpenMP](knowledge.md#主机线程选卡和数组分段) 用 OpenMP 让每个主机线程选卡、分配显存并处理自己的数组段，区分单段回传和所有线程汇合。[自测](questions.md#主机线程和分段下标) |
 | 已讨论并加注释 | [simpleMPI](knowledge.md#按进程分发数据和汇总局部和) 用两个进程追踪原始数组下标 2560773，区分 GPU 开平方、CPU 局部求和和进程间归约。[自测](questions.md#进程编号和局部和) |
 | 已讨论、运行并加注释 | [deviceQuery](knowledge.md#从设备属性读懂线程块限制) 区分设备属性、查表得出的核心数和[具体核函数的驻留上限](knowledge.md#一个-sm-能同时放几个块)。[自测](questions.md#设备属性与驻留上限) |
+| 已讨论、运行并加注释 | [deviceQueryDrv](knowledge.md#driver-查询设备与当前上下文) 用 Driver API 逐项查询设备。对照[显存总量和空闲量](knowledge.md#查总量和查空闲量为什么不同)，区分[独立显存与主机内存映射](knowledge.md#独立显存与映射主机内存)。[自测](questions.md#设备句柄与显存查询) |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证
@@ -68,6 +69,7 @@
 | `./build/matrixMulDynlinkJIT/matrixMulDynlinkJIT` | 加注释前，原例输出 `Test run success!`，信息日志为空。`C[5027]` 回读约为 `26.44959259`，24576 项的均方误差约为 `2.73 × 10⁻¹¹`。文字和图更新后未重新编译或执行 CUDA。离线图在浏览器中核对了同一线程的 128 项和同一条指令的 32 个线程。 |
 | `(cd build/simpleTextureDrv && ./simpleTextureDrv)` | 加注释前，T400 加载 `simpleTexture_kernel64.fatbin`，处理 512 × 512 的茶壶图并正常退出。`cmp teapot512_out.pgm ref_rotated.pgm` 在构建目录内确认两文件逐字节一致。仅修改注释和笔记后未重新编译或运行。 |
 | `./build/deviceQuery/deviceQuery` | 加注释前输出 `Result = PASS`，识别到 1 张 T400、6 个 SM，每个 warp 有 32 个线程。另用 `CUDA_VISIBLE_DEVICES=-1 ./build/deviceQuery/deviceQuery` 模拟无可见设备，查询返回 100，程序退出码为 1。 |
+| `./build/deviceQueryDrv/deviceQueryDrv` | 加注释前，T400 输出 `Result = PASS`。用 `CUDA_VISIBLE_DEVICES=-1` 隐藏设备时，`cuInit` 返回 100。单独测试时，在没有当前上下文的线程上查询显存总量成功，查询空闲量返回 201，创建上下文后成功。 |
 
 复现 `matrixMulDrv` 时，从仓库根目录构建，再到生成的 `matrixMul_kernel64.fatbin` 所在目录运行。这里的架构 75 对应 T400。
 

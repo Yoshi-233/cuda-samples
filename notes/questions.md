@@ -575,11 +575,32 @@ T400 的每个 SM 最多驻留 1024 个线程，即 32 个 warp。一个 32 × 3
 
 </details>
 
+## 设备句柄与显存查询
+
+[查询 SM 数](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L133)时出现了 16、6、0 三个数。哪一个是属性枚举值，哪一个是 SM 数量，哪一个是成功状态？驱动把 6 写到了哪里？
+
+<details>
+<summary>跟踪包装函数里的指针</summary>
+
+CUDA 13.2 中属性枚举值为 16。设备 0 有 6 个 SM，驱动通过传入的地址把 6 写到主机变量 `multiProcessorCount`。返回码 0 表示 `CUDA_SUCCESS`。包装函数的 `attribute` 已是输出地址，可以直接传给底层接口。[从调用处跟进头文件](knowledge.md#跟踪一次属性查询)
+
+</details>
+
+同一个 CPU 线程上，`cuInit(0)` 和 `cuDeviceTotalMem` 都成功了，`cuMemGetInfo` 却返回 201。再调用一次 `cuDeviceGet(&dev, 0)` 能解决吗？
+
+<details>
+<summary>看当前线程关联的上下文</summary>
+
+`cuDeviceGet` 只取得设备句柄。先用 `cuCtxGetCurrent` 确认当前上下文。本次实验中读到 `NULL`，用 `cuCtxCreate` 创建并设为当前上下文后，查询成功。[对照两次显存查询](knowledge.md#查总量和查空闲量为什么不同)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
 | --- | --- |
 | `cudaMallocManaged` 的数据在哪里？为什么 `cudaMalloc` 要传 `&d_A`？ | [内存分配与指针](knowledge.md#主机内存与显存) |
+| T400 有 2 GiB 独立显存，为什么只显示 1679？`Integrated GPU sharing Host Memory: No` 和主机内存映射的 `Yes` 矛盾吗？ | [对照显存预留量、硬件类型和映射能力](knowledge.md#独立显存与映射主机内存) |
 | 算 `C[39][35]` 时，A、B 两个起点为什么都不为 0？ | [跟踪一个线程](knowledge.md#一个线程怎样算出矩阵乘积) |
 | 每个线程都按顺序执行循环，为什么还要同步两次？ | [共享数组的读写顺序](knowledge.md#两次同步各在等什么) |
 | 同一流、跨流、CPU 读取结果分别要等谁？ | [流与事件](knowledge.md#流与事件) |
