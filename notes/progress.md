@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-18 · 第 2 章 [reduction](knowledge.md#十种求和归约怎样分工) 已学完。** 最后读到 [multi_warp_cg_reduce](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L735) 中线程 0 合并两个组和并写回。学习者已确认理解。第 0～9 版、主机代码、头文件和构建文件已加中文注释。复习时可用[逐轮图解](../cpp/2_Concepts_and_Techniques/reduction/reduction.html)或[线程 100 自测](questions.md#归约中的线程和分组)。目前没有明确遗留问题。
+**2026-12-18 · 第 2 章 scan 已讲解并加中文注释。** 最后读到 [uniformUpdate](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L244) 给四项加上块偏移量并写回。原例在 T400 上通过全部 17 项校验。分组边界还可以用[离线图解](../cpp/2_Concepts_and_Techniques/scan/scan.html)和[两道自测](questions.md#前缀和的分组边界)确认。
 
-下一例是 [scan](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L47)。先拿 `[1, 2, 3, 4]` 对照总和、包含自身的前缀和与排除自身的前缀和，再看 [scan1Exclusive](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L64) 为什么减去 `idata`。回看归约时，留意 [reduce7 的部分 warp 掩码](knowledge.md#从-shuffle-到-redux)。
+下次从 [shfl_scan_test](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L55) 开始，对照 [scan1Inclusive](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L73) 看 [__shfl_up_sync](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L78) 如何取到左侧线程的值。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -52,6 +52,7 @@
 | 已讨论、运行并加注释 | [deviceQueryDrv](knowledge.md#driver-查询设备与当前上下文) 用 Driver API 逐项查询设备。对照[显存总量和空闲量](knowledge.md#查总量和查空闲量为什么不同)，区分[独立显存与主机内存映射](knowledge.md#独立显存与映射主机内存)。[自测](questions.md#设备句柄与显存查询) |
 | 已阅读并加注释 | [topologyQuery](knowledge.md#按方向查询-gpu-互连) 按源和目标设备区分 P2P 查询方向，核对两处 `atomicSupported` 各自在问哪一条连接。[自测](questions.md#互连方向和原子操作) |
 | 已确认理解、运行并加注释 | [reduction](knowledge.md#十种求和归约怎样分工) 跟踪线程、warp 和块的局部和，比较两种 [Cooperative Groups 归约](knowledge.md#两种分组怎样合并局部和)。[图解](../cpp/2_Concepts_and_Techniques/reduction/reduction.html) · [自测](questions.md#归约中的线程和分组) |
+| 已讨论、运行并加注释 | [scan](knowledge.md#每个线程怎样得到自己前面的和) 从四个线程的共享内存读写跟到 [三个核函数传递块偏移](knowledge.md#一个数组跨越多个块时怎样接上前缀和)。[逐轮图解](../cpp/2_Concepts_and_Techniques/scan/scan.html) · [分组自测](questions.md#前缀和的分组边界) |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -68,6 +69,8 @@
 | `./build/reduction/reduction -n=65536 -threads=128 -kernel=7` | CPU 和 GPU 结果相同，输出 `Test passed`。 |
 | `./build/reduction/reduction -n=256 -kernel=8`，再改用 `-kernel=9` | 原例随机输入，两次均为 1 个块、128 个线程，CPU 和 GPU 都得到 32454。另用临时程序传入连续整数 1～256，两版都得到 32896。 |
 | [上游修复 PR #479](https://github.com/NVIDIA/cuda-samples/pull/479) 的独立构建 | CUDA 13.2 编译 SM 7.5 和 SM 8.0 目标，在 T400 上核对 459 次启动的各块输出和 45 次原例运行结果，均通过。SM 8.0 只做了编译检查。[问题与验证方式](knowledge.md#原例与上游修复的区别) |
+| 运行原例 `scan` | 加注释前，原例的 9 种短数组和 8 种长数组均输出 `Results Match`。另用连续整数核对了各阶段的输出。加注释后未重新构建学习分支。 |
+| [上游修正 PR #480](https://github.com/NVIDIA/cuda-samples/pull/480) 的独立构建 | 在 T400 上通过 17 项校验，两条性能汇总都显示 `Size = 6815744 Elements`，按[整批项数](knowledge.md#scan-的计时覆盖多少项)换算的时间与输出一致。SM 8.0 只做了编译检查。 |
 | `(cd build/simpleDrvRuntime && ./simpleDrvRuntime)` | 找到 `./vectorAdd_kernel64.fatbin`，输出 `Result = PASS`。另用临时副本核对了上下文和四个参数的偏移，复用主上下文也通过校验。 |
 | `(cd build/vectorAddMMAP && ./vectorAddMMAP)` | 设备 0 输出 `VIRTUAL ADDRESS MANAGEMENT SUPPORTED = 1` 和 `Result = PASS`。另用临时副本测得最小粒度 2 MiB，映射后权限由 0 变为授权后的 3。单卡分成两段、元素增至 1048576 的实验也通过校验。 |
 | 在临时构建目录中运行 `./vectorAdd_nvrtc` | 添加注释前，临时补齐 NVRTC 13.2.51 后原例输出 `CUDA kernel launch with 196 blocks of 256 threads` 和 `Test PASSED`。修改临时源码副本做了两次对照，恢复后再次通过。临时依赖和构建目录已清理。 |

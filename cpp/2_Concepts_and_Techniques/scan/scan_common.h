@@ -33,11 +33,15 @@
 ////////////////////////////////////////////////////////////////////////////////
 // Shortcut typename
 ////////////////////////////////////////////////////////////////////////////////
+// 本例按 32 位无符号整数计算。加法超过可表示范围时按 2^32 取模，CPU 和 GPU 都使用这个类型。
+// uint4 的 x、y、z、w 各存一个 uint。一个 uint4 占 16 字节，指针向后移动一项会跨过四个标量。
 typedef unsigned int uint;
 
 ////////////////////////////////////////////////////////////////////////////////
 // Implementation limits
 ////////////////////////////////////////////////////////////////////////////////
+// 常量在 scan.cu 中定义。MAX_BATCH_ELEMENTS 限制整批总项数，其余四个限制每个独立数组的长度。
+// 例如 64 个数组各 16 项，batchSize = 64，arrayLength = 16，整批共 1024 项。
 extern "C" const uint MAX_BATCH_ELEMENTS;
 extern "C" const uint MIN_SHORT_ARRAY_SIZE;
 extern "C" const uint MAX_SHORT_ARRAY_SIZE;
@@ -47,16 +51,27 @@ extern "C" const uint MAX_LARGE_ARRAY_SIZE;
 ////////////////////////////////////////////////////////////////////////////////
 // CUDA scan
 ////////////////////////////////////////////////////////////////////////////////
+// extern "C" 统一这些对外函数的链接名。这里声明的是主机可调用的接口，核函数的启动语法留在 scan.cu。
+// initScan 在当前设备预留长数组需要的 d_Buf。完成全部测试后由 closeScan 释放这块显存。
 extern "C" void initScan(void);
 extern "C" void closeScan(void);
 
+/**
+ * 两个 GPU 接口都将连续存放的 batchSize 个数组分别做排他前缀和。每个数组的第 0 项输出为 0。
+ * d_Src 和 d_Dst 指向调用方管理的显存，按 uint 计，每个缓冲区都要能放下 batchSize * arrayLength 项。
+ * 示例分开申请输入和输出。长数组的第二个核函数还要读取原输入，不能提前覆盖。
+ * 返回值为每块线程数 256。GPU 的计算结果写入 d_Dst，主机读取前要等待相应的工作完成。
+ * 短数组长度取 4～1024 之间的 2 的幂，整批数量要能填满整数个 1024 项的块。
+ */
 extern "C" size_t scanExclusiveShort(uint *d_Dst, uint *d_Src, uint batchSize, uint arrayLength);
 
+// 长数组长度取 2048～262144 之间的 2 的幂。每个数组占用 2～256 个块，需要额外计算块偏移量。
 extern "C" size_t scanExclusiveLarge(uint *d_Dst, uint *d_Src, uint batchSize, uint arrayLength);
 
 ////////////////////////////////////////////////////////////////////////////////
 // Reference CPU scan
 ////////////////////////////////////////////////////////////////////////////////
+// CPU 参考实现使用主机指针。与 GPU 传入相同的分组参数，才会在相同位置重新从 0 开始。
 extern "C" void scanExclusiveHost(uint *dst, uint *src, uint batchSize, uint arrayLength);
 
 #endif

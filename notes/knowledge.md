@@ -1124,3 +1124,41 @@ readelf -d build/deviceQueryDrv/deviceQueryDrv | grep libcuda
 - [第 9 版](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L784) 的两个组各有 64 个线程。线程 100 属于第 1 组，组内编号 36。线程 0、64 分别写出 12352、20544。块同步后，线程 0 串行相加。组内通信使用的 `scratch` 和存放两个结果的 `sdata` 是两份共享内存。[Cooperative Groups 文档](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/device-callable-apis.html#class-thread-block-tile)
 
 [调度条件](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L825) 为 `threads < 64 && whichKernel == 9`。默认数据量下指定第 9 版，首轮 64 个块各 256 个线程，下一轮只需 32 个线程，实际回退到第 7 版。源码上方英文注释把限制方向写反了。[分组自测](questions.md#归约中的线程和分组)
+
+## 每个线程怎样得到自己前面的和
+
+输入 `[1, 2, 3, 4]`，加法归约得到 10，包含当前位置的前缀和为 `[1, 3, 6, 10]`。每项减掉自己的原值就得到排他前缀和 `[0, 1, 3, 6]`。对照 [CPU 参考实现](../cpp/2_Concepts_and_Techniques/scan/scan_gold.cpp#L40)，每个独立数组都从 0 开始。
+
+用浏览器打开源码目录里的 [scan.html](../cpp/2_Concepts_and_Techniques/scan/scan.html#shared)，按左右方向键逐步查看每轮读取的下标。切到[三角形分配](../cpp/2_Concepts_and_Techniques/scan/scan.html#triangles)，四个线程分别生成 `[3, 5, 2, 4]` 个三角形。排他前缀和给出的写入起点是 `[0, 3, 8, 10]`。线程 2 负责下标 8、9，到下标 10 就交给线程 3。
+
+[短数组核函数](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L170) 每个线程接手一个 `uint4`。以 1～16 为一组，[scan4Inclusive](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L122) 在每个线程内先求 4 项的前缀和，再把四个线程各自的 `.w` 交给 [scan1Exclusive](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L108)。此时 `size = 16 / 4 = 4`。
+
+| [scan1Inclusive](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L73) 的阶段 | 共享内存下标 4～7 | 线程 2 的计算 |
+| --- | --- | --- |
+| 初始 | 10、26、42、58 | 在下标 6 放入 9 + 10 + 11 + 12 = 42 |
+| 偏移 1 | 10、36、68、100 | 读下标 6 和 5，42 + 26 = 68 |
+| 偏移 2 | 10、36、78、136 | 读下标 6 和 4，68 + 10 = 78 |
+
+下标 0～3 存 0，给靠左的线程提供补位。第一道块屏障保证本轮读到已写好的值，第二道保证所有线程读完再覆盖。线程 2 取回 78，减去本线程的 42，得到同组前两个线程的和 36。给本线程的 `(9, 19, 30, 42)` 都加上 36，就得到 `(45, 55, 66, 78)`。[scan4Exclusive](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L152) 再逐项减去输入 `(9, 10, 11, 12)`，返回 `(36, 45, 55, 66)`。[逐步跟踪线程 2](../cpp/2_Concepts_and_Techniques/scan/scan.html#vector)
+
+临时程序使用 CUDA 13.2 和 T400，传入连续整数 1～1024，分别按 4、8、16、…、1024 项分组。9 种长度的短数组输出均与原例 CPU 参考实现及等差数列公式一致。原例 [main](../cpp/2_Concepts_and_Techniques/scan/main.cpp#L67) 用随机输入。[分组自测](questions.md#前缀和的分组边界)
+
+### 一个数组跨越多个块时怎样接上前缀和
+
+[scanExclusiveLarge](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L364) 在同一默认流里顺序启动三个核函数。每块 256 个线程，第一、三步每线程处理 4 项。以一个数组 1～2048 为例，最终每项等于本块内排在它前面的和，加上同一数组前面所有块的总和。
+
+| 核函数 | 启动规模 | T400 上临时程序读回的结果 |
+| --- | --- | --- |
+| [scanExclusiveShared](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L379) | 2 块 × 256 线程 | 每块独立计算排他前缀和。块 1 开头四项为 `[0, 1025, 2051, 3078]`。 |
+| [scanExclusiveShared2](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L390) | 1 块 × 256 线程 | 用两个块的总和做排他前缀和，写出 `d_Buf = [0, 524800]`。 |
+| [uniformUpdate](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L399) | 2 块 × 256 线程 | 块 1 的线程 0 写回 `uint4` 下标 256，对应原数组下标 1024～1027，得到 `[524800, 525825, 526851, 527878]`。 |
+
+[第二步的下标](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L220) 按单个 `uint` 计。块 0 末项的排他结果是 523776，补上输入 1024 得 524800。块 1 同理为 1571328 + 2048 = 1573376。这里的 `N` 为第一步的总块数，`arrayLength` 为每个独立数组占的块数，本例都是 2。其余 254 个线程带着 0 参加块同步，跳过全局读写。
+
+原例 [main](../cpp/2_Concepts_and_Techniques/scan/main.cpp#L163) 一批有 6815744 项，每个数组长 2048 时共有 3328 个数组。三个核函数依次启动 6656、26、6656 个块。第二步总共有 6656 项，每 2 项独立扫描，跨到下一个数组时偏移重新从 0 开始。[切换两个或四个块](../cpp/2_Concepts_and_Techniques/scan/scan.html#blocks) · [改变分组的自测](questions.md#前缀和的分组边界)
+
+### scan 的计时覆盖多少项
+
+`main.cpp` 对每种长度连续扫描 100 次，每次都处理整批 `N = 6815744` 项。等待 GPU 完成后，用总秒数除以 100 得到 `timerValue`。整批吞吐量以 MElements/s 为单位，计算公式为 `1.0e-6 * N / timerValue`。回读和 CPU 校验在计时结束后进行。
+
+学习分支保留了原例的计算式，分子和打印的 `Size` 都取单个数组的长度。[短数组汇总](../cpp/2_Concepts_and_Techniques/scan/main.cpp#L142) 每批有 6656 个长度 1024 的数组，[长数组汇总](../cpp/2_Concepts_and_Techniques/scan/main.cpp#L201) 每批有 26 个长度 262144 的数组。同样的耗时换算为整批吞吐量，分别是原式的 6656 倍和 26 倍。向上游提交的 [PR #480](https://github.com/NVIDIA/cuda-samples/pull/480) 单独修正了统计口径和块大小相关的注释，核函数算法保持不变。

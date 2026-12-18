@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>并行前缀和 · CUDA scan</title>
+<style>
+:root {
+  --page:#f4f6f6; --paper:#fff; --ink:#162c33; --dim:#50646d; --line:#d8e1e4; --soft:#edf2f3;
+  --accent:#00695b; --tint:#e1f3eb; --gold:#984506; --warm:#fff1dd; --blue:#384fa2; --cold:#eaedff;
+  --on:#fff; --wire:#a3b3bd; --dot:#dae2e3; --head:#102e32; --panel:#f8faf9;
+  --code:#143038; --codeInk:#e0f5e9; --faint:#73878e; --shadow:0 3px 12px #1a3b4506;
+  --mono:"SFMono-Regular","Cascadia Code","Liberation Mono",Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){
+ :root{
+  --page:#10191e; --paper:#18252c; --ink:#e2eff3; --dim:#b0c3cb; --line:#334852; --soft:#23353e;
+  --accent:#6ae0bb; --tint:#163f38; --gold:#ffc075; --warm:#493627; --blue:#b6c4ff; --cold:#293657;
+  --on:#0e3029; --wire:#62808c; --dot:#30434c; --head:#eef9fb; --panel:#132128;
+  --code:#0f1c23; --codeInk:#e0f5e9; --faint:#97a9b3; --shadow:none;
+ }
+}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.65 system-ui,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;background:var(--page);color:var(--ink);font-variant-numeric:tabular-nums}
+button,select,input{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;background:var(--paper);min-height:38px;padding:5px 12px;max-width:100%}
+button,select,input[type=range]{cursor:pointer}
+button{font-size:14px;font-weight:550;line-height:1.45}
+button:hover:not(:disabled),select:hover{border-color:var(--accent)}
+button:disabled{opacity:.42;cursor:default}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+a{color:var(--accent);text-underline-offset:3px}
+code,pre,.mono{font-family:var(--mono);font-size:.94em;font-variant-numeric:tabular-nums}
+code{overflow-wrap:anywhere}
+h1,h2,h3,p,pre,figure,ol{margin:0}
+h1,h2,h3{line-height:1.4;color:var(--head)}
+h1{font-size:24px;letter-spacing:.04em}
+h2{font-size:clamp(21px,2.3vw,26px);font-weight:700}
+h3{font-size:17px}
+[hidden]{display:none!important}
+.wrap{width:min(1140px,100%);padding-inline:clamp(14px,3vw,38px);margin:auto}
+header{background:var(--paper);border-bottom:1px solid var(--line)}
+.top,.row,.title,.settings,.legend,.playback{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.title,.top{justify-content:space-between}
+.top{min-height:90px;padding-block:14px;gap:16px}
+.identity{gap:14px}
+.logo{display:grid;place-items:center;background:var(--accent);color:var(--on);height:47px;width:47px;border-radius:13px}
+.eyebrow{color:var(--accent);font:650 11px/1.5 var(--mono);letter-spacing:.09em}
+nav{display:flex;gap:4px;border-radius:12px;background:var(--soft);padding:4px}
+nav button{border:1px solid transparent;background:none;color:var(--dim);border-radius:9px;font-weight:600}
+nav button[aria-pressed=true]{color:var(--accent);background:var(--paper);box-shadow:0 1px 4px #12352f16;border-color:var(--line)}
+main{padding-block:22px 36px}
+header nav{flex-wrap:wrap}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);min-width:0}
+.pad{padding:20px 24px}
+.muted,footer,.settings label,figcaption{font-size:14px;color:var(--dim)}
+.muted{margin-top:4px}
+.settings{gap:12px 20px;margin-top:16px}
+label{display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap;max-width:100%}
+select,input[type=number]{padding:4px 9px;color:var(--ink);min-height:35px;font-size:14px}
+input[type=number]{width:76px}
+#source{font:600 13px var(--mono);overflow-wrap:anywhere}
+#steps{display:flex;align-items:stretch;flex-wrap:wrap;gap:6px;padding:0 24px 16px}
+#steps button{flex:1 1 auto;background:var(--soft);color:var(--dim);border-color:transparent;font-weight:500;min-height:39px}
+#steps button:hover{border-color:var(--accent)}
+#steps button[aria-pressed=true],.main-button{color:var(--on);background:var(--accent);border-color:var(--accent)}
+#steps b{font-family:var(--mono);margin-right:7px}
+.board{background-color:var(--panel);background-image:radial-gradient(var(--dot) .7px,transparent .8px);background-size:15px 15px;border-block:1px solid var(--line);padding:16px 24px 12px}
+#stage{font-weight:650;font-size:16px}
+.legend{font-size:12px;color:var(--dim);gap:6px 15px}
+.legend span:before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:var(--blue)}
+.legend .active:before{background:var(--accent)}.legend .offset:before{background:var(--gold)}
+#viz{max-width:896px;margin:10px auto 0}
+#viz svg{display:block;width:100%;overflow:visible}
+#viz text{fill:var(--ink);font:600 15px var(--mono);text-anchor:middle;dominant-baseline:central}
+.wire{fill:none;stroke:var(--wire);stroke-width:1.4;stroke-linecap:round}
+.wire.chosen{stroke:var(--accent);stroke-width:2.6}
+.wire.left{stroke:var(--gold);stroke-width:2.6}
+.wire.moving{stroke-dasharray:5 8;animation:travel 1.4s linear infinite}
+@keyframes travel{to{stroke-dashoffset:-39}}
+figcaption{text-align:center;margin:9px 0 2px;font-size:13px;overflow-wrap:anywhere}
+#formula{display:block;font-weight:650;font-size:18px;color:var(--accent);text-align:center;margin-top:8px;overflow-wrap:anywhere}
+.playback{padding:14px 24px;gap:9px}
+.playback button{white-space:nowrap}
+input[type=range]{flex:1 1 145px;padding:0;min-width:88px;min-height:20px;accent-color:var(--accent)}
+#count{font:600 14px var(--mono);color:var(--dim)}
+.insight{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);align-items:start;gap:20px;padding-top:4px}
+.insight p{margin-top:6px;font-size:14px;line-height:1.85;overflow-wrap:anywhere}
+pre{background:var(--code);border-radius:10px;color:var(--codeInk);padding:14px 16px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;font-size:13px;tab-size:2}
+.follow{margin-top:16px}
+#detail{margin-top:12px}
+table{width:100%;border-collapse:collapse;font-size:14px;line-height:1.5}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+th{color:var(--dim);font-weight:550}
+table .num{font-family:var(--mono);font-size:14px;font-weight:550}
+tbody tr:last-child td{border:0}
+tr.selected{background:var(--tint);color:var(--accent)}
+tr.boundary td{border-top:2px solid var(--wire)}
+td button{min-height:32px;padding:3px 9px;font:600 14px var(--mono)}
+td button[aria-pressed=true],.pick[aria-pressed=true]{border-color:var(--accent);background:var(--tint);color:var(--accent)}
+#detailFoot{margin-top:14px;font-size:14px;color:var(--dim)}
+#detailFoot strong{color:var(--head)}
+.pick{display:flex;flex-direction:column;flex:1;justify-content:center;align-items:center;gap:5px;min-width:0;padding:10px 2px}
+.pick b{font:600 15px var(--mono)}.pick span{font-size:12px;font-weight:500;overflow-wrap:anywhere}
+#groups{display:flex;gap:12px;margin:6px auto 13px}
+.group{flex:1;min-width:0;background:var(--paper);border:1px solid var(--line);padding:7px;border-radius:12px}
+.group>div{display:flex;gap:6px}
+.group>p{text-align:center;color:var(--dim);font-size:12px;margin-bottom:6px}
+.track{display:grid;gap:6px;grid-template-columns:repeat(4,minmax(0,1fr));margin:2px auto 0}
+.cell{min-width:0;text-align:center;padding:10px 3px;border-radius:9px;border:1px solid var(--line);background:var(--paper)}
+.cell small{display:block;color:var(--dim);font:12px var(--mono);margin-bottom:5px}
+.cell b{font:600 clamp(14px,2vw,19px) var(--mono)}
+.cell.blue{background:var(--cold);color:var(--blue);border-color:var(--blue)}
+.cell.hot{background:var(--accent);color:var(--on);border-color:var(--accent)}
+.cell.hot small{color:var(--on)}
+.cell.amber{background:var(--warm);color:var(--gold);border-color:var(--gold)}
+.down{margin:9px 0;color:var(--dim);text-align:center;font-size:14px}
+.down b{color:var(--gold);font:600 15px var(--mono)}
+.down:before{content:"↓";color:var(--accent);margin-right:8px}
+.triangles{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:4px;margin:14px 0 2px}
+.triangles div{border-radius:6px;text-align:center;font:600 13px/2 var(--mono);background:var(--soft)}
+.triangles .filled{background:var(--accent);color:var(--on)}
+details{margin-top:15px;font-size:14px}
+summary{cursor:pointer;font-weight:600}
+details p{margin-top:9px}
+footer{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px;margin:20px 0;font-size:13px}
+footer a{overflow-wrap:anywhere}
+@media(max-width:830px){
+ .pad{padding:16px}.board{padding:13px 16px}.playback{padding:12px 16px}
+ .insight{grid-template-columns:1fr;padding-top:4px;gap:12px}
+ #steps{padding:0 16px 14px}.top{gap:10px}
+ .group{padding:5px}#groups{gap:6px}
+ th,td{padding:8px 5px}
+}
+@media(max-width:680px){
+ .wrap{padding-inline:12px}main{padding-top:12px}
+ h1{font-size:21px}h2{font-size:20px}.identity{gap:10px}
+ .logo{width:39px;height:39px}
+ nav{width:100%}nav button{font-size:13px;flex:1;white-space:nowrap;padding:5px 2px}
+ .settings{gap:8px}.pad{padding:13px}.board{padding:12px 10px}.insight{padding-top:2px}
+ #steps{padding:0 12px 12px;gap:5px}
+ #steps button{font-size:13px;padding:5px 7px}
+ #steps b{margin-right:4px}
+ #formula{font-size:16px}pre{font-size:12px;padding:12px}
+ .playback{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:12px}
+ .playback button{padding:6px 2px}.playback input{grid-column:1/3;width:100%}#count{text-align:center}
+ th,td,table .num{font-size:12px;padding:7px 4px}
+ td button{padding:4px;font-size:12px}
+ .track{gap:4px}.cell{padding:8px 2px}.cell small{font-size:11px}
+ .pick span{font-size:11px}.pick b{font-size:13px}
+ .group>div{gap:4px}
+ .triangles{grid-template-columns:repeat(7,minmax(0,1fr))}
+}
+@media(max-width:520px){
+ table:not(.shared),table:not(.shared) tbody{display:block}
+ table:not(.shared) thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ table:not(.shared) tr{display:grid;grid-template-columns:38px repeat(2,minmax(0,1fr));border-top:1px solid var(--line);padding:5px 0}
+ table:not(.shared) tr.boundary{border-top:2px solid var(--wire)}
+ table:not(.shared) td{display:block;border:none;padding:4px;white-space:nowrap;font-size:12px}
+ table:not(.shared) td:first-child{grid-row:1/4;align-self:center}
+ table:not(.shared) td.num:before{content:attr(data-label);display:block;font:12px/1.5 system-ui,sans-serif;color:var(--dim)}
+ table:not(.shared) td button{white-space:nowrap}
+ table.blocks td:last-child{grid-column:2/4}
+}
+@media(max-width:425px){
+ #groups.many .pick span{display:none}
+ .cell b{font-size:12px}.cell small{font-size:10px}
+ .num{word-spacing:-1px}.group{padding:5px 3px}
+ #groups .pick{padding-inline:0}
+}
+@media(pointer:coarse){button,input,td button,.settings select,#steps button{min-height:44px}input[type=number]{font-size:16px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+ <div class="wrap top">
+  <div class="identity row">
+   <div class="logo" aria-hidden="true"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M4 26H28M6 20V19M13 20V15M20 20V10M27 20V5"/></svg></div>
+   <div><div class="eyebrow">CUDA SAMPLES / 02 &nbsp; SCAN</div><h1>并行前缀和</h1></div>
+  </div>
+  <nav aria-label="计算层次">
+   <button data-view="shared">组内扫描</button>
+   <button data-view="vector">每线程四项</button>
+   <button data-view="blocks">跨块衔接</button>
+  </nav>
+ </div>
+</header>
+<main class="wrap">
+ <section class="panel">
+  <div class="pad">
+   <div class="title"><h2 id="title"></h2><a id="source" href="scan.cu"></a></div>
+   <p id="intro" class="muted"></p>
+   <div id="sControls" class="settings">
+    <label>输入<select id="example">
+     <option value="basic">1、2、3、4</option>
+     <option value="sums">四个线程的 w</option>
+     <option value="triangles">每个线程生成的三角形数</option>
+    </select></label>
+    <label>起始线程<select id="base"><option value="0">T0</option><option value="4">T4</option></select></label>
+    <label>追踪<select id="lane"></select></label>
+   </div>
+   <div id="vControls" class="settings" hidden>
+    <label>每个数组的长度<select id="length"><option>4</option><option>8</option><option selected>16</option><option>32</option></select></label>
+    <label>追踪线程<select id="thread"></select></label>
+    <span class="muted">一块 256 个线程 · 展示前 8 个</span>
+   </div>
+   <div id="bControls" class="settings" hidden>
+    <label>分组<select id="batch">
+     <option value="one">1 个数组 × 2048 项</option>
+     <option value="two">2 个数组 × 2048 项</option>
+     <option value="four">1 个数组 × 4096 项</option>
+    </select></label>
+    <label>块内线程<input id="blockThread" type="number" min="0" max="255" value="0"></label>
+    <button id="first">T0</button><button id="last">T255</button>
+   </div>
+  </div>
+  <div id="steps" aria-label="选择步骤"></div>
+  <figure class="board" aria-labelledby="stage">
+   <div class="title">
+    <div id="stage"></div>
+    <div class="legend"><span>输入</span><span class="offset" id="partner">左侧读数</span><span class="active">结果</span></div>
+   </div>
+   <div id="viz"></div>
+   <div id="formula" aria-live="polite"></div>
+   <figcaption id="caption"></figcaption>
+  </figure>
+  <div class="playback">
+   <button id="back">← 上一步</button><button id="play" class="main-button">自动播放</button><button id="next">下一步 →</button>
+   <input id="slider" type="range" min="0" max="3" aria-label="拖动选择计算步骤"><span id="count"></span>
+  </div>
+  <div class="pad insight">
+   <div><h3 id="focusName"></h3><p id="why"></p></div>
+   <pre id="code"></pre>
+  </div>
+ </section>
+ <section class="panel pad follow">
+  <div class="title"><h3 id="detailTitle"></h3><span class="muted" id="detailHint"></span></div>
+  <div id="detail"></div>
+  <p id="detailFoot"></p>
+ </section>
+ <details class="panel pad"><summary>这些数字怎样和源码对照</summary>
+  <p>所有下标从 0 开始，T 表示块内线程编号，B 表示第一步的块编号。第一组示意输入可单独传给标量扫描。后两页用连续整数，原程序 <a href="main.cpp#L56">main.cpp</a> 用随机输入。图中代码为摘录或代入当前参数后的等价写法。</p>
+  <p>逐步播放展示数据依赖。GPU 真实执行时，同一步中互不依赖的线程可以并行工作。按左右方向键切换步骤，点上方步骤名可以直接跳转。页面单独保存也能演算，源码链接需要同目录的源文件。</p>
+  <p>原例 6815744 个元素，每组 2048 项时有 3328 个独立数组。按顺序启动 6656、26、6656 个块。每批大小固定，改变数组长度会改变起点位置。<a href="main.cpp#L163">主机调用</a> · <a href="scan.cu#L364">三次启动</a></p>
+ </details>
+ <footer><a href="scan_gold.cpp#L40">scan_gold.cpp</a><a href="scan.cu">scan.cu</a><a href="main.cpp">main.cpp</a><a href="scan_common.h">scan_common.h</a><span>离线图解 · 无需 GPU</span></footer>
+</main>
+<noscript>逐步演算需要启用浏览器的 JavaScript。</noscript>
+<script>
+"use strict";
+const $ = id=>document.getElementById(id);
+const seq = n=>Array.from({length:n},(_,i)=>i);
+const value = id=>Number($(id).value);
+const sum = a=>a.reduce((x,y)=>x+y,0);
+const tuple = a=>'('+a.join(', ')+')';
+const sumTo = n=>n*(n+1)/2;
+const lessons = {
+ shared:['先看每个位置左边的和','同组四个线程各带一个数。先包含自己，再减掉自己的原值，就得到排他前缀和。',
+         ['装入共享内存','偏移 1','偏移 2','排除自己']],
+ vector:['T2 的起点 36 是怎么来的？','每个线程读连续四项。在本线程内累加，再把每个线程的 w 交给组内扫描。',
+         ['读入四项','线程内累加','扫描 w','补上偏移','排除自己']],
+ blocks:['两个块怎样接成一个数组？','跟踪同一份显存经过三次启动后的变化。选择块和线程，查看它处理的四个元素。',
+         ['块内扫描','求块偏移','加回偏移']]
+};
+const state = {shared:1,vector:2,blocks:2};
+let view='shared',block=1,player=null;
+const step=()=>state[view];
+const numSteps=()=>lessons[view][2].length;
+function show(info){
+ const {source,line,...fields}=info;
+ $('source').href='scan.cu#L'+line;
+ $('source').textContent=source+' · L'+line+' ↗';
+ for(const [id,text] of Object.entries(fields))$(id).textContent=text;
+}
+function track(a,labels,classes){
+ return `<div class="track">${a.map((n,i)=>`<div class="cell ${classes[i]||''}"><small>${labels[i]}</small><b>${n}</b></div>`).join('')}</div>`;
+}
+const four=(numbers,labels,kind)=>track(numbers,labels,Array(4).fill(kind));
+const down=text=>`<p class="down">${text}</p>`;
+const rowButton=(id,index,selected,label)=>`<button data-${id}="${index}" aria-pressed="${selected}">${label}</button>`;
+function table(headings,rows,chosen,boundaries=[]){
+ return `<table class="${view}"><thead><tr>${headings.map(h=>`<th scope="col">${h}</th>`).join('')}</tr></thead>
+  <tbody>${rows.map((cells,i)=>`<tr class="${i===chosen?'selected':''} ${boundaries.includes(i)?'boundary':''}">${cells.map((c,j)=>`<td data-label="${headings[j]}" class="${j?'num':''}">${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
+// 每轮从上一轮的快照读取。如果原地从左到右更新，后面的线程就会提前看到本轮新值。
+function scan(a){
+ const rounds=[a.slice()];
+ for(let d=1;d<a.length;d*=2){
+   const prev=rounds.at(-1);
+   rounds.push(prev.map((v,i)=>v+(prev[i-d]??0)));
+ }
+ const exclusive=rounds.at(-1).map((v,i)=>v-a[i]);
+ return {rounds,exclusive};
+}
+const inputs={basic:[1,2,3,4],sums:[10,26,42,58],triangles:[3,5,2,4]};
+function shared(){
+ const j=step(),pos=value('lane'),start=value('base'),tid=pos+start;
+ const a=inputs[$('example').value],{rounds,exclusive}=scan(a);
+ const width=4,base=start*2,d=[0,1,2,0][j];
+ const s=base+width+pos,from=s-d;
+ const old=rounds[Math.max(0,j-1)],out=j===3?exclusive:rounds[j];
+ const storage=[0,0,0,0,...old],other=storage[from-base];
+ const subtract=j===3,loading=j===0;
+ const stage=loading?'每组占用 8 个共享内存位置':subtract?'从包含自身的和里减去原始输入':`T${tid} · offset = ${d}`;
+ const detail=loading?`T${tid} 先写 s_Data[${base+pos}] = 0，然后写 s_Data[${s}] = ${a[pos]}`:
+   subtract?`T${tid} 返回 ${old[pos]} − ${a[pos]} = ${out[pos]}`:
+   `T${tid} 计算 ${old[pos]} + ${other} = ${out[pos]}，写回 [${s}]`;
+ const hint=loading?'上排为写入后的共享内存，下排为四个线程各自带来的输入。':
+   subtract?'下排是函数的返回值。减法使用各线程原来的 idata，共享内存保留包含自身的结果。':
+   `上排是本轮开始时的 s_Data，下排是各线程先算好的 t。全块读完后才更新共享内存。`;
+ let why,code;
+ if(loading){
+   why=`size = 4，T${tid} 的组内编号是 ${tid} & 3 = ${pos}。初始 pos = 2 × ${tid} − ${pos} = ${base+pos}。加上 4 后，真正的数据在下标 ${s}。切换起始线程，四个输入保持不变，零区与数据区会随组移动。`;
+   code='uint pos = 2 * threadIdx.x - (threadIdx.x & (size-1));\ns_Data[pos] = 0;\npos += size;\ns_Data[pos] = idata;';
+ }else if(subtract){
+   why=`T${tid} 的本组前缀包含 ${a.slice(0,pos+1).join(' + ')}。去掉自己的 ${a[pos]} 后，剩下 ${exclusive[pos]}。组首线程前面没有元素，所以返回 0。`;
+   code='return scan1Inclusive(idata, s_Data, size, cta)\n       - idata;';
+ }else{
+   why=`T${tid} 读 [${s}] 和 [${from}]。`+(pos<d?'第二个位置落在本组的零区，左侧按 0 计算。':
+     `左侧来自 T${tid-d} 上一步写的值。要等 T${tid} 读完，T${tid-d} 才能覆盖 [${from}]。`)+
+     ' 前一道屏障等上一步写完，后一道屏障等本轮读完，volatile 不能代替它们。';
+   code=`cg::sync(cta);\nuint t = s_Data[${s}] + s_Data[${from}];\ncg::sync(cta);\ns_Data[${s}] = t;`;
+ }
+ show({stage,formula:detail,caption:hint,focusName:['为什么左边留四个 0？','先读旧值，再一起写回','距离翻倍，覆盖范围也翻倍','scan1Exclusive 交回的起点'][j],
+  source:subtract?'scan1Exclusive':'scan1Inclusive',line:[78,89,89,110][j],partner:subtract?'减去原值':loading?'补零位置':'左侧读数',why,code,
+  detailTitle:'同组四个线程的全部结果',detailHint:'点线程号可切换追踪对象'});
+ drawShared(storage,out,a,base,start,pos,j,d,detail);
+ $('detail').innerHTML=table(['线程','输入','偏移 1','偏移 2','排他和'],a.map((n,i)=>[
+    rowButton('lane',i,i===pos,'T'+(start+i)),n,rounds[1][i],rounds[2][i],exclusive[i]]),pos);
+ if($('example').value==='triangles'){
+    const first=exclusive[pos],end=first+a[pos];
+    $('detail').innerHTML+=`<div class="triangles">${seq(sum(a)).map(i=>`<div class="${i>=first&&i<end?'filled':''}">${i}</div>`).join('')}</div>`;
+    $('detailFoot').textContent=`应用示例。四个线程一共生成 14 个三角形。T${tid} 生成 ${a[pos]} 个，从下标 ${first} 写到 ${end-1}。其他线程有各自的区间，可以并行写入。`;
+ }else{
+    $('detailFoot').textContent=$('example').value==='basic'?
+      '对照上一课，归约只交回总和 10。这里保留每个位置的和，包含自身得到 1、3、6、10，排除自身得到 0、1、3、6。':
+      '这四个输入是相邻四个线程各自的局部和。切到“每线程四项”，选长度 16 和 T2，就能看到 42 的来源，以及返回的 36 用到了哪里。';
+ }
+}
+
+
+// 上排按实际共享内存下标排布。只有所选线程的两个读取地址着色。
+function drawShared(storage,out,input,base,start,pos,j,d,desc){
+ const width=Math.max(240,$('viz').clientWidth),narrow=width<510;
+ const pitch=width/8,nw=Math.min(86,pitch-(narrow?4:10)),boxWidth=Math.min(140,2*pitch-7);
+ const topX=i=>pitch*(i+.5),bottomX=i=>2*pitch*(i+.5);
+ const ink=c=>'var(--'+c+')';
+ const rect=(x,y,w,h,fill,edge)=>`<rect x="${x-w/2}" y="${y-h/2}" width="${w}" height="${h}" rx="7" fill="${ink(fill)}" stroke="${ink(edge)}"/>`;
+ const text=(x,y,v,f,c)=>`<text x="${x}" y="${y}" style="font-size:${f}px;fill:${ink(c)}">${v}</text>`;
+ const line=(i,t,cls='')=>{
+   const a=topX(i),b=bottomX(t);
+   const route=j===0?`M${b} 149 C${b} 108 ${a} 123 ${a} 73`:`M${a} 73 C${a} 123 ${b} 108 ${b} 149`;
+   return `<path d="${route}" class="wire ${cls}${cls&&player!==null?' moving':''}"/>`;
+ };
+ let behind='',active='',nodes='';
+ for(let i=0;i<8;i++){
+    const own=i===4+pos,adj=j===0?i===pos:d&&i===pos+4-d;
+    const edge=own?'blue':adj?'gold':'line';
+    nodes+=text(topX(i),14,`[${base+i}]`,narrow?11:13,'dim');
+    nodes+=rect(topX(i),51,nw,44,own?'cold':adj?'warm':i<4?'soft':'paper',edge);
+    nodes+=text(topX(i),51,storage[i],narrow?13:18,own?'blue':adj?'gold':i<4?'dim':'ink');
+ }
+ for(let i=0;i<4;i++){
+    const pick=pos===i,x=bottomX(i);
+    let wires=line(i+4,i,pick?'chosen':'');
+    if(j!==3)wires+=line(j===0?i:i+4-d,i,pick?'left':'');
+    if(pick)active+=wires;
+    else behind+=wires;
+    nodes+=rect(x,174,boxWidth,50,pick?(j===0?'cold':'accent'):'paper',pick?(j===0?'blue':'accent'):'line');
+    const c=pick?(j===0?'blue':'on'):'ink';
+    nodes+=text(x,165,`T${start+i}`,12,c);
+    nodes+=text(x,185,out[i],narrow?15:19,c);
+    if(j===3){
+      nodes+=rect(x,112,Math.min(80,boxWidth-2),26,pick?'warm':'paper',pick?'gold':'line');
+      nodes+=text(x,112,'− '+input[i],narrow?12:14,pick?'gold':'dim');
+    }
+ }
+ $('viz').innerHTML=`<svg viewBox="0 0 ${width} 207" role="img" aria-label="${desc}" xmlns="http://www.w3.org/2000/svg">${behind}${active}${nodes}</svg>`;
+}
+
+
+// 只展示第一个块的前八个线程。四种数组长度都能在这八个线程内完整划分。
+function vector(){
+ const t=value('thread'),n=value('length'),group=n/4,j=step();
+ const data=seq(8).map(tid=>seq(4).map(i=>tid*4+i+1));
+ const local=data.map(a=>scan(a).rounds.at(-1));
+ const totals=local.map(a=>a[3]),starts=[];
+ for(let i=0;i<8;i+=group)starts.push(...scan(totals.slice(i,i+group)).exclusive);
+ const adjusted=local.map((a,i)=>a.map(x=>x+starts[i]));
+ const exclusive=adjusted.map((a,i)=>a.map((x,col)=>x-data[i][col]));
+ const first=t-t%group,end=first+group-1,offset=starts[t],indices=seq(4).map(i=>4*t+i);
+ const chunks=totals.slice(first,t);
+ const sumText=chunks.length?chunks.join(' + '):'组首没有前项';
+ const components=['x','y','z','w'];
+ const top=[data[t],data[t],local[t],local[t],adjusted[t]][j];
+ const bottom=[data[t],local[t],null,adjusted[t],exclusive[t]][j];
+ const upperLabels=j===0?indices.map(i=>'['+i+']'):components;
+ const lowerLabels=j===4?indices.map(i=>'['+i+']'):components;
+ $('title').textContent=`T${t} 的起点 ${offset} 是怎么来的？`;
+ const steps=[
+   ['一个向量对应四个连续下标','scanExclusiveShared',184,'uint4 idata4 = d_Src[pos];',
+    `d_Src[${t}] 对应原数组 [${indices[0]}]～[${indices[3]}]`,
+    `这里的 pos = ${t} 以 uint4 为单位。输入从 1 开始，所以 T${t} 的 x 为 ${data[t][0]}。相邻线程接着读后面四个数。`],
+   ['从 x 累加到 w','scan4Inclusive',126,'idata4.y += idata4.x;\nidata4.z += idata4.y;\nidata4.w += idata4.z;',
+    `${data[t].join(' + ')} = ${totals[t]}，这个和保留在 w 中`,
+    `y 加 x 得 ${local[t][1]}，z 再加更新后的 y 得 ${local[t][2]}。最后 w 加更新后的 z 得 ${totals[t]}。这三步在一个线程内有依赖，不同线程各算自己的四项。`],
+   ['把同组的 w 做排他扫描','scan4Inclusive',134,'uint oval = scan1Exclusive(idata4.w, s_Data, size / 4, cta);',
+    `${sumText}，oval = ${offset}`,
+    `这里 size = ${n}，传给 scan1Exclusive 的组宽为 ${n} / 4 = ${group}。T${t} 在组内编号为 ${t-first}，只累加同组中自己前面的 w。自己的 ${totals[t]} 已从包含自身的和 ${offset+totals[t]} 中减去。`],
+   ['给四项加上同一个起点','scan4Inclusive',137,'idata4.x += oval;\nidata4.y += oval;\nidata4.z += oval;\nidata4.w += oval;',
+    `T${t} 的 x 从 ${local[t][0]} 加到 ${adjusted[t][0]}，w 从 ${local[t][3]} 加到 ${adjusted[t][3]}`,
+    `四个数都排在这组前 ${chunks.length*4} 项之后，所以都加上 ${offset}。此时每项仍然包含当前位置的原始值。`],
+   ['逐项减掉原始输入','scan4Exclusive',154,'uint4 odata4 = scan4Inclusive(idata4, s_Data, size, cta);\nodata4.x -= idata4.x;  // y、z、w 同理\nreturn odata4;',
+    `T${t} 写回 ${tuple(exclusive[t])}`,
+    `scan4Inclusive 按值接收输入，外层仍保留 ${tuple(data[t])}。以 x 为例，${adjusted[t][0]} − ${data[t][0]} = ${offset}。四项结果由核函数写到 d_Dst[${t}]。`]
+ ];
+ const [stage,source,line,code,formula,why]=steps[j];
+ show({stage,source,line,code,formula,why,focusName:`T${t} 属于 T${first}～T${end} 这一组`,
+   caption:`跟踪 T${t}，输入的标量下标为 ${indices[0]}～${indices[3]}。相邻独立数组的起点会重新从 0 计算。`,
+   partner:j===2?'前面线程的 w':'偏移量',detailTitle:'同一个块中的前八个线程',detailHint:'粗线分隔独立数组，点线程号切换'});
+ if(j===2){
+   const renderGroup=(values,second)=>`<div class="track" style="grid-template-columns:repeat(${Math.min(group,4)},minmax(0,1fr))">`+
+    seq(group).map(q=>{
+      const id=q+first;
+      const kind=id===t?(second?'hot':'blue'):id<t&&!second?'amber':'';
+      return `<div class="cell ${kind}"><small>T${id} · ${second?'oval':'w'}</small><b>${values[id]}</b></div>`;
+    }).join('')+'</div>';
+   $('viz').innerHTML=renderGroup(totals,false)+down('同组前面的 w 累加，排除自己的 w')+renderGroup(starts,true);
+ }else{
+   const action=['按 uint4 读取','按 x → y → z → w 累加','',`每项加 <b>${offset}</b>`,`逐项减 <b>${tuple(data[t])}</b>`][j];
+   $('viz').innerHTML=four(top,upperLabels,'blue')+down(action)+four(bottom,lowerLabels,'hot');
+ }
+ $('detail').innerHTML=table(['线程','四项输入','w','oval','排他结果'],data.map((a,i)=>[
+    rowButton('thread',i,i===t,'T'+i),a.join(' '),totals[i],starts[i],exclusive[i].join(' ')
+ ]),t,seq(8).filter(i=>i>0&&i%group===0));
+ $('detailFoot').innerHTML='<strong>试着选 T4。</strong> 长度 16 时，它读到的新数组从 17 开始，第一项写 0。改为 32，17 和前面 16 项属于同一数组，第一项改写为 136。';
+}
+
+
+// 每块的 1024 个标量来自连续整数。用等差数列算局部和，可以直接定位任意线程。
+function blocks(){
+ const mode=$('batch').value,j=step(),length=mode==='four'?4096:2048;
+ const count=mode==='one'?2:4,perArray=length/1024,tid=value('blockThread');
+ block=Math.min(block,count-1);
+ const ids=seq(count),last=ids.map(i=>(i+1)*1024-1);
+ const localEnd=ids.map(i=>sumTo(last[i])-sumTo(i*1024));
+ const totals=ids.map(i=>localEnd[i]+last[i]+1);
+ const offsets=ids.map(i=>sum(totals.slice(i-i%perArray,i)));
+ const buf=offsets[block],pos=block*256+tid,first=4*pos;
+ const indices=seq(4).map(i=>first+i),labels=indices.map(i=>'['+i+']');
+ const local=indices.map(i=>sumTo(i)-sumTo(1024*block));
+ const final=local.map(x=>x+buf),arrayId=Math.floor(block/perArray);
+ const lo=arrayId*perArray,hi=lo+perArray-1;
+ const rows=seq(count/perArray).map(a=>{
+    const choices=seq(perArray).map(q=>{
+       const b=perArray*a+q;
+       return `<button class="pick" data-block="${b}" aria-pressed="${b===block}" aria-label="块 ${b}，输入 ${b*1024+1} 到 ${(b+1)*1024}"><b>B${b}</b><span>${b*1024+1}～${(b+1)*1024}</span></button>`;
+    });
+    return `<div class="group"><p>数组 ${a} · ${length} 项</p><div>${choices.join('')}</div></div>`;
+ });
+ const picker=`<div id="groups" class="${count===4?'many':''}">${rows.join('')}</div>`;
+ const src=indices.map(i=>i+1);
+ const items=ids.slice(lo,block);
+ const offsetSum=items.length?items.map(i=>totals[i]).join(' + '):'数组首块';
+ let graph,formula,why,code,stage,caption;
+ $('title').textContent=`${count} 个块怎样接成 ${count/perArray} 个数组？`;
+ if(j===0){
+   stage=`B${block} · T${tid} 的局部前缀和`;
+   graph=four(src,labels,'blue')+down('本块从 0 开始，先排除自己')+four(local,labels,'hot');
+   formula=`d_Dst[${pos}] = ${tuple(local)}`;
+   caption=`这里按 uint4 编址。B${block} 的 T${tid} 访问向量下标 ${block} × 256 + ${tid} = ${pos}。`;
+   why=`输入下标从 ${1024*block} 到 ${last[block]}。图中第一项的左侧，在本块内有 ${tid*4} 个元素，它们的和是 ${local[0]}。即使 B${block} 之前还有块，这次也只计算本块内部的贡献。`;
+   code=`scanExclusiveShared<<<${count}, 256>>>(\n    (uint4*)d_Dst, (uint4*)d_Src, 1024);`;
+ }else if(j===1){
+   stage=`第二次启动 · T${block} 负责第一步的 B${block}`;
+   const cols=ids.map(i=>'B'+i);
+   const grid=(a,labels,classes)=>track(a,labels,classes).replace('class="track"',`class="track" style="grid-template-columns:repeat(${count},minmax(0,1fr))"`);
+   graph=grid(totals,cols.map(b=>b+' 总和'),ids.map(i=>i===block?'blue':items.includes(i)?'amber':''))+
+     down(`每 <b>${perArray}</b> 个块和独立做一次排他扫描`)+
+     grid(offsets,ids.map(i=>'d_Buf['+i+']'),ids.map(i=>i===block?'hot':''));
+   formula=`${offsetSum}，d_Buf[${block}] = ${buf}`;
+   caption=`N = ${count} 个块和，arrayLength = ${perArray} 个块和。这里按单个 uint 读取末项，T${block} 对应下标 ${last[block]}。`;
+   why=`B${block} 的末项尚未包含它自己。T${block} 取局部输出 ${localEnd[block]}，加上原输入 ${last[block]+1}，得到块和 ${totals[block]}。只扫描同一数组的 B${lo}～B${hi}。其余 ${256-count} 个线程在本次启动中带 0 参加同步。`;
+   code=`uint idata = d_Dst[${last[block]}] + d_Src[${last[block]}];\nuint odata = scan1Exclusive(idata, s_Data, ${perArray}, cta);\nd_Buf[${block}] = odata;`;
+ }else{
+   stage=`B${block} · T${tid} 加回块偏移量`;
+   graph=four(local,labels,'blue')+down(`四项都加 <b>d_Buf[${block}] = ${buf}</b>`)+four(final,labels,'hot');
+   formula=`下标 ${first} 的最终值为 ${local[0]} + ${buf} = ${final[0]}`;
+   caption=`B${block} 属于数组 ${arrayId}。T${tid} 写回向量下标 ${pos}，对应标量下标 ${first}～${first+3}。`;
+   why=`B${block} 的 T0 从显存读取这一个偏移量，写入共享变量 buf。全块同步后，其余线程也能读到 ${buf}。每个线程给自己的四项加同一个偏移量，再写回原位置。`;
+   code=`if (threadIdx.x == 0) buf = d_Buffer[${block}];\ncg::sync(cta);\nuint4 data4 = d_Data[${pos}];\ndata4.x += buf;  // y、z、w 同理\nd_Data[${pos}] = data4;`;
+ }
+ $('viz').innerHTML=picker+graph;
+ const names=['scanExclusiveShared','scanExclusiveShared2','uniformUpdate'];
+ show({stage,formula,caption,why,code,source:names[j],line:[170,201,244][j],partner:'前面块的贡献',
+    focusName:`${[count,1,count][j]} 块 × 256 线程 · ${names[j]}`,
+    detailTitle:'每个块最后一个位置的读数',detailHint:'粗线分隔独立数组，点块号切换'});
+ $('detail').innerHTML=table(['块','末项下标','局部输出','原输入','块和','偏移量'],ids.map(i=>[
+    rowButton('block',i,i===block,'B'+i),last[i],localEnd[i],last[i]+1,totals[i],offsets[i]
+ ]),block,perArray<count?[perArray]:[]);
+ $('detailFoot').innerHTML='<strong>试着切换 4096 项的分组。</strong> 选 B2 和 T0，观察下标 2048。两组时 B2 开启新数组，结果为 0。一组时它要补上前两块的和 2098176。';
+}
+
+
+function update(){
+ const [title,intro,steps]=lessons[view];
+ const focus=document.activeElement;
+ let selector;
+ if(focus?.dataset)for(const key of ['lane','thread','block']){
+   if(focus.dataset[key]!==undefined)selector=`#${focus.closest('#detail')?'detail':'viz'} [data-${key}="${focus.dataset[key]}"]`;
+ }
+ $('title').textContent=title;
+ $('intro').textContent=intro;
+ document.querySelectorAll('#steps button').forEach((b,i)=>b.setAttribute('aria-pressed',step()===i));
+ $('back').disabled=step()===0;$('next').disabled=step()===steps.length-1;
+ $('play').textContent=player!==null?'暂停':$('next').disabled?'重新播放':'自动播放';
+ $('slider').max=steps.length-1;$('slider').value=step();
+ $('count').textContent=`${step()+1} / ${steps.length}`;
+ ({shared,vector,blocks})[view]();
+ if(selector)document.querySelector(selector)?.focus({preventScroll:true});
+}
+function stop(){
+ clearInterval(player);
+ player=null;
+}
+function move(i){
+ stop();
+ state[view]=Math.max(0,Math.min(numSteps()-1,i));
+ update();
+}
+function play(){
+ if(player!==null){stop();update();return}
+ if(step()===numSteps()-1)state[view]=0;
+ player=setInterval(()=>{
+    state[view]++;
+    if(step()===numSteps()-1)stop();
+    update();
+ },2700);
+ update();
+}
+function hash(){
+ const suffix=view==='shared'&&$('example').value==='triangles'?'triangles':view;
+ try{history.replaceState(null,'','#'+suffix)}catch{/* 本地预览器可能限制改写地址栏。 */}
+}
+function changeView(next,initial=false){
+ stop();
+ view=next;
+ $('sControls').hidden=view!=='shared';
+ $('vControls').hidden=view!=='vector';
+ $('bControls').hidden=view!=='blocks';
+ document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.view===view));
+ $('steps').innerHTML=lessons[view][2].map((v,i)=>`<button data-step="${i}"><b>${i+1}</b>${v}</button>`).join('');
+ if(!initial)hash();
+ update();
+}
+function route(){
+ const name=location.hash.slice(1);
+ if(name==='triangles'){
+   $('example').value='triangles';state.shared=3;
+ }else if(name==='shared')$('example').value='basic';
+ changeView(Object.hasOwn(lessons,name)?name:'shared',true);
+}
+function laneOptions(selection){
+ $('lane').innerHTML=seq(4).map(i=>`<option value="${i}">T${value('base')+i}</option>`).join('');
+ $('lane').value=selection;
+}
+function chooseTid(n){
+ $('blockThread').value=Math.max(0,Math.min(255,Math.trunc(Number(n)||0)));
+ move(step());
+}
+laneOptions(2);
+$('thread').innerHTML=seq(8).map(i=>`<option value="${i}">T${i}</option>`).join('');
+$('thread').value=2;
+document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>changeView(b.dataset.view));
+$('steps').onclick=e=>{
+ const target=e.target.closest('button');
+ if(target)move(Number(target.dataset.step));
+};
+for(const id of ['detail','viz'])$(id).onclick=e=>{
+ const target=e.target.closest('button');
+ if(!target)return;
+ const data=target.dataset;
+ if(data.block!==undefined)block=Number(data.block);
+ if(data.thread!==undefined)$('thread').value=data.thread;
+ if(data.lane!==undefined)$('lane').value=data.lane;
+ move(step());
+};
+$('base').onchange=()=>{laneOptions(value('lane'));move(step())};
+$('example').onchange=()=>{hash();move($('example').value==='triangles'?3:step())};
+$('batch').onchange=()=>{if($('batch').value!=='one'&&$('groups').querySelectorAll('button').length===2)block=2;move(step())};
+for(const id of ['length','lane','thread'])$(id).onchange=()=>move(step());
+$('blockThread').onchange=e=>chooseTid(e.target.value);
+$('blockThread').onkeydown=e=>{if(e.key==='Enter')chooseTid(e.target.value)};
+$('first').onclick=()=>chooseTid(0);
+$('last').onclick=()=>chooseTid(255);
+$('back').onclick=()=>move(step()-1);
+$('next').onclick=()=>move(step()+1);
+$('play').onclick=play;
+$('slider').oninput=()=>move(value('slider'));
+window.addEventListener('hashchange',route);
+window.addEventListener('resize',()=>{if(view==='shared')update()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&player!==null){stop();update()}});
+document.addEventListener('keydown',e=>{
+ if(e.ctrlKey||e.metaKey||e.altKey||e.target.closest('input,select,textarea,summary,a'))return;
+ if(e.key==='ArrowLeft')move(step()-1);
+ else if(e.key==='ArrowRight')move(step()+1);
+ else if(e.code==='Space'&&!e.target.closest('button'))play();
+ else return;
+ e.preventDefault();
+});
+route();
+</script>
+</body>
+</html>

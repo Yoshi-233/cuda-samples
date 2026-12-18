@@ -27,11 +27,26 @@
 
 #include "scan_common.h"
 
+/**
+ * 先从 CPU 看清目标。下标从 0 开始，dst[j] 是同一个数组内 src[0] 到 src[j-1] 的和。
+ * 输入          1  2  3   4
+ * 包含自身      1  3  6  10     inclusive
+ * 排除自身      0  1  3   6     exclusive，本例校验这一行
+ * 对照上一例 reduction，加法归约只需要总和 10，前缀和则为每个位置保留一个结果。
+ *
+ * 应用举例。四个线程要分别生成 3、5、2、4 个三角形，扫描数量得到写入起点 0、3、8、10。
+ * 它们可分别写下标 0～2、3～7、8～9、10～13，写入区间互不重叠。最后的起点 10 加数量 4 得总数 14。
+ */
 extern "C" void scanExclusiveHost(uint *dst, uint *src, uint batchSize, uint arrayLength)
 {
+    // 外层每次将两个指针都向后移动 arrayLength 项。输入 1～8 分成两个长度为 4 的数组时，
+    // 结果为 [0,1,3,6] 和 [0,5,11,18]。第二组的首项不会继承前一组的总和。
     for (uint i = 0; i < batchSize; i++, src += arrayLength, dst += arrayLength) {
+        // 当前位置之前没有元素，加法的单位元为 0。
         dst[0] = 0;
 
+        // j=3 时，用前一步的 3 加上 src[2] 的 3 得到 6。单个数组内，这种写法逐项依赖上一个结果。
+        // GPU 在 scan.cu 的 scan1Inclusive 中让线程先读同一轮旧值，再一起写新值，逐轮扩大覆盖范围。
         for (uint j = 1; j < arrayLength; j++)
             dst[j] = src[j - 1] + dst[j - 1];
     }
