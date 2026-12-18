@@ -546,6 +546,35 @@ GPU 开平方后两段的元素分别为 0.5 和 1。每个进程的 CPU 已经�
 
 </details>
 
+## 设备属性与驻留上限
+
+[cudaGetDeviceCount](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L87) 的返回值是 0，接下来却打印了 `Detected 1 CUDA Capable device(s)`。这两个数字分别从哪里读出来？
+
+<details>
+<summary>分开看返回值和输出参数</summary>
+
+`error_id = 0` 表示查询成功，Runtime 通过传入的地址把 1 写进了 `deviceCount`。如果查询失败，先处理错误。只看变量初始化时的 0 无法判断有几张卡。[对照隐藏设备时的运行结果](knowledge.md#接口返回值和输出参数)
+
+</details>
+
+T400 的[块维度上限](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L256)为 `(1024, 1024, 64)`，每块最多 1024 个线程。仅按这两项检查，`dim3(16,16,4)`、`dim3(64,32,1)` 和 `dim3(1,1,128)` 哪些能通过？
+
+<details>
+<summary>分别检查各维长度和三维乘积</summary>
+
+只有第一组能通过，三个维度都在范围内，乘积正好是 1024。第二组的乘积为 2048。第三组虽然只有 128 个线程，z 维却超过了 64。[对照两个 1024 的含义](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L238)
+
+</details>
+
+矩阵乘法的 32 × 32 块只用了 8 KiB 共享内存，一个 SM 有 64 KiB，为什么不能同时放 8 个这样的块？将边长减半后，每个 SM 又能放几个？
+
+<details>
+<summary>看一个块需要多少个 warp</summary>
+
+T400 的每个 SM 最多驻留 1024 个线程，即 32 个 warp。一个 32 × 32 的块就占满了这 32 个 warp。一个 16 × 16 的块只占 8 个 warp，本次对后者查询得到每个 SM 最多驻留 4 块。两者的速度还需要另行测量。[对照共享内存和寄存器用量](knowledge.md#一个-sm-能同时放几个块)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
@@ -558,7 +587,7 @@ GPU 开平方后两段的元素分别为 0.5 和 1。每个进程的 CPU 已经�
 | 100 号线程为什么自动和 96～127 号一起投票？`mask` 的每一位代表谁？ | [组内编号与掩码](simpleVoteIntrinsics.md#谁跟谁投票) |
 | 为什么写入用 `tx * 3`，检查用 `i % 3`？为什么阈值是 96、144、192？ | [按行写入与按列检查](simpleVoteIntrinsics.md#第三项测试每个线程写三列) |
 | 图像分割、点集统计、异常上报和迭代收敛中，什么时候要集体判断？ | [四个应用场景](simpleVoteIntrinsics.md#四个应用场景) |
-| 一个 SM 只能运行一个 block 吗？为什么每块动态共享内存按 warp 数量申请？ | [对照 1024 和 256 个线程的配置](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L405) |
+| 一个 SM 只能运行一个 block 吗？为什么每块动态共享内存按 warp 数量申请？ | [两种矩阵分块的驻留上限](knowledge.md#一个-sm-能同时放几个块)和[每个 warp 保存一个局部和](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L405) |
 | 一个 warp 的 32 个线程都会写同一个 `tmp` 下标吗？写完谁来读？ | [各 warp 的 lane 0 写入](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L127) 和 [warp 0 读出](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L149) |
 | 块内屏障、两次网格同步和 CPU 等待流分别在等谁？ | [块内归约和网格同步](knowledge.md#块内归约和网格同步) |
 | `hitRatio = 1` 时首次访问还会去读显存吗？`hitProp` 和 `missProp` 分别管哪些地址？ | [L2 缓存访问策略](knowledge.md#l2-缓存访问策略) |

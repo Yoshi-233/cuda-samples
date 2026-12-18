@@ -449,7 +449,7 @@ OpenGL 用 `pbo` 绑定缓冲区，CUDA 用 `cuda_pbo_resource` 管理注册关�
 | 顺着代码读 | 这个 CPU 线程当前使用谁 | 对接下来的影响 |
 | --- | --- | --- |
 | [cuInit(0)](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L118) | 初始化 Driver | 0 是保留标志，选设备在下一步。 |
-| [findCudaDevice](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L122) | `P` | 走默认选卡分支时，辅助函数调用 [cudaSetDevice](../Common/helper_cuda.h#L905)，在当前环境中使该设备的主上下文成为当前上下文。 |
+| [findCudaDevice](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L122) | `P` | 走默认选卡分支时，辅助函数调用 [cudaSetDevice](../Common/helper_cuda.h#L909)，在当前环境中使该设备的主上下文成为当前上下文。 |
 | [cuCtxCreate](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L133) | `C` | 把新上下文压到当前线程的上下文栈顶。后面加载的模块、分配的显存和创建的流都属于 `C`。 |
 | [cuCtxDestroy](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L282) | 恢复到 `P` | 自建上下文已经销毁，原模块的函数句柄和这条流不能继续使用。 |
 
@@ -952,3 +952,53 @@ PTX 是虚拟指令集，SASS 是目标 GPU 机器码的汇编表示。这次 [t
 4. rank 0 把总和[除以全部元素数](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L143)，得到所有平方根的平均值。原例[打印 PASSED](../cpp/0_Introduction/simpleMPI/simpleMPI.cpp#L154) 前没有和数值参考结果比较。
 
 前一例 [cudaOpenMP 显式选卡](../cpp/0_Introduction/cudaOpenMP/cudaOpenMP.cu#L154)。本例没有调用 `cudaSetDevice`，每个进程默认使用自己可见的设备 0。同机进程若看到相同的设备列表，可能共用同一张 GPU。[CUDA 默认设备](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html) · [自测](questions.md#进程编号和局部和)
+
+## 从设备属性读懂线程块限制
+
+[deviceQuery.cpp](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L74) 在 CPU 端用 CUDA Runtime 查询设备。读输出时先分清三个来源。SM 数来自设备属性，每个 SM 的 CUDA Core 数来自样例的查找表，某个核函数能同时驻留多少块还要结合编译结果。
+
+### 接口返回值和输出参数
+
+| 调用 | 本次在 T400 上看到的结果 |
+| --- | --- |
+| [cudaGetDeviceCount](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L87) | 返回 `cudaSuccess`（0），通过 `&deviceCount` 写回 1。用 `CUDA_VISIBLE_DEVICES=-1` 对单次运行隐藏所有设备时，返回 `cudaErrorNoDevice`（100），在[错误分支](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L91)退出。 |
+| [cudaSetDevice](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L111) | 当前 CPU 线程选中可见设备 0。其他 CPU 线程可以分别选卡。 |
+| [cudaGetDeviceProperties](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L115) | 把指定设备的属性写到主机局部变量 `deviceProp`。其中 `multiProcessorCount = 6`，离开循环体后结构体自动销毁。 |
+| [cudaDeviceGetAttribute](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L165) | 按枚举值查一项。这里查到峰值时钟 1425000 kHz，换成 [cudaDevAttrMultiProcessorCount](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L421) 也能读出 6 个 SM。 |
+
+本次[版本查询](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L123)得到两个 13020，分别表示驱动支持的最高 CUDA 版本和所用 Runtime 版本，均为 13.2。[编译条件](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L173)里的 `CUDART_VERSION` 来自头文件。GPU 计算能力则是 7.5，编译目标为 `sm_75` 时设备代码中的 `__CUDA_ARCH__` 为 750。[版本接口](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART____VERSION.html)
+
+### 从编译命令核对实际链接方式
+
+在 Linux 上将 CMake 和 nvcc 加入 `PATH` 后，从仓库根目录执行以下命令。这里的 75 对应本次使用的 T400。
+
+```bash
+cmake -S cpp/1_Utilities/deviceQuery -B build/deviceQuery -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/deviceQuery --parallel 2
+./build/deviceQuery/deviceQuery
+readelf -d build/deviceQuery/deviceQuery | grep libcudart
+```
+
+[启动提示](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L82)中的 `static linking` 是固定文字。这个 [CMake 目标](../cpp/1_Utilities/deviceQuery/CMakeLists.txt#L33) 链接 `CUDA::cudart`。本次在 ELF 的 `NEEDED` 项里找到了 `libcudart.so.13`，确认程序动态依赖 CUDA Runtime。沿调用向下看，Runtime 可以通过 CUDA 驱动获取设备信息。单凭返回的属性值还无法判断驱动这次是否直接读取了硬件寄存器。
+
+### 一个 SM 能同时放几个块
+
+[核心数的计算](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L159)用到了 [_ConvertSMVer2Cores](../Common/helper_cuda.h#L648)。`(7 << 4) + 5 = 0x75`，查到[每个 SM 有 64 个 CUDA Core](../Common/helper_cuda.h#L670)，整卡共 `6 × 64 = 384` 个。T400 [每个 SM 最多驻留 1024 个线程](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L252)，整卡最多驻留 6144 个线程。驻留表示 SM 保留了线程的执行状态，调度器从就绪的 warp 中选择要发射的指令。
+
+固定 [matrixMul 的输出尺寸](../cpp/0_Introduction/matrixMul/matrixMul.cu#L361)为 320 行、640 列。下标从 0 开始。比较两种分块时保持矩阵大小不变，单独改变块边长。下表的网格由尺寸推算，资源用量和驻留上限由临时程序查询，未测速度。
+
+| 同一个输出元素 `C[39][35]` | `MatrixMulCUDA<32>` | `MatrixMulCUDA<16>` |
+| --- | ---: | ---: |
+| 写入它的块 `(bx, by)` 和线程 `(tx, ty)` | (1, 1) 和 (3, 7) | (2, 2) 和 (3, 7) |
+| 网格宽 × 高 | 20 × 10 | 40 × 20 |
+| 每块线程数 / warp 数 | 1024 / 32 | 256 / 8 |
+| 每块静态共享内存 | 8192 B | 2048 B |
+| 每线程 32 位寄存器数 | 44 | 39 |
+| 每个 SM 最多驻留的块数 | 1 | 4 |
+| 6 个 SM 最多驻留的块数 | 6 | 24 |
+
+用 32 × 32 的块时，行号为 `1 × 32 + 7 = 39`，列号为 `1 × 32 + 3 = 35`。换成 16 × 16 后，块起点仍是第 32 行、第 32 列。两种情况最终都把那一行和那一列的点积[写入](../cpp/0_Introduction/matrixMul/matrixMul.cu#L144) `C[39 × 640 + 35]`，一维下标为 24995。[跟踪这次点积](#一个线程怎样算出矩阵乘积)
+
+32 × 32 的块只占 8 KiB 共享内存，低于[每块默认的 48 KiB 上限](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L231)。即使 SM 的 64 KiB 共享内存还有余量，第一块的 1024 个线程已经用完线程额度。换成 16 × 16，每块 256 个线程，按线程数能放 4 块。能否放满还要结合寄存器、共享内存和架构限制。
+
+本次用 CUDA 13.2、`-O3 -arch=sm_75` 编译这两个模板实例。用 `cudaFuncGetAttributes` 读取 `numRegs` 和 `sharedSizeBytes`，再用 [cudaOccupancyMaxActiveBlocksPerMultiprocessor](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L416) 查询驻留上限。最后一个参数传 0，与 [matrixMul 的启动参数](../cpp/0_Introduction/matrixMul/matrixMul.cu#L227) 一致，两张静态共享数组已计入核函数本身。换编译选项后寄存器用量可能变化。[官方驻留查询接口](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__OCCUPANCY.html) · [自测](questions.md#设备属性与驻留上限)

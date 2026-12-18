@@ -643,6 +643,8 @@ inline int ftoi(float value) {
 }
 
 // Beginning of GPU Architecture definitions
+// 示例仓库用计算能力查表，返回每个 SM 的 CUDA Core 数。调用方再乘以设备的 SM 数量。
+// 例如 deviceQuery 读到 T400 有 6 个 SM，下面用 7.5 查到每个 SM 有 64 个核心。
 inline int _ConvertSMVer2Cores(int major, int minor) {
   // Defines for GPU Architecture types (using the SM version to determine
   // the # of cores per SM
@@ -682,6 +684,7 @@ inline int _ConvertSMVer2Cores(int major, int minor) {
 
   int index = 0;
 
+  // 主、次版本号各占一个十六进制位。(7 << 4) + 5 = 0x75，对应表中的 {0x75, 64}。
   while (nGpuArchCoresPerSM[index].SM != -1) {
     if (nGpuArchCoresPerSM[index].SM == ((major << 4) + minor)) {
       return nGpuArchCoresPerSM[index].Cores;
@@ -692,6 +695,7 @@ inline int _ConvertSMVer2Cores(int major, int minor) {
 
   // If we don't find the values, we default use the previous one
   // to run properly
+  // 遇到 -1 说明查遍了表。这里借用最后一个有效表项，出现警告时要核对新架构的实际规格。
   printf(
       "MapSMtoCores for SM %d.%d is undefined."
       "  Default to use %d Cores/SM\n",
