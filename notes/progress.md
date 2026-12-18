@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-18 · 已讲解、运行并注释 [deviceQueryDrv](knowledge.md#driver-查询设备与当前上下文)。** 从 [cuInit](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L66) 读到 [cuDeviceTotalMem](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L118)，跟进了 [getCudaAttribute](../Common/helper_cuda_drvapi.h#L91) 和核心数查表，最后读到 [P2P 查询](../cpp/1_Utilities/deviceQueryDrv/deviceQueryDrv.cpp#L382)。另用临时程序验证了当前上下文对显存查询的影响。单卡环境未运行多卡分支。
+**2026-12-18 · 已注释 [topologyQuery](knowledge.md#按方向查询-gpu-互连)，读到第 1 章末尾。** 先看 [GPU 之间的三项查询](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L74)，再看 [GPU 与主机的原生原子操作支持](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L100)。已按单卡和双卡推演循环及输出条件，未编译或运行这一例。
 
-目前没有明确遗留问题。下一例从 [topologyQuery.cu 的 main](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L40) 开始，对比两张 GPU 之间的属性查询和 GPU 与主机之间的原子操作支持。
+目前没有明确遗留问题。下一例进入 `2_Concepts_and_Techniques` 的 [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction.cpp#L106)。建议从 [reduce0](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 开始，拿 8 个数看每轮谁和谁相加，最后谁写回块的局部和。再回到 [runTest](../cpp/2_Concepts_and_Techniques/reduction/reduction.cpp#L438) 看如何选择核函数，默认版本是 7。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -48,6 +48,7 @@
 | 已讨论并加注释 | [simpleMPI](knowledge.md#按进程分发数据和汇总局部和) 用两个进程追踪原始数组下标 2560773，区分 GPU 开平方、CPU 局部求和和进程间归约。[自测](questions.md#进程编号和局部和) |
 | 已讨论、运行并加注释 | [deviceQuery](knowledge.md#从设备属性读懂线程块限制) 区分设备属性、查表得出的核心数和[具体核函数的驻留上限](knowledge.md#一个-sm-能同时放几个块)。[自测](questions.md#设备属性与驻留上限) |
 | 已讨论、运行并加注释 | [deviceQueryDrv](knowledge.md#driver-查询设备与当前上下文) 用 Driver API 逐项查询设备。对照[显存总量和空闲量](knowledge.md#查总量和查空闲量为什么不同)，区分[独立显存与主机内存映射](knowledge.md#独立显存与映射主机内存)。[自测](questions.md#设备句柄与显存查询) |
+| 已阅读并加注释 | [topologyQuery](knowledge.md#按方向查询-gpu-互连) 按源和目标设备区分 P2P 查询方向，核对两处 `atomicSupported` 各自在问哪一条连接。[自测](questions.md#互连方向和原子操作) |
 | 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
 
 ## 最近的运行验证

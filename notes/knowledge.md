@@ -1049,3 +1049,26 @@ readelf -d build/deviceQueryDrv/deviceQueryDrv | grep libcuda
 ```
 
 本次 [Driver 版链接目标](../cpp/1_Utilities/deviceQueryDrv/CMakeLists.txt#L33) 为 `CUDA::cuda_driver`，ELF 的 `NEEDED` 项包含 `libcuda.so.1`。上一例 [Runtime 版](#从编译命令核对实际链接方式) 直接依赖 `libcudart.so.13`。两份源码里的静态链接提示都是固定字符串。
+
+## 按方向查询 GPU 互连
+
+[topologyQuery.cu](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L47) 回到 Runtime API。先看每次查询有几个设备参数，就能分清两处同名的 `atomicSupported`。
+
+| 查询的两端 | 源码 | 结果写到哪里 |
+| --- | --- | --- |
+| GPU 0 → GPU 1 | [cudaDeviceGetP2PAttribute](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L81) 的最后两个参数是源设备 0 和目标设备 1 | 内层循环的 `atomicSupported`，描述这条连接对原生原子操作的支持 |
+| GPU 0 与主机 | [cudaDeviceGetAttribute](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L100) 的最后一个参数是设备 0，另一端由 `cudaDevAttrHostNativeAtomicSupported` 指定为主机 | 第二段循环新建的 `atomicSupported`，每张卡单独查询 |
+
+### 怎样读两张卡的输出
+
+假设只有 GPU 0 和 GPU 1 可见。[双重循环](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L60) 跳过相同编号，分别查询 0 → 1 和 1 → 0。虽然日志写着 `<->`，每组结果只描述当次参数指定的方向。对每个方向都先查完三项，再按 [accessSupported](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L85) 决定是否打印。
+
+- [访问能力](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L74)决定这组结果是否显示。这里没有开启访问权限，可对照 [simpleP2P 分别开启两个方向](../cpp/0_Introduction/simpleP2P/simpleP2P.cu#L166)。
+- [perfRank](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L76) 越小表示相对性能等级越好，0 是最佳等级。要知道实际带宽，还要做传输和计时。
+- [原生原子操作](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L81)这一项为 1 表示全部支持。CUDA 13.2 还能用 `cudaDevP2PAttrOnlyPartialNativeAtomicSupported` 查询是否只支持部分操作。仅凭本例的 `no` 无法判断某一种具体操作是否可用。[NVIDIA 设备属性查询](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__DEVICE.html)
+
+### 只有一张卡时还会查什么
+
+按源码推演，若只看到设备 0，唯一的设备对 `(0, 0)` 会被 [continue](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L63) 跳过。随后 [GPU 与主机的循环](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L95) 执行一次。只要查询成功，就会打印 `GPU0 <-> CPU` 和一行 `Atomic Supported`。这里没有实测具体的 yes 或 no。
+
+例如，两个 GPU 线程更新本卡显存中的同一计数器，可以回看 [atomicAdd](../cpp/0_Introduction/simpleAtomicIntrinsics/simpleAtomicIntrinsics.cu#L139)。若 CPU 和 GPU 并发更新同一个主机计数器，还要核对内存类型、互连能力以及两端使用的原子操作和作用域。能映射这块内存只说明可以访问它。[系统作用域的例子](../cpp/0_Introduction/systemWideAtomics/systemWideAtomics.cu#L80) · [自测](questions.md#互连方向和原子操作)

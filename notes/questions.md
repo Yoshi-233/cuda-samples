@@ -595,6 +595,26 @@ CUDA 13.2 中属性枚举值为 16。设备 0 有 6 个 SM，驱动通过传入�
 
 </details>
 
+## 互连方向和原子操作
+
+假设程序看见两张 GPU，所有查询均成功，但只有 0 → 1 的 `accessSupported` 为 1。会调用几次 `cudaDeviceGetP2PAttribute`？打印几组 GPU 间结果和几组 GPU 与主机的结果？
+
+<details>
+<summary>先数查询，再数输出</summary>
+
+两个方向各查三项，共 6 次。打印时只保留 0 → 1 这一组。第二段对两张卡各查一次主机连接，打印两组结果。只有一张可见 GPU 时，以上三个数字依次变为 0、0、1。[对照循环和打印条件](knowledge.md#怎样读两张卡的输出)
+
+</details>
+
+假设 [GPU 与主机的查询](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L100) 返回 `cudaSuccess`，但屏幕上打印了 `Atomic Supported: no`。这说明调用失败了吗？GPU 线程还能对本卡显存中的整数使用 `atomicAdd` 吗？
+
+<details>
+<summary>核对状态码和查询所针对的内存</summary>
+
+查询成功，驱动写回的属性值为 0。这里问的是 GPU 与主机之间的原生原子操作能力。本卡显存中的整数仍能使用 `atomicAdd`。[区分两类计数器](knowledge.md#只有一张卡时还会查什么)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
