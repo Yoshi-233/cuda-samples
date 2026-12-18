@@ -29,6 +29,13 @@
 #ifndef __REDUCTION_H__
 #define __REDUCTION_H__
 
+/**
+ * 主机入口。reduction.cpp 调用它，reduction_kernel.cu 根据 whichKernel 选择一次 GPU 启动。
+ * size 是本轮输入元素数，threads 是每块线程数，blocks 是本轮块数，下标都从 0 开始。
+ * d_idata、d_odata 是调用方管理的设备指针。每块只写 d_odata[blockIdx.x]，输出至少能容纳 blocks 个 T。
+ * 例如输入 1～16，选第 0 版、每块 8 线程、共 2 块，首次输出 [36, 100]。再归约这两个数得到 136。
+ * 函数返回 void。启动后主机可以继续提交命令，结果由后续同流操作或同步后的回读取得。
+ */
 template <class T> void reduce(int size, int threads, int blocks, int whichKernel, T *d_idata, T *d_odata);
 
 #endif

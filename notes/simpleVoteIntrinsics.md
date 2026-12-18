@@ -217,4 +217,4 @@ __global__ void compareBroadcast(int *fromShared, int *fromLane)
 }
 ```
 
-第一种写法要等共享内存写好。第二种直接从指定 lane 取值，所有参与者都执行同一次 shuffle。对照 [cdpQuadtree 中的 tile32.shfl](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L349)，以及 [reduction 中的 __shfl_down_sync](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L78)，后者按相对距离取值来分轮求和。[NVIDIA 的 Warp 函数说明](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#warp-functions)列出了各个操作的适用范围。
+第一种写法要等共享内存写好。第二种直接从指定 lane 取值，所有参与者都执行同一次 shuffle。对照 [cdpQuadtree 中的 tile32.shfl](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L349)，以及 [reduction 中的 __shfl_down_sync](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L101)，后者按相对距离取值来分轮求和。[NVIDIA 的 Warp 函数说明](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#warp-functions)列出了各个操作的适用范围。

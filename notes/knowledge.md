@@ -72,8 +72,8 @@
 | 要回答的问题 | 用哪个操作 | 对照源码 |
 | --- | --- | --- |
 | 还有人有任务吗？是否全部完成了？ | `__any_sync`、`__all_sync` | [32 个线程处理 35 个点](simpleVoteIntrinsics.md#让一个-warp-分批处理-35-个点) |
-| 哪些 lane 投了真？总共多少个？ | `__ballot_sync` 生成位图，`__popc` 数其中的 1 | [reduce7 选出参与者](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L499) 和 [按象限计数](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L348) |
-| 怎样拿到同组另一个线程手里的值？ | `__shfl_sync` 指定来源，`__shfl_down_sync` 按距离取值 | [取 3 号线程的 103](simpleVoteIntrinsics.md#投票和内存同步) 和 [warpReduceSum](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L75) |
+| 哪些 lane 投了真？总共多少个？ | `__ballot_sync` 生成位图，`__popc` 数其中的 1 | [reduce7 选出参与者](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L638) 和 [按象限计数](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L348) |
+| 怎样拿到同组另一个线程手里的值？ | `__shfl_sync` 指定来源，`__shfl_down_sync` 按距离取值 | [取 3 号线程的 103](simpleVoteIntrinsics.md#投票和内存同步) 和 [warpReduceSum](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L97) |
 | 哪些线程要等共享内存写完？ | 同一个 warp 的参与者可用 `__syncwarp`，整个块可用 `__syncthreads()` | [矩阵分块的两次同步](#两次同步各在等什么) |
 
 投票的 `_sync` 让参与者在本次操作会合，不提供其他内存访问的顺序保证。对照 [图像分组](simpleVoteIntrinsics.md#图像分割时标记全背景和全前景) 和 [异常检测](simpleVoteIntrinsics.md#检测推理输出的-nan-和无穷大)，先判断是否需要同组其他线程的信息，再决定用普通 `if` 还是集体投票。
@@ -1072,3 +1072,55 @@ readelf -d build/deviceQueryDrv/deviceQueryDrv | grep libcuda
 按源码推演，若只看到设备 0，唯一的设备对 `(0, 0)` 会被 [continue](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L63) 跳过。随后 [GPU 与主机的循环](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L95) 执行一次。只要查询成功，就会打印 `GPU0 <-> CPU` 和一行 `Atomic Supported`。这里没有实测具体的 yes 或 no。
 
 例如，两个 GPU 线程更新本卡显存中的同一计数器，可以回看 [atomicAdd](../cpp/0_Introduction/simpleAtomicIntrinsics/simpleAtomicIntrinsics.cu#L139)。若 CPU 和 GPU 并发更新同一个主机计数器，还要核对内存类型、互连能力以及两端使用的原子操作和作用域。能映射这块内存只说明可以访问它。[系统作用域的例子](../cpp/0_Introduction/systemWideAtomics/systemWideAtomics.cu#L80) · [自测](questions.md#互连方向和原子操作)
+
+## 十种求和归约怎样分工
+
+[离线逐轮图解](../cpp/2_Concepts_and_Techniques/reduction/reduction.html) · [Bank 访存](../cpp/2_Concepts_and_Techniques/reduction/reduction.html#banks) · [多块汇总](../cpp/2_Concepts_and_Techniques/reduction/reduction.html#blocks) · [自测](questions.md#归约中的线程和分组)
+
+浏览器打开示例目录里的 `reduction.html` 就能单步看每轮读写。先用 1～8 比较配对，再切换成原例的一组随机数。前者得到 36，后者在一次 T400 测试中得到 1167。输入由 [主机上的 rand()](../cpp/2_Concepts_and_Techniques/reduction/reduction.cpp#L566) 生成，换环境后序列可能不同。
+
+[runTest](../cpp/2_Concepts_and_Techniques/reduction/reduction.cpp#L512) 默认选第 7 版。[reduce](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L810) 在 CPU 端选核函数，每个块向 `g_odata[blockIdx.x]` 写一个局部和。[benchmarkReduce](../cpp/2_Concepts_and_Techniques/reduction/reduction.cpp#L293) 默认把这些和交给下一次 GPU 归约，直到剩一个值。`-cpufinal` 让 CPU 完成最后的合并。
+
+| 版本 | 跟踪哪一步 |
+| --- | --- |
+| [0](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L160) → [1](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L203) | 输入 1～8。第一轮写下标 0、2、4、6，负责加法的线程从 0、2、4、6 换成 0、1、2、3。两版都得到 3、7、11、15，再合成 10、26，最后得到 36。 |
+| [2](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L246) → [3](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L282) | 前半段加后半段得到 6、8、10、12。第 3 版用 4 个线程各读两个输入，先加再存，线程 0 的 `mySum` 依次为 6、16、36。 |
+| [4](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L353) → [5](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L426) | 剩 64 项时由 warp 0 接手，先合并另一半，再做 shuffle。第 5 版展开前面的循环。128 线程版本生成的 PTX 省掉了两段加法，仍保留条件外的同步。 |
+| [6](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L497) → [7](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L622) | 先跨步累加。第 7 版让每个 warp 先求和，只有 lane 0 写共享内存。128 个线程留下 4 项，通过一次块同步交给 warp 0。 |
+| [8](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L670) → [9](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L735) | 第 8 版先在共享内存中合并到 32 项。第 9 版分成两个等大的组，各求一次和，块内线程 0 合并两项。 |
+
+### 谁来收集块和
+
+跟着 [主机循环](../cpp/2_Concepts_and_Techniques/reduction/reduction.cpp#L349) 中的 `s` 看。它表示还剩多少项。输入 1～16，第 0 版每块 8 线程，首轮两个块先后或并行完成，各自写出 36、100。接下来可以回读两个数让 CPU 相加，也可以在设备内复制这两项，再启动一块两个线程求出 136。下一次启动和拷贝在同一条流中按顺序执行。
+
+默认规模为 2²⁴ 项，每块最多 256 线程。第 5 版每块处理 512 项，GPU 每次启动后依次剩 32768、64、1 项。第 6～9 版默认最多 64 块，首轮用跨步循环覆盖全部数据，再把这 64 项归约成 1 项。`-cputhresh=64` 会在剩余数量恰好为 64 时交给 CPU。
+
+[第 6 版](../cpp/2_Concepts_and_Techniques/reduction/reduction.html#k6) 选 2 块、每块 32 线程。输入 1～256 时，块 0 的线程 0 依次读下标 0、32、128、160，私有值为 324。切换到 1～250 后，改读下标 0、64、128、192，得到 388。前者每次前进 128 个位置并读一对，后者每次前进 64 个位置只读一项。
+
+### 按一次请求判断 Bank Conflict
+
+对这个 `int` 数组，假设下标 0 在 Bank 0，按 `下标 % 32` 找 Bank。一次 warp 级共享内存读取中，多个线程读同一个 Bank 的不同 32 位字会引起冲突。读同一个字可以广播。不同 warp 各发请求，仍可能竞争带宽。[NVIDIA 对请求和冲突的说明](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#shared-memory)
+
+- [第 1 版](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L205) 在 64 线程块中，首轮线程 0、16 同时读左操作数的下标 0、32，发生两路冲突。
+- [第 4 版](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L357) 在 128 线程块中，线程 0 读 `sdata[64]` 再写 `sdata[0]`，属于不同指令。看同一轮 warp 0 的读请求，32 个线程读下标 64～95，分布在 32 个 Bank。
+
+### 从 Shuffle 到 Redux
+
+对照 [通用 shuffle 循环](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L97) 与 [整数特化](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L114)。NVCC 13.2 生成的 SM 7.5 PTX 用 `shfl.sync.down.b32` 取其他 lane 的值，再用 `add.s32` 相加。SM 8.0 目标用 `redux.sync.add.s32` 直接对掩码选中的线程做整数求和。后者只做了交叉编译。PTX 指令条数不能直接当成运行周期数。
+
+[第 7 版](../cpp/2_Concepts_and_Techniques/reduction/reduction.html#k7) 用一个 128 线程块处理 1～256，四个 warp 的和分别为 5152、7200、9248、11296。[最后一次投票](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L638) 在 warp 0 得到 `0x0f`。通用 shuffle 循环仍从偏移 16 开始，lane 0 会尝试读未参与的 lane 16、8、4。T400 上临时打印这三次均得到 0，但 [CUDA 没有保证未参与线程会提供 0](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#warp-shuffle-functions)。本例也验证了让整个 warp 0 参加、前 4 个 lane 读数据、其余显式填 0 的做法，结果为 32896。
+
+### 原例与上游修复的区别
+
+学习分支保留 NVIDIA 原算法。[英文 PR #479](https://github.com/NVIDIA/cuda-samples/pull/479) 在独立分支针对 [#398](https://github.com/NVIDIA/cuda-samples/issues/398) 提出修复。两次调用的参与者都从 lane 0 起连续排列，数量为 2 的幂，因此能用 `width = __popc(mask)` 确定分组宽度，从 `width / 2` 开始，并将 `width` 传给 shuffle。4 项只做偏移 2、1 两轮，1 项无需交换。稀疏掩码不能只数 1 来套用这个办法。
+
+[非 2 的幂分支](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L1088) 还有一个容易被总和掩盖的问题。输入 2049 个 1，两个块各 1024 个线程。原代码传 `true`，块和为 `[2048, 1]`。按其他规格的单项跨步方式传 `false`，块和为 `[1025, 1024]`。两者最后都得到 2049，所以验证时还要逐块核对。
+
+### 两种分组怎样合并局部和
+
+用临时程序传入 1～256，设一个块、128 个线程。在 T400 上核对了中间值。两版的线程 100 都读下标 100 和 228，先算得 101 + 229 = 330。
+
+- [第 8 版](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L703) 先把 128 个数写入共享内存。线程 36 在步长 64 时读取线程 100 的值。步长 32 时，线程 4 再读取线程 36 的结果。最后第 0 个 32 线程组共同调用 `cg::reduce`，仅线程 0 写出 32896。
+- [第 9 版](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L784) 的两个组各有 64 个线程。线程 100 属于第 1 组，组内编号 36。线程 0、64 分别写出 12352、20544。块同步后，线程 0 串行相加。组内通信使用的 `scratch` 和存放两个结果的 `sdata` 是两份共享内存。[Cooperative Groups 文档](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/device-callable-apis.html#class-thread-block-tile)
+
+[调度条件](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L825) 为 `threads < 64 && whichKernel == 9`。默认数据量下指定第 9 版，首轮 64 个块各 256 个线程，下一轮只需 32 个线程，实际回退到第 7 版。源码上方英文注释把限制方向写反了。[分组自测](questions.md#归约中的线程和分组)

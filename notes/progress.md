@@ -4,13 +4,15 @@
 
 ## 下次从这里开始
 
-**2026-12-18 · 已注释 [topologyQuery](knowledge.md#按方向查询-gpu-互连)，读到第 1 章末尾。** 先看 [GPU 之间的三项查询](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L74)，再看 [GPU 与主机的原生原子操作支持](../cpp/1_Utilities/topologyQuery/topologyQuery.cu#L100)。已按单卡和双卡推演循环及输出条件，未编译或运行这一例。
+**2026-12-18 · 第 2 章 [reduction](knowledge.md#十种求和归约怎样分工) 已学完。** 最后读到 [multi_warp_cg_reduce](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L735) 中线程 0 合并两个组和并写回。学习者已确认理解。第 0～9 版、主机代码、头文件和构建文件已加中文注释。复习时可用[逐轮图解](../cpp/2_Concepts_and_Techniques/reduction/reduction.html)或[线程 100 自测](questions.md#归约中的线程和分组)。目前没有明确遗留问题。
 
-目前没有明确遗留问题。下一例进入 `2_Concepts_and_Techniques` 的 [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction.cpp#L106)。建议从 [reduce0](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 开始，拿 8 个数看每轮谁和谁相加，最后谁写回块的局部和。再回到 [runTest](../cpp/2_Concepts_and_Techniques/reduction/reduction.cpp#L438) 看如何选择核函数，默认版本是 7。
+下一例是 [scan](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L47)。先拿 `[1, 2, 3, 4]` 对照总和、包含自身的前缀和与排除自身的前缀和，再看 [scan1Exclusive](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L64) 为什么减去 `idata`。回看归约时，留意 [reduce7 的部分 warp 掩码](knowledge.md#从-shuffle-到-redux)。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
 **讲解习惯**　优先回答指定的代码片段。读完整示例时按最容易理解的顺序选入口，多数可以从 `main()` 开始。涉及多个文件或回调时，可以先看数据流和关键对象，再沿一次调用走完，标明从哪里进入、返回到哪里。已讲过的语句简述作用即可。按内容决定是否画图，代码和数值能讲清时就省略。需要离线交互图时，放在对应用例的源码目录，按“示例名.html”命名。源码注释写同目录文件名，笔记用相对链接。
+
+**后续示例**　遇到多版本、跨线程传值等需要反复推演的例子，配同目录的离线 HTML，把课堂算例和源码对应起来。写完注释和笔记后按约定提交到个人学习分支。同步检查原例的代码与说明，发现能核实的问题时先查已有 issue 和 PR，再按需从干净的上游分支单独提英文 PR，保持学习注释独立。
 
 **注释范围**　讲解时跟进了哪些仓库源码，写注释时就一起覆盖对应段落。包括主程序、核函数、实际读过的公共头文件和构建规则。例如从 `vectorAdd.cpp` 进入 `Common/nvrtc_helper.h` 后，调用处写清输入和返回值，辅助函数内解释实现、资源归属和回到主程序的位置。保留原逻辑，按需校正笔记的源码行号，保持示例索引不变。
 
@@ -49,7 +51,8 @@
 | 已讨论、运行并加注释 | [deviceQuery](knowledge.md#从设备属性读懂线程块限制) 区分设备属性、查表得出的核心数和[具体核函数的驻留上限](knowledge.md#一个-sm-能同时放几个块)。[自测](questions.md#设备属性与驻留上限) |
 | 已讨论、运行并加注释 | [deviceQueryDrv](knowledge.md#driver-查询设备与当前上下文) 用 Driver API 逐项查询设备。对照[显存总量和空闲量](knowledge.md#查总量和查空闲量为什么不同)，区分[独立显存与主机内存映射](knowledge.md#独立显存与映射主机内存)。[自测](questions.md#设备句柄与显存查询) |
 | 已阅读并加注释 | [topologyQuery](knowledge.md#按方向查询-gpu-互连) 按源和目标设备区分 P2P 查询方向，核对两处 `atomicSupported` 各自在问哪一条连接。[自测](questions.md#互连方向和原子操作) |
-| 可穿插复习 | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L104) 和 [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过。可对照组内归约和流间依赖再读。 |
+| 已确认理解、运行并加注释 | [reduction](knowledge.md#十种求和归约怎样分工) 跟踪线程、warp 和块的局部和，比较两种 [Cooperative Groups 归约](knowledge.md#两种分组怎样合并局部和)。[图解](../cpp/2_Concepts_and_Techniques/reduction/reduction.html) · [自测](questions.md#归约中的线程和分组) |
+| 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
 
@@ -63,6 +66,8 @@
 | `./build/simpleAttributes/simpleAttributes` | T400 的 `persistingL2CacheMaxSize` 为 0，在[设备检查](../cpp/0_Introduction/simpleAttributes/simpleAttributes.cu#L201)处返回 `EXIT_WAIVED`（2）。核函数未运行，没有实测性能数据。 |
 | `./build/cdpQuadtree/cdpQuadtree` | `Results: OK`。可对照 [35 个点的例子](simpleVoteIntrinsics.md#让一个-warp-分批处理-35-个点)。 |
 | `./build/reduction/reduction -n=65536 -threads=128 -kernel=7` | CPU 和 GPU 结果相同，输出 `Test passed`。 |
+| `./build/reduction/reduction -n=256 -kernel=8`，再改用 `-kernel=9` | 原例随机输入，两次均为 1 个块、128 个线程，CPU 和 GPU 都得到 32454。另用临时程序传入连续整数 1～256，两版都得到 32896。 |
+| [上游修复 PR #479](https://github.com/NVIDIA/cuda-samples/pull/479) 的独立构建 | CUDA 13.2 编译 SM 7.5 和 SM 8.0 目标，在 T400 上核对 459 次启动的各块输出和 45 次原例运行结果，均通过。SM 8.0 只做了编译检查。[问题与验证方式](knowledge.md#原例与上游修复的区别) |
 | `(cd build/simpleDrvRuntime && ./simpleDrvRuntime)` | 找到 `./vectorAdd_kernel64.fatbin`，输出 `Result = PASS`。另用临时副本核对了上下文和四个参数的偏移，复用主上下文也通过校验。 |
 | `(cd build/vectorAddMMAP && ./vectorAddMMAP)` | 设备 0 输出 `VIRTUAL ADDRESS MANAGEMENT SUPPORTED = 1` 和 `Result = PASS`。另用临时副本测得最小粒度 2 MiB，映射后权限由 0 变为授权后的 3。单卡分成两段、元素增至 1048576 的实验也通过校验。 |
 | 在临时构建目录中运行 `./vectorAdd_nvrtc` | 添加注释前，临时补齐 NVRTC 13.2.51 后原例输出 `CUDA kernel launch with 196 blocks of 256 threads` 和 `Test PASSED`。修改临时源码副本做了两次对照，恢复后再次通过。临时依赖和构建目录已清理。 |

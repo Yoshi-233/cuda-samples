@@ -615,10 +615,32 @@ CUDA 13.2 中属性枚举值为 16。设备 0 有 6 个 SM，驱动通过传入�
 
 </details>
 
+## 归约中的线程和分组
+
+一个块有 128 个线程，输入连续整数 1～256。线程 100 在第 8 版把局部和写到哪里？第 9 版里，它属于哪个组，能写组和吗？
+
+<details>
+<summary>区分块内线程号和组内编号</summary>
+
+线程 100 先读下标 100、228，得到 `101 + 229 = 330`。[第 8 版](../cpp/2_Concepts_and_Techniques/reduction/reduction.html#k8) 写入 `sdata[100]`，随后线程 36 算出 `202 + 330 = 532`，再由线程 4 算出 `404 + 532 = 936`。[第 9 版](../cpp/2_Concepts_and_Techniques/reduction/reduction.html#k9) 把块分成两个 64 线程组，线程 100 在第 1 组，组内编号为 36，硬件 lane 编号为 4。写 `sdata[1]` 的是组内编号为 0 的块内线程 64。[推导和实测值](knowledge.md#两种分组怎样合并局部和)
+
+</details>
+
+[第 1 版](../cpp/2_Concepts_and_Techniques/reduction/reduction.html#banks) 用 64 个线程，首轮 `s = 1`。线程 0 和 16 读左操作数时发生冲突吗？切到右操作数呢？
+
+<details>
+<summary>分开看两条读指令</summary>
+
+左边读下标 0 和 32，落到 Bank 0 的两个不同字。右边读下标 1 和 33，落到 Bank 1 的两个不同字。两次都是同一 warp 内的两路冲突。换成第 2 版，线程 0 的两个读地址虽然同在 Bank 0，却属于不同的请求。[按一次请求判断](knowledge.md#按一次请求判断-bank-conflict)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
 | --- | --- |
+| 同一个线程先后读写 Bank 0 会冲突吗？不同 warp 访问同一个 Bank 会排队吗？ | [按一次请求判断 Bank Conflict](knowledge.md#按一次请求判断-bank-conflict) |
+| Shuffle 和 Redux 各做什么？掩码选中 4 个线程会给其他位置补 0 吗？ | [从 Shuffle 到 Redux](knowledge.md#从-shuffle-到-redux) |
 | `cudaMallocManaged` 的数据在哪里？为什么 `cudaMalloc` 要传 `&d_A`？ | [内存分配与指针](knowledge.md#主机内存与显存) |
 | T400 有 2 GiB 独立显存，为什么只显示 1679？`Integrated GPU sharing Host Memory: No` 和主机内存映射的 `Yes` 矛盾吗？ | [对照显存预留量、硬件类型和映射能力](knowledge.md#独立显存与映射主机内存) |
 | 算 `C[39][35]` 时，A、B 两个起点为什么都不为 0？ | [跟踪一个线程](knowledge.md#一个线程怎样算出矩阵乘积) |

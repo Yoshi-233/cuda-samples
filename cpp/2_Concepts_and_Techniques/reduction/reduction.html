@@ -1,0 +1,932 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>并行归约 · CUDA reduction</title>
+<style>
+:root {
+  --page:#f4f6f6; --paper:#fff; --ink:#162c33; --dim:#50646d; --line:#d8e1e4; --soft:#edf2f3;
+  --accent:#00695b; --tint:#e1f3eb; --gold:#984506; --warm:#fff1dd; --blue:#384fa2; --cold:#eaedff;
+  --on:#fff; --wire:#a3b3bd; --dot:#dae2e3; --head:#102e32; --panel:#f8faf9;
+  --code:#143038; --codeInk:#e0f5e9; --faint:#73878e; --shadow:0 3px 12px #1a3b4506;
+  --mono:"SFMono-Regular","Cascadia Code","Liberation Mono",Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){
+ :root{
+  --page:#10191e; --paper:#18252c; --ink:#e2eff3; --dim:#b0c3cb; --line:#334852; --soft:#23353e;
+  --accent:#6ae0bb; --tint:#163f38; --gold:#ffc075; --warm:#493627; --blue:#b6c4ff; --cold:#293657;
+  --on:#0e3029; --wire:#62808c; --dot:#30434c; --head:#eef9fb; --panel:#132128;
+  --code:#0f1c23; --codeInk:#e0f5e9; --faint:#97a9b3; --shadow:none;
+ }
+}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.65 system-ui,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;background:var(--page);color:var(--ink);font-variant-numeric:tabular-nums}
+button,select,input{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;background:var(--paper);min-height:38px;padding:5px 12px;max-width:100%}
+button,select,input[type=range]{cursor:pointer}
+button{font-size:14px;font-weight:550;line-height:1.45}
+button:hover:not(:disabled),select:hover{border-color:var(--accent)}
+button:disabled{opacity:.42;cursor:default}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+a{color:var(--accent);text-underline-offset:3px}
+code,pre,.mono{font-family:var(--mono);font-size:.94em;font-variant-numeric:tabular-nums}
+code{overflow-wrap:anywhere}
+h1,h2,h3,p,pre,figure,ol{margin:0}
+h1,h2,h3{line-height:1.4;color:var(--head)}
+h1{font-size:24px;letter-spacing:.04em}
+h2{font-size:clamp(21px,2.3vw,26px);font-weight:700}
+h3{font-size:17px}
+[hidden]{display:none!important}
+.wrap{width:min(1248px,100%);padding-inline:clamp(14px,3vw,38px);margin:auto}
+header{background:var(--paper);border-bottom:1px solid var(--line)}
+.top,.row,.title,.settings,.switches,.legend,.trace,.playback{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.title,.top{justify-content:space-between}
+.top{min-height:90px;padding-block:14px;gap:16px}
+.identity{gap:14px}
+.logo{display:grid;place-items:center;background:var(--accent);color:var(--on);height:47px;width:47px;border-radius:13px}
+.eyebrow{color:var(--accent);font:650 11px/1.5 var(--mono);letter-spacing:.09em}
+nav{display:flex;gap:4px;border-radius:12px;background:var(--soft);padding:4px}
+nav button{border:1px solid transparent;background:none;color:var(--dim);border-radius:9px;font-weight:600}
+nav button[aria-pressed=true]{color:var(--accent);background:var(--paper);box-shadow:0 1px 4px #12352f16;border-color:var(--line)}
+main{padding-block:24px 34px}
+.layout{display:grid;grid-template-columns:202px minmax(0,1fr);gap:20px;align-items:start}
+.rail{border-radius:16px;padding:15px 10px;background:var(--paper);border:1px solid var(--line);box-shadow:var(--shadow)}
+.label{font-size:12px;font-weight:600;letter-spacing:.035em;color:var(--dim)}
+.rail .label{padding:0 10px 8px}
+.rail button{display:flex;align-items:center;text-align:left;border:1px solid transparent;gap:11px;width:100%;padding:9px 8px;min-height:54px;background:none;color:var(--ink);font-weight:550}
+.rail button+button{margin-top:3px}
+.rail button[aria-pressed=true]{background:var(--tint);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 32%,var(--tint))}
+.rail i,.badge{display:inline-grid;place-items:center;font:600 13px var(--mono);padding:5px;min-width:28px;height:28px;background:var(--soft);color:var(--dim);border-radius:8px}
+.rail [aria-pressed=true] i,.primary{background:var(--accent);color:var(--on);border-color:var(--accent)}
+.rail small{display:block;color:var(--dim);font:12px/1.55 var(--mono);margin-top:2px}
+.mobile-version{display:none}
+.entry,.box{min-width:0}
+.box{background:var(--paper);border:1px solid var(--line);border-radius:16px;overflow:hidden;box-shadow:var(--shadow)}
+.pad{padding:20px 24px}
+.sub,.notes,.hint,figcaption{font-size:14px;color:var(--dim)}
+.sub{margin-top:5px}
+.src{display:inline-flex;font:600 13px var(--mono);text-decoration:none;color:var(--accent);overflow-wrap:anywhere}
+.src:hover{text-decoration:underline}
+.settings{margin-top:14px;gap:10px 18px}
+.settings label{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--dim);flex-wrap:wrap;max-width:100%}
+select,input[type=number]{color:var(--ink);font-size:14px;min-height:34px;padding:4px 8px}
+input[type=number]{width:76px}
+.settings button{min-height:34px;font-size:13px;padding:4px 10px}
+#follow{gap:6px}
+#config{font-size:13px;color:var(--dim)}
+.graph{background-color:var(--panel);background-image:radial-gradient(var(--dot) .7px,transparent .8px);background-size:15px 15px;border-block:1px solid var(--line);padding:14px 24px 12px}
+.stage-title{color:var(--head);font-size:16px;font-weight:650}
+.stage-no{color:var(--accent);font:600 13px var(--mono)}
+.legend{font-size:12px;color:var(--dim);gap:6px 14px}
+.key:before{display:inline-block;content:"";width:9px;height:9px;background:currentColor;border-radius:3px;margin-right:5px}
+.green{color:var(--accent)}.violet{color:var(--blue)}.amber{color:var(--gold)}
+#diagram>svg{display:block;width:100%;margin:auto;max-width:800px;overflow:visible}
+svg text{font-family:var(--mono);font-weight:600;text-anchor:middle;dominant-baseline:central;fill:var(--ink);font-variant-numeric:tabular-nums}
+svg .svglabel{font-family:inherit;font-weight:500;fill:var(--dim)}
+svg .branch{stroke-width:1.6;fill:none;stroke:var(--wire);stroke-linecap:round;stroke-linejoin:round}
+svg .branch.flow{stroke:var(--accent);stroke-width:2.4}
+svg .branch.past{stroke:var(--blue)}
+svg .branch.future{stroke-dasharray:4 5}
+svg .run{stroke-dasharray:5 8;animation:flow 1.2s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-26}}
+@keyframes appear{from{opacity:.86;transform:translateY(-2px)}to{opacity:1;transform:translateY(0)}}
+svg .reveal{animation:appear .28s ease-out}
+.board-caption{font-size:13px;margin:3px 0;text-align:center;color:var(--dim)}
+.playback{background:var(--paper);padding:13px 22px;border-bottom:1px solid var(--line)}
+.playback button{white-space:nowrap}
+.playback input{min-height:24px;flex:1 1 110px;min-width:90px;padding:0;accent-color:var(--accent);margin:0}
+#counter{font:600 13px var(--mono);color:var(--dim)}
+#explain{min-height:100px}
+.details{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px;align-items:start}
+.details>div,.details>section{min-width:0}
+.note{font-size:14px;margin-top:7px;line-height:1.8;overflow-wrap:anywhere}
+.rule{font-weight:650;font-size:17px;line-height:1.45;margin-bottom:3px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;padding:15px 18px;border-radius:11px;background:var(--code);color:var(--codeInk);font-size:13px;tab-size:2}
+.side-note{background:var(--soft);border-radius:10px;padding:13px 16px;font-size:14px}
+.side-note strong{display:block;margin-bottom:3px;color:var(--head)}
+.mem{display:grid;grid-template-columns:repeat(8,1fr);gap:5px;max-width:700px;margin:7px auto 3px}
+.mem>span{font:600 16px var(--mono);text-align:center;padding:4px 0;background:var(--soft);border-radius:7px;border:1px solid var(--line)}
+.mem small{display:block;font:11px var(--mono);color:var(--dim);margin-bottom:3px}
+.mem .used{background:var(--tint);border-color:var(--accent);color:var(--accent)}
+.mem .old{color:var(--faint);font-weight:400}
+.kicker{color:var(--accent);display:inline-block;font-size:13px;font-weight:650;margin-bottom:3px}
+.chapter{max-width:1040px;margin:auto}
+.chapter .box+.box{margin-top:16px}
+.trace{gap:7px;justify-content:center;padding:7px 0}
+.trace button,.switches button{font-size:13px;min-height:33px;padding:6px 10px;line-height:1.25}
+.trace button{font:600 13px var(--mono)}
+.trace button:before{content:attr(data-owner);display:block;font:500 11px var(--mono);color:var(--dim);margin-bottom:3px}
+#maskPanel{margin-top:15px;padding-top:16px;border-top:1px solid var(--line)}
+#maskPanel .switches{gap:6px;margin:10px 0}
+#maskRail{display:grid;grid-template-columns:repeat(32,minmax(0,1fr));gap:2px;margin-top:13px}
+#maskRail span{height:15px;border-radius:3px;background:var(--soft)}
+#maskRail .in{background:var(--blue)}
+#maskRail .me{background:var(--accent)}
+#maskRail .picked{outline:2px solid var(--accent);outline-offset:2px}
+#maskRail .outside{background:var(--gold);outline:2px solid var(--gold);outline-offset:2px}
+#maskRail small{font:11px/2 var(--mono);text-align:center;justify-self:center;color:var(--dim)}
+#maskDetail{font-size:14px;margin:6px 0}
+#maskPanel .note{font-size:13px}
+.trace button[aria-pressed=true],.switches button[aria-pressed=true]{background:var(--tint);border-color:var(--accent);color:var(--accent)}
+.summary{font-family:var(--mono);font-weight:600;color:var(--accent)}
+.callout{padding:11px 15px;background:var(--warm);color:var(--gold);font-size:14px;border-radius:9px;margin-top:12px;overflow-wrap:anywhere}
+.tabsheet{margin-top:16px}
+table{font-size:14px;width:100%;border-collapse:collapse;line-height:1.55}
+th,td{padding:9px 8px;text-align:left;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+th{font-size:13px;color:var(--dim);font-weight:600}
+tbody tr:last-child td{border-bottom:none}
+td:first-child{font-variant-numeric:tabular-nums}
+details{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:12px 18px;margin-top:14px;font-size:14px}
+summary{cursor:pointer;font-weight:600}
+details p{margin:9px 0 3px}
+footer{display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 16px;margin-top:22px;color:var(--dim);font-size:13px;line-height:2}
+footer a{overflow-wrap:anywhere}
+#laneGrid,.bankGrid{display:grid;grid-template-columns:repeat(16, minmax(0,1fr));gap:5px}
+.bankGrid{margin:12px 0}
+#laneGrid button:not(:disabled) small:before{content:"["}#laneGrid button:not(:disabled) small:after{content:"]"}
+#laneGrid button,.bankGrid button{padding:6px 1px;min-width:0;font:600 13px/1.65 var(--mono)}
+#laneGrid button small,.bankGrid button small{display:block;font-size:11px;color:var(--dim);font-weight:400}
+#laneGrid button[aria-pressed=true],.bankGrid button[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:1px}
+.conflict{background:var(--warm);color:var(--gold)}
+.clear{background:var(--tint);color:var(--accent)}
+.broadcast{background:var(--cold);color:var(--blue)}
+.matrix-key{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0 8px;font-size:13px}
+#bankDetail{margin-top:14px}
+#bankCalc{padding:14px 0 4px;font-size:14px;line-height:1.8}
+.stages{display:flex;align-items:stretch;gap:8px;flex-wrap:wrap;padding:18px 0 8px}
+.stages>div{flex:1 1 135px;background:var(--tint);padding:13px 14px;border-radius:10px}
+.stages b{display:block;font:600 25px/1.5 var(--mono);color:var(--accent)}
+.stages small{color:var(--dim);line-height:1.6;font-size:13px;display:block}
+.stages .arrow{font-size:22px;color:var(--accent);align-self:center}
+@media(max-width:990px){
+ .layout{grid-template-columns:170px minmax(0,1fr);gap:12px}
+ .rail{padding-inline:6px}.rail button{gap:7px;padding-left:5px}
+ .rail small{font-size:11px}.pad{padding:18px}.graph{padding-inline:16px}
+ .settings{gap:8px}.playback{padding:12px 16px;gap:7px}
+ .details{grid-template-columns:1fr}
+}
+@media(max-width:790px){
+ .wrap{padding-inline:14px}.top{min-height:0;padding-block:12px}
+ main{padding-top:14px}.layout{display:block}.rail{display:none}
+ .mobile-version{display:flex;gap:8px;align-items:center;margin:0 0 12px}
+ .mobile-version select{flex:1;max-width:100%;padding:8px;min-width:0}
+ .logo{width:40px;height:40px}h1{font-size:22px}
+ #laneGrid,.bankGrid{grid-template-columns:repeat(8,minmax(0,1fr))}
+}
+@media(max-width:620px){
+ .top{gap:12px}nav{width:100%}nav button{flex:1;padding-inline:2px;font-size:13px}
+ .pad{padding:15px}.graph{padding:10px}.title{gap:6px}
+ .legend{gap:7px}.stage-title{font-size:15px}
+ .mem{gap:3px}.mem>span{font-size:14px}
+ .playback{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;padding:10px}
+ .playback input{grid-column:1/3;width:100%}.playback button{padding:8px 4px}
+ #counter{text-align:center}.note,.sub{font-size:14px}
+ .stages{flex-direction:column;gap:3px}.stages>div{flex:auto}.stages .arrow{transform:rotate(90deg);line-height:1}
+ th,td{padding:8px 4px;font-size:12px}
+ .src{font-size:12px}pre{font-size:12px;padding:12px}
+ .settings select{max-width:100%;min-width:0;width:auto}
+ .settings label{max-width:100%}.settings input[type=number]{width:65px}
+}
+@media(max-width:397px){
+ #laneGrid,.bankGrid{gap:4px}
+ #laneGrid button:not(:disabled) small:before,#laneGrid button:not(:disabled) small:after{content:""}
+ .mem>span{font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(pointer:coarse){button,input,select,.settings button,.trace button,.switches button{min-height:44px}}
+</style>
+</head>
+<body>
+<header>
+ <div class="wrap top">
+  <div class="identity row">
+   <div class="logo" aria-hidden="true"><svg width="34" height="34" viewBox="0 0 40 40">
+    <path fill="none" stroke="currentColor" stroke-width="1.7" d="M5 8L10 19 15 8M25 8L30 19 35 8M10 19L20 32 30 19"/>
+    <g fill="currentColor"><circle cx="5" cy="8" r="2.8"/><circle cx="15" cy="8" r="2.8"/><circle cx="25" cy="8" r="2.8"/><circle cx="35" cy="8" r="2.8"/><circle cx="10" cy="19" r="3.4"/><circle cx="30" cy="19" r="3.4"/><circle cx="20" cy="32" r="4"/></g>
+   </svg></div>
+   <div><div class="eyebrow">CUDA SAMPLES / 02 &nbsp; REDUCTION</div><h1>并行归约</h1></div>
+  </div>
+  <nav aria-label="查看不同问题">
+   <button data-page="sum" aria-pressed="true">逐轮求和</button>
+   <button data-page="banks" aria-pressed="false">Bank 访存</button>
+   <button data-page="blocks" aria-pressed="false">多块汇总</button>
+  </nav>
+ </div>
+</header>
+<main class="wrap">
+<section id="sum" class="layout" aria-label="十种求和归约">
+ <aside class="rail" aria-label="实现版本"><div class="label">选择核函数</div><div id="versions"></div></aside>
+ <div class="entry">
+  <label class="mobile-version">核函数<select id="versionSelect"></select></label>
+  <div class="box">
+   <div class="pad">
+    <div class="title"><h2 id="lesson"></h2><a id="source" class="src" href="reduction_kernel.cu"></a></div>
+    <p class="sub" id="idea"></p>
+    <div class="settings">
+     <label id="smallData">输入<select id="data"><option value="8">1 ～ 8</option><option value="7">1 ～ 7，尾项补 0</option><option value="sample">原例的 8 个数</option></select></label>
+     <label id="sixData" hidden>输入<select id="sixCount"><option value="256">1 ～ 256</option><option value="250">1 ～ 250</option></select></label>
+     <label id="sixBlock" hidden>追踪块<select id="block"><option value="0">Block 0</option><option value="1">Block 1</option></select></label>
+     <div id="follow" class="row" hidden>
+      <label>追踪线程 <input type="number" min="0" max="127" value="0" id="thread" aria-describedby="config"></label>
+      <button id="t0">T0</button><button id="t100">T100</button>
+     </div>
+     <span class="mono" id="config"></span>
+    </div>
+   </div>
+   <figure class="graph" aria-labelledby="stage">
+    <div class="title"><div class="row"><span id="stageNo" class="stage-no"></span><strong id="stage" class="stage-title"></strong></div><div id="keys" class="legend"></div></div>
+    <div id="diagram"></div>
+    <div id="slots"></div>
+    <figcaption id="caption" class="board-caption"></figcaption>
+   </figure>
+   <div class="playback">
+    <button id="back" aria-label="上一步">← 上一步</button>
+    <button id="play" class="primary">自动播放</button>
+    <button id="forward" aria-label="下一步">下一步 →</button>
+    <input type="range" min="0" max="3" step="1" value="1" id="step" aria-label="选择阶段">
+    <span id="counter"></span>
+   </div>
+   <div class="pad" id="explain">
+    <div aria-live="polite"><p id="formula" class="rule"></p><p id="why" class="note"></p></div>
+    <div class="details"><pre id="code"></pre><div class="side-note"><strong id="watch"></strong><div id="tip"></div></div></div>
+    <div class="callout" id="warn" hidden></div>
+    <div id="maskPanel" hidden>
+     <h3>最后 4 个局部和 · lane 0 能从谁取值？</h3>
+     <div class="switches" id="offsets" aria-label="选择 shuffle 偏移量">
+      <span class="mono">offset</span>
+      <button data-offset="16">16</button><button data-offset="8">8</button>
+      <button data-offset="4">4</button><button data-offset="2">2</button><button data-offset="1">1</button>
+     </div>
+     <div id="maskRail" aria-hidden="true"></div>
+     <div class="legend"><span class="key green">lane 0</span><span class="key violet">参与的伙伴</span><span class="key amber">来源未参与</span></div>
+     <p id="maskDetail" aria-live="polite"></p>
+     <p class="note">本例中掩码 <code>0x0f</code> 的低 4 位连续置 1。修复提案用 <code>__popc(mask)</code> 数出 4，从 2 开始，传入宽度 4。稀疏掩码不能直接照搬。</p>
+     <table>
+      <thead><tr><th>第 7 版的路径</th><th>最后 4 项怎么加</th></tr></thead>
+      <tbody>
+       <tr><td><a href="reduction_kernel.cu#L97">原例通用循环</a></td><td><code>shfl.sync.down.b32</code> 传值，<code>add.s32</code> 做整数加法。偏移 16、8、4、2、1。</td></tr>
+       <tr><td>PR #479</td><td>只用偏移 2、1，先得到 14400 和 18496，再得到 32896。</td></tr>
+       <tr><td><a href="reduction_kernel.cu#L114">SM 8.0 及以上的 int 特化</a></td><td><code>redux.sync.add.s32</code> 直接按掩码求和，4 个参与者都得到 32896。</td></tr>
+      </tbody>
+     </table>
+     <p class="note">表中指令来自不同编译目标的 PTX。T400 只能实测这里的 SM 7.5 路径。比较速度还要看目标机器上的执行时间。</p>
+    </div>
+   </div>
+  </div>
+  <details><summary>怎么和源码对照</summary>
+   <p>图下的代码摘取当前步骤，并代入这一组参数。完整分支和变量名见对应行号。第 4～9 版可调整线程编号，跟踪这名线程一开始带入的数值。</p>
+   <p>图中 T 是块内线程编号，下标从 0 开始。树上只画通往总和的有效依赖。下方格子保留尚未覆盖的旧值。连续整数用于手算，原程序用 <code>rand()</code> 产生输入。</p>
+   <p>单击核函数名称旁的行号可打开同目录源码。浏览器可能将 .cu 显示为文本或下载文件。在编辑器中用函数名定位更方便。播放时可以用左右方向键进退，用空格暂停。</p>
+   <p>这里按整数演算数据依赖。播放速度与 GPU 时钟无关，图中没有模拟硬件调度。第 7 版会分别标明原示例实测和规范保证。到投票步骤后，可以在下方切换 offset，观察 lane 0 的来源。</p>
+  </details>
+ </div>
+</section>
+<section id="banks" class="chapter" hidden aria-label="Bank 访存">
+ <div class="box">
+  <div class="pad">
+   <div class="title"><h2>同一条读取指令，谁在访问同一个 Bank？</h2><span class="eyebrow">INT32 · 32 BANKS</span></div>
+   <p class="sub">先固定一个 Warp，再看同一次读取。选一个 Bank 可以查到请求它的所有线程。</p>
+   <div class="settings">
+    <label>访问方式<select id="pattern">
+     <option value="pair">第 1 版 · 间隔访问</option><option value="sparse">第 0 版 · 间隔线程</option>
+     <option value="half">第 2 版 · 连续访问</option><option value="reg">第 4 版 · 读伙伴的值</option>
+     <option value="cast">广播 · 全员读下标 0</option>
+    </select></label>
+    <label id="operandLabel">指令<select id="operand"><option value="0">读取左操作数</option><option value="1">读取右操作数</option></select></label>
+    <label id="bankWarpLabel" hidden>执行组<select id="bankWarp"><option value="0">Warp 0</option><option value="1">Warp 1</option></select></label>
+   </div>
+   <div class="matrix-key"><b>线程 T</b><span class="hint">下排为读取的数组下标，点线程可查看它的 Bank</span></div>
+   <div id="laneGrid"></div>
+   <div class="title"><div class="matrix-key"><b>Bank 编号</b><span class="hint">下排为不同 32 位字的数量</span></div>
+    <div class="legend"><span class="key green">一个字</span><span class="key amber">冲突</span><span class="key violet">广播</span></div>
+   </div>
+   <div id="bankGrid" class="bankGrid"></div>
+   <div id="bankDetail" class="side-note" aria-live="polite"></div>
+   <p id="bankCalc"></p>
+  </div>
+ </div>
+ <div class="box pad"><h3>同一个线程先读再写，会冲突吗？</h3>
+  <div class="details"><pre>mySum += sdata[tid + 64];
+sdata[tid] = mySum;</pre>
+  <div class="note">在第 4 版，T0 读 <code>sdata[64]</code>，和自己的寄存器值相加，再写 <code>sdata[0]</code>。两次都用 Bank 0，分别属于读指令和写指令。Warp 0 和 Warp 1 各发自己的请求，也可能竞争带宽。</div></div>
+ </div>
+</section>
+<section id="blocks" class="chapter" hidden aria-label="多块汇总">
+ <div class="box pad">
+  <div class="title"><h2>谁来合并各块的局部和？</h2><a class="src" id="host" href="reduction.cpp">benchmarkReduce</a></div>
+  <p class="sub">选一组启动参数，对照主机循环里的 s。它记录还剩多少个局部和，核函数里的同名变量表示步长。</p>
+  <div class="settings">
+   <label>算例<select id="example"></select></label>
+   <label>收尾方式<select id="finish"><option value="gpu">GPU 归约到 1 项</option><option value="cpu">首轮后交给 CPU</option><option value="64">剩 64 项以内交给 CPU</option></select></label>
+  </div>
+  <div id="counts" class="stages" aria-live="polite"></div>
+  <table><thead><tr><th>执行者</th><th>输入项数</th><th>块数 × 线程</th><th>输出项数</th></tr></thead><tbody id="passes"></tbody></table>
+  <p id="passInfo" class="note"></p><p id="shortTile" class="callout" hidden></p><p id="actual" class="side-note" style="margin-top:14px"></p>
+  <div class="details"><div><div class="kicker">从仓库根目录运行已构建的程序</div><pre id="command"></pre></div><div class="note">图中小数组按连续整数展示。原程序默认使用随机数，运行时对照 <code>Workgroup</code>、块数和 <code>Test passed</code>。如果 GPU 还要继续归约，先把 <code>d_odata</code> 复制到设备临时输入区，再启动下一个核函数。</div></div>
+ </div>
+ <div class="box pad">
+  <h3>100 次计时包含哪些步骤？</h3>
+  <p class="note">每次都从原数组重新开始，计时包括每次启动、轮间的设备拷贝和等待。如果让 CPU 收尾，回读局部和与 CPU 加法也在计时内。默认由 GPU 全部合并完时，只在全部计时结束后取回一个标量。</p>
+  <p class="note">输入拷贝、预热、CPU 参考求和不计入。程序用原数组的字节数除以平均秒数换算有效 GB/s，不能据此推断整张卡所有内存事务的总带宽。</p>
+ </div>
+</section>
+<footer><a href="reduction.cpp">reduction.cpp</a><a href="reduction_kernel.cu">reduction_kernel.cu</a><a href="reduction.h">reduction.h</a><span>本页可离线使用 · 下标从 0 开始</span></footer>
+</main>
+<noscript>逐轮演算需要启用浏览器的 JavaScript。</noscript>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const seq = n => Array.from({length:n}, (_,i)=>i);
+const sumOf = a => a.reduce((sum,x)=>sum+x,0);
+const fmt = x => x.toLocaleString('en-US');
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+const widths = [8,8,8,4,128,128,32,128,128,128];
+const fileLines = [140,188,230,271,331,405,479,575,670,735];
+const versions = [
+ ['reduce0','相邻配对','每轮把两段相邻的和合并。看步长怎样从 1 变成 2、4。'],
+ ['reduce1','连续线程','保留原来的加法配对，把工作集中给连续编号的线程。'],
+ ['reduce2','连续地址','让前半段加后半段。对照归约树的叶子下标和共享内存顺序。'],
+ ['reduce3','每线程两项','第一次加法移到读取全局内存时。4 个线程就能处理 8 个数。'],
+ ['reduce4','Warp 接手','共享内存合并到 64 项，剩下的计算由 Warp 0 完成。'],
+ ['reduce5','展开循环','固定块大小，看看哪些条件在编译时就能确定。'],
+ ['reduce6','跨步累加','每块 32 线程，限制为 2 块。跟踪同一线程怎样反复读取输入。'],
+ ['reduce7','两层归约','先让每个 Warp 交一个局部和，再合并它们。注意最后的参与掩码。'],
+ ['cg_reduce','32 线程组','先用共享内存折半，保留 32 个值，再用 cg::reduce 完成最后一组。'],
+ ['multi_warp_cg_reduce','跨 Warp 分组','两个 64 线程组并行归约，然后由块内线程 0 合并两项。']
+];
+let page='sum',k=0,step=1,t=0,player=null,frameCount=0,selectedBank=0;
+const exampleInputs=[103,198,105,115,81,255,74,236];
+
+const color=s=>'var(--'+s+')';
+const label=(x,y,v,size=14,ink='ink',other='')=>`<text x="${x}" y="${y}" style="fill:${color(ink)};font-size:${size}px" ${other}>${v}</text>`;
+const box=(x,y,w,h,fill,stroke='line',r=8)=>`<rect x="${x-w/2}" y="${y-h/2}" width="${w}" height="${h}" rx="${r}" fill="${color(fill)}" stroke="${color(stroke)}" stroke-width="1.15"/>`;
+const branch=(x,y,u,v,kind='')=>{
+ const mid=(y+v)/2;
+ const route=`M${x},${y} C${x},${mid+5} ${u},${mid-5} ${u},${v}`;
+ return `<path d="${route}" class="branch ${kind}"/>`+
+ (kind==='flow' && player!==null && !reduced.matches?`<path d="${route}" class="branch run" style="stroke:var(--paper)"/>`:'');
+};
+function widthOfGraph(){return Math.max(252,Math.min(800,Math.floor($('diagram').clientWidth)))}
+function graph(w,h,body,desc){
+ $('diagram').innerHTML=`<svg role="img" aria-label="${desc}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">${body}</svg>`;
+}
+function note(formula,why,code,watch,tip,warn=''){
+ for(const [id,value] of Object.entries({formula,why,code,watch,tip,warn})) $(id).textContent=value;
+ $('warn').hidden=!warn;
+}
+function keys(...pairs){
+ $('keys').innerHTML=pairs.map(([color,word])=>`<span class="key ${color}">${word}</span>`).join('');
+}
+function stage(title,caption){
+ $('stage').textContent=title;
+ $('caption').textContent=caption;
+ $('stageNo').textContent=`${step+1} / ${frameCount}`;
+}
+function setCount(count){
+ frameCount=count;
+ step=Math.max(0,Math.min(step,count-1));
+ $('step').max=count-1;$('step').value=step;
+ $('counter').textContent=step===count-1?'已完成':`还剩 ${count-1-step} 步`;
+ $('back').disabled=step===0;$('forward').disabled=step===count-1;
+}
+function small(){
+ setCount(4);
+ const data=$('data').value;
+ const input=data==='sample'?exampleInputs:seq(8).map(i=>i<Number(data)?i+1:0);
+ const folded=k>=2;
+ // 按叶子在树中的位置排序。每个节点仍保留实际下标，用它还原共享内存。
+ const ids=folded?[0,4,2,6,1,5,3,7]:seq(8);
+ const tree=[ids.map(i=>({i,v:input[i]}))];
+ const mem=input.slice();
+ for(let level=1;level<=3;level++){
+   const prev=tree.at(-1),next=[];
+   for(let i=0;i<prev.length;i+=2){
+     const a=prev[i],b=prev[i+1],v=a.v+b.v,tid=k===1?a.i/(2**level):a.i;
+     next.push({i:a.i,v,tid,a,b});
+     if(level<=step)mem[a.i]=v;
+   }
+   tree.push(next);
+ }
+ const active=tree[step],s=step===0?0:folded?8>>step:1<<(step-1);
+ const load=k===3 && step===1;
+ const total=tree[3][0].v;
+ const actualMem=step>0&&k===3?mem.slice(0,4):mem;
+ const top=step===0?'装载输入':load?'读两项，先加再存':`第 ${step} 轮  ·  s = ${s}`;
+ const source=step===0&&k===3?'g_idata':'sdata';
+ const written=active.map(x=>x.i);
+ stage(top,step===0?`${source} 按原下标排列。${folded?'上方叶子按加法配对重排，A[i] 标明原位置。':'A[i] 为输入元素。'}`:
+   `sdata 按实际下标排列。高亮本轮有效值，浅色旧值已退出计算。`);
+ $('config').textContent=`1 块 × ${widths[k]} 线程 · int`;
+ keys(['violet','已完成'],['green','当前结果']);
+ const w=widthOfGraph(),compact=w<435,dy=compact?68:66,firstY=43;
+ let paths='',nodes='';
+ tree.forEach((row,level)=>{
+   const y=firstY+dy*level,slot=w/row.length,nw=Math.min(slot-(compact?4:10),level===0?64:level===3?124:99);
+   const h=level===0?30:39;
+   row.forEach((d,j)=>{
+     const x=slot*(j+.5),now=level===step,past=level<step;
+     const kind=now?'flow':past?'past':'future';
+     const fill=now?'accent':past?'cold':'paper',edge=now?'accent':past?'blue':'line';
+     const ink=now?'on':past?'blue':'faint';
+     if(level){
+       const py=y-dy+(level===1?15:19.5);
+       paths+=branch(x-slot/4,py,x,y-h/2,kind)+branch(x+slot/4,py,x,y-h/2,kind);
+     }
+     let content=box(x,y,nw,h,fill,edge,level===0?7:9);
+     if(level===0){
+       content+=label(x,y-27,`A[${d.i}]`,compact?10:12,'dim');
+       if(d.v===0)content+=label(x,y,'+0',13,ink);
+       else content+=label(x,y,d.v,compact?12:16,ink);
+     }else{
+       content+=label(x,y-7,d.v,compact?15:17,ink);
+       content+=label(x,y+9,compact?`T${d.tid}`:`T${d.tid} → [${d.i}]`,11,ink);
+     }
+     nodes+=`<g class="${now?'reveal':''}">${content}</g>`;
+   });
+ });
+ const summary=step===0?`输入  ${input.join('，')}`:active.map(d=>`T${d.tid} 把 ${d.a.v} 加 ${d.b.v} 得到 ${d.v}`).join('。');
+ graph(w,firstY+3*dy+33,paths+nodes,summary);
+ $('slots').innerHTML=`<div class="mem" style="grid-template-columns:repeat(${actualMem.length},1fr)">${actualMem.map((v,i)=>
+   `<span class="${written.includes(i)?'used':'old'}"><small>[${i}]</small>${v}</span>`).join('')}</div>`;
+ const explanation=[
+   ['为什么每轮都要等待？','有的线程这轮只参加同步。T0 在第二轮读取 [2] 时，必须看到 T2 在第一轮写回的和。否则可能读到旧值。'],
+   ['T1 不再固定更新 [1]','第一轮 T1 写 [2]，第二轮写 [4]。相邻线程的访问地址有间隔。换到 64 个线程，在 Bank 访存页查看为什么会冲突。'],
+   ['分两次看地址','第一轮 T0～T3 先读 0～3，另一条指令再读 4～7。每一条读指令中，相邻线程访问连续位置。'],
+   ['少一次块同步','T0～T3 各读两个输入，先在私有变量中相加。写共享内存后才需要等伙伴。若只有 7 项，T3 的第二项越界，直接保留第一项。']
+ ][k];
+ const code=[
+   'if (tid % (2*s) == 0)\n    sdata[tid] += sdata[tid+s];\ncg::sync(cta);',
+   'int index = 2 * s * tid;\nif (index < blockDim.x)\n    sdata[index] += sdata[index+s];',
+   'if (tid < s)\n    sdata[tid] += sdata[tid+s];\ncg::sync(cta);',
+   'if (tid < s)\n    sdata[tid] = mySum =\n        mySum + sdata[tid+s];'
+ ][k];
+ const intro=data==='sample'?'这是一次原程序运行时生成的输入。不同环境的随机数可能不同。':data==='7'?'第 8 项不存在。图里用 +0 表示它对和的贡献，线程不会去读越界地址。':'下标从 0 开始。沿树向下，每个节点显示局部和与负责相加的线程 T。';
+ if(!step){
+   note(k===3?'4 个线程各自负责一对输入':'8 个线程各自负责一个位置',intro,
+     k===3?'i = blockIdx.x * (blockDim.x * 2) + tid;':'sdata[tid] = i < n ? g_idata[i] : 0;\ncg::sync(cta);',...explanation);
+ }else{
+   const formulas=active.map(d=>`${d.a.v} + ${d.b.v} = ${d.v}`);
+   const info=active.map(d=>`T${d.tid} 写 [${d.i}]`).join('，');
+   const msg=step===3?`T0 把 ${total} 写入 g_odata[0]。这次只有一个块。若有多个块，切到“多块汇总”看下一次启动。`:
+    `${info}。${load?'下标相距 4 的两项从全局内存直接读入。':'全块同步后，下一轮才读取这些局部和。'}`;
+   note(formulas.join('　·　'),msg,
+    load?'mySum = i < n ? g_idata[i] : 0;\nif (i + 4 < n) mySum += g_idata[i+4];\nsdata[tid] = mySum;':code,...explanation);
+ }
+}
+
+// 大块示例沿着某个输入的贡献走。owner 可以更换，物理线程的 tid 始终不变。
+// 一个输入节点用 [名称, 数值, 起始线程号, 包含的线程数] 表示，图上的每个小格是一个线程。
+function traceGraph(frames){
+ setCount(frames.length);
+ const f=frames[step],w=widthOfGraph(),compact=w<440,cx=w/2,span=Math.min(w,630);
+ const pitch=span/f.args.length,nw=Math.min(pitch-8,174),groups=widths[k]/32;
+ const origin=(w-span)/2,gridLeft=origin+(compact?29:57),gap=(span-(compact?33:61))/32;
+ const top=182,dy=compact?17:18;
+ keys(['violet','本步输入'],['green','接手线程']);
+ stage(f.title,`追踪 T${t} 的贡献。每行 32 格是一个 Warp，绿色标出本步结果的代表线程。点数值可跳到对应步骤。`);
+ let wires='',nodes='';
+ f.args.forEach(([name,v],j)=>{
+   const x=origin+pitch*(j+.5);
+   if(!f.move||j===f.focus)wires+=branch(x,66,cx,102,'flow');
+   const ink=j===f.focus?'blue':'dim';
+   nodes+=box(x,39,nw,54,j===f.focus?'cold':'paper',j===f.focus?'blue':'line',9);
+   nodes+=label(x,28,name,compact?11:13,ink)+label(x,49,v,compact?16:20,ink);
+ });
+ const result=box(cx,129,Math.min(198,span-14),54,'accent','accent',10)+
+  label(cx,119,f.target,13,'on')+label(cx,140,fmt(f.value),20,'on');
+ const mark=box(cx,85,24,24,'paper','accent',12)+label(cx,85,f.move?'↓':'+',18,'accent');
+ let grid='';
+ for(let g=0;g<groups;g++){
+   const y=top+g*dy;
+   grid+=label(gridLeft-(compact?18:30),y,compact?'W'+g:'Warp '+g,11,'dim');
+   for(let lane=0;lane<32;lane++){
+     const tid=32*g+lane,owner=tid===f.owner;
+     const inArg=f.args.some(([,v,start,count=1])=>tid>=start&&tid<start+count);
+     const fill=owner?'accent':inArg?'blue':'soft';
+     const x=gridLeft+gap*(lane+.5);
+     grid+=`<g><title>T${tid} · lane ${lane}</title>${box(x,y,gap*.76,11,fill,owner||inArg?fill:'line',2)}</g>`;
+   }
+ }
+ for(const i of [0,8,16,24,31]) grid+=label(gridLeft+gap*(i+.5),top+groups*dy+3,i,11,'dim');
+ graph(w,top+groups*dy+16,wires+nodes+mark+`<g class="reveal">${result}</g>`+grid,`${f.title}。${f.formula}。${f.target}`);
+ const buttons=frames.map((item,i)=>`<button data-j="${i}" data-owner="T${item.owner}" aria-label="第 ${i+1} 步，${item.title}，T${item.owner} 的结果为 ${item.value}" aria-pressed="${i===step}">${fmt(item.value)}</button>`);
+ const focus=document.activeElement?.dataset?.j;
+ $('slots').innerHTML=`<div class="trace">${buttons.join('<span class="hint" aria-hidden="true">›</span>')}</div>`;
+ if(focus!==undefined)$('slots').querySelector(`[data-j="${focus}"]`)?.focus({preventScroll:true});
+ note(f.formula,f.why,f.code,f.watch,f.tip,f.warn);
+}
+
+function big(){
+ const frames=[],b=k===6?Number($('block').value):0,n=k===6?Number($('sixCount').value):256;
+ const warp=t>>5,group=t>>6;
+ $('config').textContent=`${k===6?2:1} 块 × ${widths[k]} 线程 · 1 ～ ${n}`;
+ // 图中一帧只合并不重叠的加数。对库函数只拆解数学关系，不指定库内部的指令顺序。
+ function add(title,args,focus,owner,target,why,code,watch,tip,warn=''){
+   const values=args.map(a=>a[1]),value=sumOf(values);
+   const formula=`${values.join(' + ')} = ${value}`;
+   frames.push({title,args,focus,owner,target,why,code,watch,tip,warn,formula,value});
+ }
+ const vals=seq(128).map(i=>130+2*i);
+ const warps=seq(4).map(i=>sumOf(vals.slice(i*32,i*32+32)));
+ const groups=[warps[0]+warps[1],warps[2]+warps[3]];
+ const warn7='原例的通用循环从 offset = 16 开始。只有低 4 位参与时，lane 0 依次读取未参与的 lane 16、8、4，CUDA 没有规定返回值。T400 上一次观测到三个 0，换编译器或设备不能依赖这一点。图中最后两轮按有效宽度 4 推导。';
+ // 每次保留前半段。shuffle 中高编号 lane 也会运行指令，这里只追踪最终被 lane 0 用到的部分。
+ function shuffle(values,current,base,last,partial=false){
+   for(let distance=values.length/2;distance>=1;distance/=2){
+     const left=current%distance,right=left+distance,a=base+left,c=base+right;
+     const done=distance===1,write=done&&last;
+     const action=write?`T0 把块和写进 g_odata[${b}]。`:done?`T${a} 是本 Warp 的 lane 0，负责写 sdata[${warp}]。`:'下轮使用本轮更新后的值。';
+     const outcome=write?`T0 → g_odata[${b}]`:done?`T${a} → sdata[${warp}]`:`T${a} · mySum`;
+     const stem=k===7?'__shfl_down_sync(mask, mySum, offset)':'tile32.shfl_down(mySum, offset)';
+     const code=partial?'// PR #479 的有效宽度为 4，offset 取 2、1\nmySum += __shfl_down_sync(mask, mySum, offset, 4);':
+       k===7?`mySum += ${stem};`:`mySum += ${stem};`;
+     add(`${partial?'合并 4 个 Warp 的和':'Warp '+(base>>5)+' 内传值'} · offset = ${distance}`,
+       [[`T${a}`,values[left],a],[`T${c}`,values[right],c]],Number(current===right),a,outcome,
+       `T${a} 保留自己的 ${values[left]}，从同一 Warp 的 lane ${right} 取来 ${values[right]}。${action}`,code,
+       k===7?'Shuffle 和 Redux 在哪一步不同？':'为什么这里没有块同步？',
+       k===7?'T400 的目标是 SM 7.5。每轮 shuffle 传值，加法另做。为 SM 8.0 及以上目标编译时，第 7 版的 int 特化可用 __reduce_add_sync 直接求参与者的和。':
+       '每个参与线程都调用同一轮 shuffle，直接取本组伙伴的寄存器值。只画通向 lane 0 的有效和，不能据此让其他组员提前退出。',partial?warn7:'');
+     values=seq(distance).map(i=>values[i]+values[i+distance]);
+     current=left;
+   }
+ }
+ if(k===6){
+   const paired=n===256,stride=paired?128:64;
+   function reads(tid,block){
+     const batches=[];
+     for(let i=block*(paired?64:32)+tid;i<n;i+=stride){
+       batches.push(paired&&i+32<n?[i,i+32]:[i]);
+     }
+     return batches;
+   }
+   const blockValues=block=>seq(32).map(i=>sumOf(reads(i,block).flat().map(j=>j+1)));
+   const visits=reads(t,b);
+   let total=0;
+   visits.forEach((indices,j)=>{
+     const args=[['mySum',total,t],...indices.map(i=>[`A[${i}]`,i+1,t])];
+     total=sumOf(args.map(a=>a[1]));
+     const end=j===visits.length-1,next=indices[0]+stride;
+     add(`块 ${b} · 第 ${j+1} 次装载`,args,0,t,end?`T${t} → sdata[${t}]`:`T${t} · mySum`,
+       `T${t} 读下标 ${indices.join(' 和 ')}，再令 i = ${indices[0]} + ${stride} = ${next}。`+
+       (end?`此时 i ≥ ${n}，结束循环。每个线程写入自己的值并参加块同步。`:`还没有走到 ${n}，下一步继续由 T${t} 读取。`),
+       paired?'mySum += g_idata[i];\nif (i + 32 < n) mySum += g_idata[i+32];\ni += 128;':'mySum += g_idata[i];\ni += 64;',
+       paired?'两块怎样覆盖 256 个数？':'输入长度影响哪条路径？',
+       paired?'块 0 取下标 0～63 和 128～191。块 1 取 64～127 和 192～255。每次两个块共前进 128 项。':
+       '250 不是 2 的幂。主机选择单项跨步路径，2 × 32 = 64。选块 1 的 T31，只有 63、127、191 三次读取，255 已越界。');
+   });
+   shuffle(blockValues(b),t,0,true);
+   const totals=[0,1].map(i=>sumOf(blockValues(i)));
+   frames.at(-1).tip=`两个块分别写出 ${totals.join(' 和 ')}。这个小例子用 -cpufinal 让 CPU 把两项加成 ${sumOf(totals)}。当前图停在块 ${b} 的写回，换块可看另一个局部和。`;
+   frames.at(-1).watch='两个块最后怎样合并？';
+   traceGraph(frames);
+   return;
+ }
+ const stored=[4,5,8].includes(k);
+ add('从输入数组读两项',[[`A[${t}]`,t+1,t],[`A[${128+t}]`,129+t,t]],0,t,
+   stored?`T${t} → sdata[${t}]`:`T${t} · ${k===9?'threadVal':'mySum'}`,
+   `T${t} 在 Warp ${warp} 中，lane 编号是 ${t%32}。输入从 1 开始，下标从 0 开始。`+
+   (stored?'各线程先把私有的局部和写入共享内存。':'当前的值还在各线程的私有变量中。'),
+   k===8?'while (i < n) {\n    threadVal += g_idata[i];\n    i += indexStride;\n}\nsdata[threadRank] = threadVal;':
+   k===9?'threadVal += g_idata[i];\nif (i + 128 < n) threadVal += g_idata[i+128];':
+   k===7?'mySum += g_idata[i];\nif (i + 128 < n) mySum += g_idata[i+128];':
+         'T mySum = (i < n) ? g_idata[i] : 0;\nif (i + 128 < n) mySum += g_idata[i+128];\nsdata[tid] = mySum;',
+   '这里为何都读到相距 128 的两项？',
+   '本例只有一个块。第 8 版每次读一项，循环步长是 128。其余几版一次读一对，相距恰好也为 128。换成两个块后会看到不同的分工。');
+
+
+ if(k===4 || k===5 || k===8){
+   let values=vals,current=t;
+   for(const s of [64,32]){
+     const i=current%s,j=i+s,write=k===8||s===64;
+     const partner=`sdata[${j}]`;
+     let code,watch,tip;
+     if(k===8){
+       code='cta.sync();\nif (threadRank < ctaIndex) {\n    threadVal += sdata[threadRank+ctaIndex];\n    sdata[threadRank] = threadVal;\n}';
+       watch='循环里的等号有什么用？';
+       tip='第 8 版用 ctaIndex >= 32，步长 64、32 都在循环内执行。每次开始读取前，全块先等待上一次的写回。ctaSteps 虽然也右移，实际控制循环的是 ctaIndex。';
+     }else if(s===32){
+       code='if (cta.thread_rank() < 32) {\n    if (blockSize >= 64)\n        mySum += sdata[tid+32];\n    // 接下来是 5 轮 shuffle\n}';
+       watch='为什么在这里单独加 32？';
+       tip='上一轮还剩 64 个有效值。Warp 0 需要读 Warp 1 的 32 项。上一步的块同步保证它们已就绪。之后只在 Warp 0 内交换数据。';
+     }else if(k===4){
+       code='for (int s = 64; s > 32; s >>= 1) {\n    if (tid < s)\n        sdata[tid] = mySum = mySum + sdata[tid+s];\n    cg::sync(cta);\n}';
+       watch='两个地址属于同一个 Bank，会冲突吗？';
+       tip=`T${i} 读下标 ${j}，写下标 ${i}，两者都在 Bank ${i%32}。读和写分属两条指令。切换到“Bank 访存”查看同一条指令的所有读地址。`;
+     }else{
+       code='if ((blockSize >= 128) && (tid < 64)) {\n    sdata[tid] = mySum = mySum + sdata[tid+64];\n}\ncg::sync(cta);';
+       watch='和第 4 版算出来的一样，改了什么？';
+       tip='模板参数 blockSize = 128 在编译时已知。所以跳过偏移 256、128 的两段加法。这里偏移 64 个 int，地址相差 256 字节。源码里 if 外的屏障仍需留意。';
+     }
+     const action=write?`存回 sdata[${i}]。`:'将结果留在 mySum 中。';
+     add(`${write?'共享内存折半':'Warp 0 接手'} · ${k===8?'ctaIndex':'s'} = ${s}`,
+       [[`T${i}`,values[i],i],[partner,values[j],j]],Number(current===j),i,
+       write?`T${i} → sdata[${i}]`:`T${i} · mySum`,
+       `T${i} 用自己的 ${values[i]}，加上 T${j} 写入 ${partner} 的 ${values[j]}，${action}`+
+       (current===j?`从这一步起，沿 T${i} 继续追踪 T${t} 的贡献。`:`仍由 T${i} 负责这部分和。`),code,watch,tip);
+     values=seq(s).map(x=>values[x]+values[x+s]);
+     current=i;
+   }
+   if(k===8){
+     const args=seq(4).map(i=>[`T${8*i}–${8*i+7}`,sumOf(values.slice(i*8,i*8+8)),i*8,8]);
+     add('第 0 组 · cg::reduce',args,current>>3,0,'T0 → g_odata[0]',
+       `T${current} 带着 ${values[current]} 参加最后的归约。T0～T31 的值为 904、912、…、1152。每个组员得到 32896，只有 T0 写回。`,
+       'cta.sync();\nif (tile.meta_group_rank() == 0)\n    threadVal = cg_reduce_n(threadVal, tile);',
+       '为什么图上分成四段？','这里每 8 项列一个小计，方便心算。代码把 32 个线程作为一整组传给 cg::reduce，实际的指令和合并顺序由库、类型与目标架构决定。');
+   }else{
+     shuffle(values,current,0,true);
+   }
+ }else if(k===7){
+   shuffle(vals.slice(warp*32,warp*32+32),t%32,warp*32,false);
+   const args=warps.map((v,i)=>[`W${i}`,v,i*32]);
+   // 这一步只搬运 4 个局部和。保留所追踪的那一项，待下一步才开始加法。
+   add('块同步后投票 · 0x0f',[[`sdata[${warp}]`,warps[warp],warp*32]],0,warp,`T${warp} · mySum`,
+     `四个 Warp 的 lane 0 分别写下 ${warps.join('、')}。全块同步后，Warp 0 的 T0～T3 各接手一项。T${warp} 读到 T${warp*32} 写的 ${warps[warp]}。`,
+     '__syncthreads();\nunsigned bits = __ballot_sync(mask, tid < 4);\nif (tid < 4) mySum = sdata[tid];',
+     '掩码是参与者名单','128 个线程组成 4 个 Warp。每个 Warp 各自投票，Warp 0 的低 4 位为 1，另外三个 Warp 得到 0。原例这里的隐患见下方。',warn7);
+   Object.assign(frames.at(-1),{args,focus:warp,move:true,formula:`sdata[${warp}] → T${warp}，值为 ${warps[warp]}`});
+   shuffle(warps,warp,0,true,true);
+ }else if(k===9){
+   const first=group*64,w=group*2;
+   add(`第 ${group} 组 · 64 线程一起求和`,
+     [[`Warp ${w}`,warps[w],first,32],[`Warp ${w+1}`,warps[w+1],first+32,32]],warp%2,first,`T${first} → sdata[${group}]`,
+     `T${t} 位于第 ${group} 组，组内编号 ${t%64}，硬件 lane 编号 ${t%32}。该组每个成员都得到 ${groups[group]}。组内编号为 0 的 T${first} 将它写入 sdata[${group}]。`,
+     'threadVal = cg_reduce_n(threadVal, multiWarpTile);\nif (multiWarpTile.thread_rank() == 0)\n    sdata[multiWarpTile.meta_group_rank()] = threadVal;',
+     '组内编号与 lane 编号','一个 64 线程组跨两个 Warp，每个 Warp 仍有 32 个 lane。图中按两个 Warp 列出小计，库负责内部通信。scratch 给库临时使用，sdata 存最终的两个组和。');
+   add('块同步 · T0 合并两组',groups.map((v,i)=>[`sdata[${i}]`,v,i*64]),group,0,'T0 → g_odata[0]',
+     'T0 和 T64 都写完后，T0 才能安全地读两个位置。T0 先从 0 加到 12352，再加 20544，得到块和 32896。',
+     'cg::sync(cta);\nif (threadIdx.x == 0) {\n    threadVal = 0;\n    for (int i = 0; i < 2; i++)\n        threadVal += sdata[i];\n    g_odata[0] = threadVal;\n}',
+     '最后两项谁在加？','两组各自并行求和。最后只剩两个数，T0 在循环中串行相加。仅做组内同步无法保证 T0 读到另一组 T64 写好的结果。');
+ }
+ traceGraph(frames);
+}
+
+
+// 只比较同一个 warp 的一次标量读取，int 占 4 字节，假定数组起点落在 Bank 0。
+function banks(reset=false){
+ const mode=$('pattern').value;
+ const multi=mode==='sparse'||mode==='reg';
+ $('operandLabel').hidden=mode==='reg'||mode==='cast';
+ $('bankWarpLabel').hidden=!multi;
+ const warpId=multi?Number($('bankWarp').value):0;
+ const side=Number($('operand').value);
+ const requests=seq(32).map(lane=>{
+   const tid=warpId*32+lane;
+   let i;
+   switch(mode){
+     case 'pair': i=2*tid+side; break;
+     case 'sparse': if(tid%2)return {tid}; i=tid+side; break;
+     case 'half': i=tid+side*32; break;
+     case 'reg': i=tid+64; break;
+     case 'cast': i=0; break;
+   }
+   return {tid,i,bank:i%32};
+ });
+ const groups=seq(32).map(b=>requests.filter(r=>r.bank===b));
+ if(reset)selectedBank=requests[0].bank;
+ const words=groups.map(req=>new Set(req.map(r=>r.i)).size);
+ const modeOf=b=>words[b]>1?'conflict':groups[b].length>1?'broadcast':words[b]?'clear':'';
+ const active=groups[selectedBank],count=words[selectedBank];
+ const focus=document.activeElement?.dataset?.tid;
+ const focusBank=document.activeElement?.dataset?.bank;
+ $('laneGrid').innerHTML=requests.map(({tid,i,bank})=>i===undefined?
+  `<button disabled aria-label="T${tid} 本轮不参与读取">${tid}<small>—</small></button>`:
+  `<button class="${modeOf(bank)}" data-tid="${tid}" data-bank="${bank}" aria-pressed="${bank===selectedBank}" aria-label="T${tid} 读下标 ${i}，Bank ${bank}">${tid}<small>${i}</small></button>`).join('');
+ $('bankGrid').innerHTML=groups.map((_,bank)=>
+  `<button data-bank="${bank}" class="${modeOf(bank)}" aria-pressed="${bank===selectedBank}" aria-label="Bank ${bank}，${words[bank]} 个不同的字">${bank}<small>${words[bank]}</small></button>`).join('');
+ if(focus!==undefined)$('laneGrid').querySelector(`[data-tid="${focus}"]`)?.focus({preventScroll:true});
+ else if(focusBank!==undefined)$('bankGrid').querySelector(`[data-bank="${focusBank}"]`)?.focus({preventScroll:true});
+ const reads=active.length===32?'T0～T31 都读 sdata[0]':active.map(r=>`T${r.tid} 读 sdata[${r.i}]`).join('，');
+ const detail=active.length===0?'这条指令没有线程访问这里。':count>1?
+   `${reads}。${active.map(r=>r.i+' % 32 = '+selectedBank).join('，')}。同一个 Bank 的不同字，发生 ${count} 路冲突。`:
+   active.length>1?`${reads}。只有一个 32 位字，可以广播给所有请求它的线程。`:
+   `${reads}。${active[0].i} % 32 = ${selectedBank}。这条指令只有一个线程读这个 Bank。`;
+ $('bankDetail').innerHTML=`<strong>Warp ${warpId} · Bank ${selectedBank} · ${active.length} 个请求，${count} 个不同的字</strong>${detail}`;
+ const explanation={
+   pair:'64 线程，s = 1。T0～T31 计算 index = 2 × tid，集中访问 16 个 Bank。改读右操作数会整体右移一项，冲突仍在。',
+   sparse:'64 线程，s = 1。只有偶数编号线程参与。切换 Warp 0 和 Warp 1 看下标 0、32。两次请求分属不同 Warp，可能竞争带宽，但不会合并成一次两路冲突。',
+   half:'64 线程，s = 32。T0～T31 读左边的 0～31，另一条指令读右边的 32～63。对同一个线程，两项可以落在同一个 Bank。',
+   reg:'128 线程，s = 64。左边是私有的 mySum。Warp 0 的 32 个线程只需读 64～95，Warp 1 读 96～127。计算结束后，各线程再写 sdata[tid]。',
+   cast:'作为对照，让一个 Warp 的 32 个线程都读下标 0。这种广播适用于读取。多个线程写同一位置，还需要另行判断是否存在写入竞争。'
+ };
+ $('bankCalc').textContent=explanation[mode]+` 以 int 为例，假设数组从 Bank 0 开始，Bank = 下标 % 32。本条指令有 ${words.filter(n=>n>1).length} 个 Bank 发生冲突。`;
+}
+
+
+// 参数均对应 getNumBlocksAndThreads 的常规分支，未触发设备网格上限。
+// 小算例先按源文件的下标分工重新计算首轮的块和，默认规模只计算项数。
+const cases=[
+ [0,16,8,64,'0 · 16 项分给两块','每块 8 项。块 0 累加 1～8，块 1 累加 9～16。'],
+ [0,13,8,64,'0 · 13 项有尾块','块 1 的 T0～T4 读 9～13，另三个线程补 0。'],
+ [5,256,32,2,'5 · 32 线程，连续分块','第 5 版忽略 maxBlocks，每块处理连续 64 项，首轮仍有 4 块。'],
+ [6,256,32,2,'6 · 32 线程，跨步两次','第 6 版将块数限制为 2。块 0 读下标 0～63、128～191，块 1 补齐其余位置。'],
+ [6,250,32,2,'6 · 250 项，单项跨步','输入长度为 250，每次取一项，两个块一起跨 64 项。块 1 最后一次只读 26 项。'],
+ [8,256,64,64,'8 · 64 线程，单项跨步','每次取一项，步长是两个块的 128 个线程。块 0 读 1～64 和 129～192。'],
+ [9,256,64,64,'9 · 64 线程，成对读取','每次取两项，块 0 处理 1～128。这个配置若继续用 GPU，下一次启动会回退到第 7 版。'],
+ ...[5,6,7,8,9].map(v=>[v,2**24,256,64,`${v} · 默认规模 2²⁴ 项`,
+   v===5?'每块最多处理 512 项。首轮有 32,768 个局部和，下一轮仍要用 64 块。':
+   '首轮估算需要 32,768 块，maxBlocks 将块数限制为 64。每个线程在首轮共处理 1,024 项。'])
+];
+const pow2ceil=x=>2**Math.ceil(Math.log2(x));
+function launchShape(v,n,maxThreads,limit){
+ const items=v<3?1:2;
+ const threads=Math.min(maxThreads,pow2ceil(Math.ceil(n/items)));
+ const blocks=Math.ceil(n/(threads*items));
+ return {threads,blocks:v>=6?Math.min(limit,blocks):blocks,kernel:v===9&&threads<64?7:v};
+}
+function blockSums(v,n,threads,blocks){
+ const items=v<3||v===8||(v>=6&&(n&(n-1))!==0)?1:2;
+ const span=threads*items;
+ return seq(blocks).map(b=>{
+   let sum=0;
+   for(let start=b*span;start<n;start+=blocks*span){
+     for(let j=start;j<Math.min(start+span,n);j++)sum+=j+1;
+   }
+   return sum;
+ });
+}
+function blocks(){
+ const [v,n,limit,maxBlocks,title,why]=cases[Number($('example').value)];
+ const finish=$('finish').value,threshold=finish==='64'?64:1;
+ const rows=[],chain=[['原始输入',n]];
+ let s=n,first,shortTile=false,uses7=false;
+ do{
+   const plan=launchShape(v,s,limit,maxBlocks);
+   const {threads,blocks,kernel}=plan;
+   if(!first)first=plan;
+   if(threads<32&&[5,6,8].includes(kernel))shortTile=true;
+   if(kernel===7)uses7=true;
+   rows.push([`GPU · 第 ${kernel} 版`,fmt(s),`${fmt(blocks)} × ${threads}`,fmt(blocks)]);
+   s=blocks;
+   chain.push([`第 ${rows.length} 次启动`,s]);
+ }while(finish!=='cpu'&&s>threshold);
+ if(s>1){
+   rows.push(['CPU',fmt(s),'—',1]);
+   chain.push(['CPU 合并',1]);
+ }
+ $('counts').innerHTML=chain.map(([name,count])=>`<div><small>${name}</small><b>${fmt(count)}</b><small>${count===1?'个最终结果':'项'}</small></div>`).join('<span class="arrow" aria-hidden="true">→</span>');
+ $('passes').innerHTML=rows.map(row=>`<tr>${row.map(v=>`<td>${v}</td>`).join('')}</tr>`).join('');
+ let extra='';
+ $('shortTile').hidden=!shortTile&&!uses7;
+ $('shortTile').textContent=shortTile?
+   '表格按主机代码推算。最后一次启动不足 32 个线程，无法组成源码中的完整 32 线程组。用这个小算例核对数值时，建议改选“首轮后交给 CPU”。':
+   '这里会调用第 7 版。表格只计算启动规模。原例的通用 shuffle 路径在某些掩码下可能读到未参与的 lane，详见“逐轮求和”第 7 版的投票步骤。';
+ if(v===9&&uses7)extra=' 最后一次启动每块不足 64 线程，主机在 reduce() 中把第 9 版改成第 7 版。';
+ $('passInfo').textContent=why+extra;
+ let memo='';
+ if(n<=256){
+   const totals=blockSums(v,n,first.threads,first.blocks);
+   memo=`手算输入 1～${n}。首轮 d_odata = [${totals.join(', ')}]，最后得到 ${sumOf(totals)}。`;
+ }else{
+   memo='默认 n = 16,777,216，类型 int。输入 64 MiB，首轮的局部和占 '+fmt(first.blocks*4)+' 字节。';
+ }
+ memo+=s>1?`CPU 在每次计时中取回 ${fmt(s)} 项并求和。`:'最后一轮 GPU 只留下 1 项，全部计时结束后回读。';
+ $('actual').textContent=memo;
+ const cmd=`./build/reduction/reduction -kernel=${v} -n=${n} -threads=${limit} -maxblocks=${maxBlocks}`;
+ $('command').textContent=cmd+(finish==='cpu'?' -cpufinal':finish==='64'?' -cputhresh=64':'');
+}
+
+
+// 对照原循环和修复提案，单独检查 lane 0 的每个来源。
+function showMask(offset){
+ for(const b of $('offsets').querySelectorAll('button')){
+   b.setAttribute('aria-pressed',Number(b.dataset.offset)===offset);
+ }
+ const cells=seq(32).map(i=>{
+    const kind=i===0?'me':i<4?'in':'';
+    const picked=i===offset?(i<4?'picked':'outside'):'';
+    return `<span class="${kind} ${picked}"></span>`;
+ });
+ const ticks=[0,offset,8,16,24,31].filter((v,i,a)=>a.indexOf(v)===i);
+ const marks=ticks.filter(i=>i!==offset||offset>=4).map(i=>
+    `<small style="grid-row:2;grid-column:${i+1}">${i}</small>`);
+ $('maskRail').innerHTML=cells.join('')+marks.join('');
+ const detail=offset>=4?
+    `偏移 ${offset} 时，lane 0 会尝试读 lane ${offset}，超出参与集合。返回值未定义，修复提案跳过这一轮。`:
+    offset===2?'偏移 2 时，lane 0 可以读 lane 2。按有效的两轮计算，5152 + 9248 = 14400。同时 lane 1 算出 7200 + 11296 = 18496。':
+               '偏移 1 时，lane 0 可以读 lane 1。按有效的两轮计算，14400 + 18496 = 32896。原代码更早的未定义读取仍有可能影响结果。';
+ $('maskDetail').textContent=detail;
+}
+$('offsets').onclick=e=>{
+ const b=e.target.closest('[data-offset]');
+ if(b)showMask(Number(b.dataset.offset));
+};
+function render(){
+ if(page==='sum')k<4?small():big();
+ else if(page==='banks')banks();
+ else blocks();
+ const maskStep=k===7&&step>=6?step:-1;
+ $('maskPanel').hidden=maskStep<0;
+ if(maskStep>=0&&$('maskPanel').dataset.frame!==String(maskStep))showMask([16,2,1][step-6]);
+ $('maskPanel').dataset.frame=maskStep;
+}
+function stop(){
+ clearInterval(player);
+ player=null;
+ $('play').textContent=step===frameCount-1?'重新播放':'自动播放';
+}
+function jump(i){
+ stop();
+ step=i;
+ render();
+ $('play').textContent=step===frameCount-1?'重新播放':'自动播放';
+}
+function play(){
+ if(player!==null){stop();render();return}
+ if(step===frameCount-1)step=0;
+ $('play').textContent='暂停';
+ player=setInterval(()=>{
+   step++;
+   if(step>=frameCount-1)stop();
+   render();
+ },2300);
+ render();
+}
+function chooseThread(value){
+ const limit=widths[k]-1;
+ t=Math.max(0,Math.min(limit,Math.trunc(Number(value)||0)));
+ $('thread').value=t;
+ jump(step);
+}
+function choose(next,version=k,initial=false){
+ stop();
+ page=next;
+ for(const id of ['sum','banks','blocks'])$(id).hidden=id!==page;
+ document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.page===page));
+ if(page==='sum'){
+   if(initial||version!==k)step=version<4?1:0;
+   k=version;
+   $('versionSelect').value=k;
+   document.querySelectorAll('#versions button').forEach((b,i)=>b.setAttribute('aria-pressed',i===k));
+   const [name,title,idea]=versions[k];
+   $('lesson').textContent=`第 ${k} 版 · ${title}`;
+   $('source').textContent=`${name} · L${fileLines[k]} ↗`;
+   $('source').href='reduction_kernel.cu#L'+fileLines[k];
+   $('idea').textContent=idea;
+   $('smallData').hidden=k>=4;
+   $('sixData').hidden=$('sixBlock').hidden=k!==6;
+   $('follow').hidden=k<4;
+   if(k>=4){
+     $('thread').max=widths[k]-1;
+     if(t>=widths[k])t=0;
+     $('thread').value=t;
+     $('t100').textContent=k===6?'T31':'T100';
+   }
+ }
+ render();
+ stop();
+ const hash=page==='sum'?'#k'+k:'#'+page;
+ if(!initial&&location.hash!==hash){
+   try{history.replaceState(null,'',hash)}catch{/* 离线预览器可能禁用修改地址栏。 */}
+ }
+}
+function route(){
+ const id=location.hash.slice(1);
+ if(id==='banks'||id==='blocks')choose(id,k,true);
+ else choose('sum',/^k[0-9]$/.test(id)?Number(id[1]):0,true);
+}
+$('versions').innerHTML=versions.map(([name,title],i)=>
+ `<button data-k="${i}"><i>${i}</i><span>${title}<small>${i===9?'multi_warp…':name}</small></span></button>`).join('');
+$('versionSelect').innerHTML=versions.map(([name,title],i)=>`<option value="${i}">${i} · ${title} · ${name}</option>`).join('');
+$('example').innerHTML=cases.map((v,i)=>`<option value="${i}">${v[4]}</option>`).join('');
+$('host').href='reduction.cpp#L293';
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>choose(b.dataset.page));
+$('versions').onclick=e=>{
+ const b=e.target.closest('button');
+ if(b)choose('sum',Number(b.dataset.k));
+};
+$('versionSelect').onchange=e=>choose('sum',Number(e.target.value));
+$('play').onclick=play;
+$('back').onclick=()=>jump(step-1);
+$('forward').onclick=()=>jump(step+1);
+$('step').oninput=e=>jump(Number(e.target.value));
+$('slots').onclick=e=>{
+ const b=e.target.closest('[data-j]');
+ if(b)jump(Number(b.dataset.j));
+};
+$('t0').onclick=()=>chooseThread(0);
+$('t100').onclick=()=>chooseThread(k===6?31:100);
+$('thread').onchange=e=>chooseThread(e.target.value);
+$('thread').onkeydown=e=>{if(e.key==='Enter')chooseThread(e.target.value)};
+for(const id of ['data','block','sixCount'])$(id).onchange=()=>jump(id==='data'?step:0);
+for(const id of ['pattern','operand','bankWarp'])$(id).onchange=()=>banks(true);
+for(const id of ['laneGrid','bankGrid'])$(id).onclick=e=>{
+ const b=e.target.closest('button[data-bank]');
+ if(b){selectedBank=Number(b.dataset.bank);banks()}
+};
+$('example').onchange=$('finish').onchange=blocks;
+window.addEventListener('resize',()=>{if(page==='sum')render()});
+window.addEventListener('hashchange',route);
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&player!==null){stop();render()}});
+document.addEventListener('keydown',e=>{
+ if(page!=='sum'||e.altKey||e.ctrlKey||e.metaKey||e.target.closest('input,select,textarea,summary,a'))return;
+ if(e.key==='ArrowLeft')jump(step-1);
+ else if(e.key==='ArrowRight')jump(step+1);
+ else if(e.code==='Space'&&!e.target.closest('button'))play();
+ else return;
+ e.preventDefault();
+});
+route();
+</script>
+</body>
+</html>
