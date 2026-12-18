@@ -2,38 +2,7 @@
 
 **[继续上次的学习](progress.md)** · [知识笔记](knowledge.md) · [问题与自测](questions.md) · [全部示例](#按目录查找)
 
-这份索引覆盖本仓库 `cpp/` 下的 11 个分类、178 个示例目录。NVIDIA 把《CUDA Programming Guide》第 1～3 部分作为学习主线，第 4～5 部分供按专题查阅。Samples 的目录编号表示主题；下面的四步是为单卡 CUDA C++ 入门安排的实践顺序。[官方手册及阅读说明](https://docs.nvidia.com/cuda/cuda-programming-guide/index.html)
-
-## 建议学习顺序
-
-| 顺序 | 手册 | 打开源码 | 先看哪里 | 学完试一次 |
-| --- | --- | --- | --- | --- |
-| 1 · 让线程各算一个元素 | [§1.2](https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html)、[§2.1](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/intro-to-cuda-cpp.html) | [vectorAdd](../cpp/0_Introduction/vectorAdd/vectorAdd.cu) | 从 `main` 的 `<<<blocks, threads>>>` 跳到 `vecAdd`，把线程坐标对应到数组下标；再找 CPU 读取结果前的同步。 | 设 1000 个元素、每块 128 个线程。先算最后一块有多少线程会跳过读写，再动手改。 |
-| 2 · 让一个块共同完成计算 | [§2.3](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html) | [matrixMul](../cpp/0_Introduction/matrixMul/matrixMul.cu) | 从 `MatrixMulCUDA` 的两个共享数组开始，画出每个线程负责加载的元素，以及它最后写出的 C 元素。 | 标出循环里的两次 `__syncthreads()`，分别解释哪次是在等数据装完，哪次是在等大家用完。 |
-| 3 · 把很多结果合成一个 | [§2.3](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html) | [reduction](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu) | 先跟 `reduce0` 里相邻元素怎样配对，再对照 `reduce2` 的寻址方式。 | 手画 8 个数如何经过 3 轮加法得到一个和，再找出多个块的局部和存在哪里。 |
-| 4 · 让传输与计算有机会重叠 | [§2.5](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html) | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) | 对同一批数据，比较单流处理与分块多流处理，找到每次拷入、核函数、拷出使用的流。 | 画出两个流的时间线，说明哪些操作必须先后执行、哪些可能重叠，再比较实际耗时。 |
-
-四步之后按目标选。要优化自己写的核函数，读 [transpose](../cpp/6_Performance/transpose/transpose.cu)，对比相邻线程的访存地址与有效带宽。要把多次 GPU 操作封装起来，读 [simpleCudaGraphs](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu)。要处理相机图像，先读 [SobelFilter](../cpp/5_Domain_Specific/SobelFilter/SobelFilter_kernels.cu) 的像素邻域，再读 [NV12toBGRandResize](../cpp/5_Domain_Specific/NV12toBGRandResize/resize_convert_main.cpp) 的颜色转换和缩放顺序。多 GPU、Tegra、编译器和 CUDA Safe 可以等项目需要时再进入。[CUDA C++ 性能优化指南](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html)
-
-## 在本机运行这四个例子
-
-以下命令在仓库根目录执行。本机是 NVIDIA T400，计算能力 7.5，使用 CUDA 13.2 的 `nvcc`。在其他机器上，把架构和编译器路径换成本机环境的值。
-
-```bash
-for sample in cpp/0_Introduction/{vectorAdd,matrixMul,simpleStreams} cpp/2_Concepts_and_Techniques/reduction; do
-    out="build/${sample##*/}"
-    cmake -S "$sample" -B "$out" -DCMAKE_CUDA_ARCHITECTURES=75 \
-        -DCMAKE_CUDA_COMPILER="$HOME/.local/opt/cuda-13.2/bin/nvcc" &&
-        cmake --build "$out" -j2 || break
-done
-```
-
-| 示例 | 从仓库根目录运行 | T400 上观察到的结果 |
-| --- | --- | --- |
-| 向量加法 | `./build/vectorAdd/vectorAdd 1000` | CPU 与 GPU 结果一致。 |
-| 矩阵乘法 | `./build/matrixMul/matrixMul -wA=64 -hA=64 -wB=64 -hB=64` | 两个 64×64 矩阵相乘，输出 `Result = PASS`。 |
-| 并行归约 | `./build/reduction/reduction -n=65536 -kernel=0` | 65,536 个整数的 CPU 和 GPU 求和结果一致。 |
-| 多流 | `./build/simpleStreams/simpleStreams` | 一次运行测得单流 12.555 ms、多流 9.589 ms。耗时随设备负载变化。 |
+这份索引覆盖本仓库 `cpp/` 下的 11 个分类、178 个示例目录。NVIDIA 把《CUDA Programming Guide》第 1～3 部分作为学习主线，第 4～5 部分供按专题查阅。Samples 的目录编号表示主题。[官方手册及阅读说明](https://docs.nvidia.com/cuda/cuda-programming-guide/index.html)
 
 ## 按目录查找
 
