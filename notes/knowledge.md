@@ -1340,3 +1340,23 @@ CUDA 13.2、T400 上，原例的两种 GPU 结果均与 CPU 相符。上面的�
 **原例的输入上限**　[64 桶入口](../cpp/2_Concepts_and_Techniques/histogram/histogram64.cu#L278) 每线程最多处理 15 个 uint4，也就是 240 个字节，即使全部落在同一桶也不会超过 uchar 上限。一个块最多处理 15360 字节，预留的 32768 行最多覆盖 480 MiB。学习分支请使用默认输入或 `-sizemult=1` 到 `-sizemult=7`。参数处理允许的 8～10 超出原例容量，不能依赖发布构建中的断言保护。
 
 [独立修复 PR #484](https://github.com/NVIDIA/cuda-samples/pull/484) 把字节数传给初始化函数，申请空间和启动网格都使用同一套行数计算。默认输入只需 4370 行，最大输入 640 MiB 需要 43691 行。两个核函数保持不变。单独用全 0、全 59、全 255 的输入检查了 8 种大小，其中包括 480 MiB 及其前后各 16 字节，逐桶结果正确。此修复没有合入个人学习分支。
+
+## 批量点积的三层循环
+
+把 A、B 各看成 [256 行、每行 4096 个 float](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd.cu#L76)。[CPU 参考实现](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd_cpu.cpp#L37) 对同一行的对应元素相乘再求和，每行只产生一个 `C[vec]`。行号和下标都从 0 开始。
+
+[启动 128 个块，每块 256 个线程](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd.cu#L146)。顺着 [scalarProdGPU 的三个 for](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd_kernel.cuh#L78) 看块 1 的线程 37。下表中的数组下标都以元素为单位。
+
+| 循环 | 分配什么 | 块 1 的 T37 |
+| --- | --- | --- |
+| `vec += gridDim.x` | 块负责哪几对向量 | 先处理行 1，再处理行 129，步长 128 |
+| `iAccum += blockDim.x` | 线程填共享数组中的哪些位置 | 从 37 开始，每次加 256，依次填 37、293、549、805 |
+| `pos += ACCUM_N` | 一个位置累加哪些乘积 | 在行 1 填位置 37 时，从 4096 + 37 开始，每次加 1024，读 4133、5157、6181、7205 |
+
+1024 个共享位置分给 256 个线程，每人填 4 个。4096 对元素分给 1024 个位置，每个位置累加 4 个乘积。每次切换 `iAccum` 都重新执行 `float sum = 0`，所以一个线程每行先写 4 份独立的局部和。对着 [T37 的 16 个输入下标](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd_kernel.cuh#L94)看，横着走一步加 1024，换下一格时起点加 256。把视角换到同一条访存指令，T32～T63 第一次读的下标是连续的 4128～4159，有利于合并访存。
+
+[原例使用随机数](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd.cu#L125)。另做对照，让第 v 行的 A 全为 v + 1，B 全为 1。行 1 的每个乘积都是 2，T37 先写四个 8。[块内归约](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd_kernel.cuh#L136)中，步长 512 时，位置 37 和 549 合并、293 和 805 合并，得到两个 16。步长 256 时，位置 37 和 293 合并成 32。步长降到 32 时由 T5 读取位置 37，和位置 5 合并成 256。
+
+每轮开始的 [块同步](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd_kernel.cuh#L139)让同块线程等上一轮写完再读。[循环后的同步](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd_kernel.cuh#L147)让 T1 等 T0 读完位置 1，之后才能把下一行的局部和写到那里。位置 0 的读出和下一行的覆盖都由 T0 顺序完成。
+
+最终 T0 写 `C[1] = 4096 × 2 = 8192`。整个块复用共享数组处理行 129，写出 `C[129] = 4096 × 130 = 532480`。每一行由一个块独立算完，无需跨块再求和。CPU 用 double 顺序累加，GPU 用 float 分组求和，两者的结果可能略有差异。[主程序用相对 L1 误差校验](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd.cu#L178)，把这 256 个结果的绝对误差相加，再除以本例中非负的 CPU 参考值总和。

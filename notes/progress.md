@@ -4,9 +4,11 @@
 
 ## 下次从这里开始
 
-**2026-12-21 · 第 2 章 histogram 已加注释。** 已讨论 [main 生成输入](../cpp/2_Concepts_and_Techniques/histogram/main.cpp#L117)、[两种分桶方式](knowledge.md#同一批字节怎样分成-64-桶和-256-桶)和块 0 的 T0 给桶 14 加两次的例子。按学习者要求跳过后续逐段讲解，线程重排、warp 共享和跨块合并已整理到[源码与离线图解](../cpp/2_Concepts_and_Techniques/histogram/histogram.html)。尚未确认独立掌握情况。
+**每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**下次从 scalarProd 开始。** 先看 [scalarProd.cu 的向量规模](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd.cu#L65)和[启动配置](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd.cu#L126)，跟进 [scalarProd_kernel.cuh](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd_kernel.cuh)，对照 128 个块怎样分配 256 对长度为 4096 的向量。
+**2026-12-21 · 第 2 章 scalarProd，40%，第 1/1 次。** 已讲解并加注释。从[启动配置](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd.cu#L146)跟到 [scalarProdGPU 写出结果](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd_kernel.cuh#L151)。已学过点积和归约，这次重点看块 1 的 T37 如何把 16 个乘积分到 4 个位置。独立推算[三层循环的步长](knowledge.md#批量点积的三层循环)可用 [T38 自测](questions.md#一个线程负责哪些乘积)确认。
+
+**下次继续**　如果对下标有疑问，先回到 [iAccum 和 pos](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd_kernel.cuh#L104)。直接继续则看 [reductionMultiBlockCG](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L113)，关注各块写完局部和后，[谁要等整个网格](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L136)。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -55,6 +57,7 @@
 | 已讨论、运行并加注释 | [scan](knowledge.md#每个线程怎样得到自己前面的和) 从四个线程的共享内存读写跟到 [三个核函数传递块偏移](knowledge.md#一个数组跨越多个块时怎样接上前缀和)。[逐轮图解](../cpp/2_Concepts_and_Techniques/scan/scan.html) · [分组自测](questions.md#前缀和的分组边界) |
 | 已讨论、运行并加注释 | [shfl_scan](knowledge.md#线程-37-怎样用-shuffle-得到前缀和) 从 T37 的块内前缀到跨块加回，再跟踪像素 (597, 2) 的[行扫描](knowledge.md#积分图的一行怎样分给-120-个线程)、[两轮 XOR](knowledge.md#行扫描结果由谁写回)和[列扫描](knowledge.md#积分图怎样跨行累加)。[离线图解](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html) · [原例限制与上游修复](knowledge.md#shfl_scan-的校验与分组限制)。一维前缀和已确认理解，二维部分可用[写回下标](questions.md#四个线程怎样分配写入位置)和[同一列的下一批](questions.md#同一列的下一批从哪里接上)复习。 |
 | 已运行、部分讨论并加注释 | [histogram](knowledge.md#同一批字节怎样分成-64-桶和-256-桶) 从首个 uint4 对照 64 桶和 256 桶，记录[各线程的写入位置](knowledge.md#直方图中的共享计数器)和[两遍合并](knowledge.md#局部直方图怎样合并)。[交互图](../cpp/2_Concepts_and_Techniques/histogram/histogram.html) · [自测](questions.md#同一批字节怎样分桶) |
+| 已讨论、运行并加注释 | [scalarProd](knowledge.md#批量点积的三层循环) 块 1 依次完成向量对 1 和 129 的点积，跟踪 T37 的 4 个局部和怎样合并。[自测](questions.md#一个线程负责哪些乘积) |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -74,6 +77,7 @@
 | 运行原例 `scan` | 加注释前，原例的 9 种短数组和 8 种长数组均输出 `Results Match`。另用连续整数核对了各阶段的输出。加注释后未重新构建学习分支。 |
 | 在临时目录运行 `shfl_scan` | 原例在 T400 上输出 `Test Sum: 65536`、一维校验差为 0、行扫描差为 0、积分图右下角为 2073600。另在临时副本记录了一维扫描的中间值，全 1 和仅将前四项改成 1～4 的两组输入均逐项核对了 65536 个输出。行、列两遍也分别核对了 2073600 个结果，均符合预期。添加注释后没有重新编译学习分支。 |
 | 临时目录运行 `histogram` 原例 | 默认输入 67108864 字节，64 桶和 256 桶均与 CPU 匹配。另用临时副本核对了桶 14 从 2 到 7、247 和 1047900 的过程。加注释后未重新编译学习分支。 |
+| 临时目录运行 `scalarProd` 原例与对照输入 | 加注释前原例输出 `L1 error: 2.745062E-08` 和 `Test passed`。另设第 v 对的 A 全为 v + 1、B 全为 1，原核函数和打印中间值的临时副本均逐项通过 256 个结果的检查，C[1] = 8192，C[129] = 532480。加注释后未重新编译。 |
 | [上游修复 PR #484](https://github.com/NVIDIA/cuda-samples/pull/484) 的独立构建 | 修复版在计时前按输入量分配 64 桶的中间表。Release 通过 `-sizemult=1` 到 `10`，Debug 通过 8 和 10，均与 CPU 匹配。学习分支保留原例的[固定容量限制](knowledge.md#局部直方图怎样合并)。 |
 | [上游修复 PR #483](https://github.com/NVIDIA/cuda-samples/pull/483) 的独立构建 | T400 上通过 Release 和主机端 UBSan 两次运行。CPU 校验检出一对相互抵消的错误，未再出现原例计时循环中的有符号溢出。 |
 | [上游修正 PR #480](https://github.com/NVIDIA/cuda-samples/pull/480) 的独立构建 | 在 T400 上通过 17 项校验，两条性能汇总都显示 `Size = 6815744 Elements`，按[整批项数](knowledge.md#scan-的计时覆盖多少项)换算的时间与输出一致。SM 8.0 只做了编译检查。 |

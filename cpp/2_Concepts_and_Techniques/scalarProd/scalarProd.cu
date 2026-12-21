@@ -30,6 +30,17 @@
  * given set of input vector pairs
  */
 
+/*
+ * 批量点积。把 A、B 各看成按行连续存放的二维表，下标从 0 开始。
+ * 每次取 A 和 B 中行号相同的两行，对应元素相乘再求和，只写一个 C[vec]。
+ * 例如一对长度为 4 的向量 [1, 2, 3, 4] 和 [5, 6, 7, 8]，点积为
+ * 1×5 + 2×6 + 3×7 + 4×8 = 70。图形学中法线与光照方向的点积也用这个运算。
+ *
+ * 阅读时先看下面的输入规模和 main 里的核函数启动参数。想看一行怎么算，
+ * 可以先读 scalarProd_cpu.cpp，再到 scalarProd_kernel.cuh 跟踪块 1 的线程 37。
+ * 最后回到 main 看两种求和顺序产生的浮点误差。
+ */
+
 #include <helper_cuda.h>
 #include <helper_functions.h>
 #include <stdio.h>
@@ -68,8 +79,10 @@ const int VECTOR_N = 256;
 // to meet memory coalescing constraints
 const int ELEMENT_N = 4096;
 // Total number of data elements
+// 一个输入数组有 256 × 4096 = 1048576 个 float。A、B 各占 4 MiB。
 const int DATA_N = VECTOR_N * ELEMENT_N;
 
+// DATA_N 的单位是元素，分配和拷贝用字节数。256 对向量只产生 256 个 float，共 1 KiB。
 const int DATA_SZ   = DATA_N * sizeof(float);
 const int RESULT_SZ = VECTOR_N * sizeof(float);
 
@@ -94,17 +107,21 @@ int main(int argc, char **argv)
 
     printf("Initializing data...\n");
     printf("...allocating CPU memory.\n");
+    // 主机保留同一份输入给两种算法使用。h_C_CPU 存参考值，h_C_GPU 接收从显存拷回的结果。
     h_A     = (float *)malloc(DATA_SZ);
     h_B     = (float *)malloc(DATA_SZ);
     h_C_CPU = (float *)malloc(RESULT_SZ);
     h_C_GPU = (float *)malloc(RESULT_SZ);
 
     printf("...allocating GPU memory.\n");
+    // d_C 的每一项都由对应块的线程 0 直接赋值，启动前无需清零。
     checkCudaErrors(cudaMalloc((void **)&d_A, DATA_SZ));
     checkCudaErrors(cudaMalloc((void **)&d_B, DATA_SZ));
     checkCudaErrors(cudaMalloc((void **)&d_C, RESULT_SZ));
 
     printf("...generating input data in CPU mem.\n");
+    // 固定种子，便于在相同运行环境下复现。这里生成 [0, 1] 内的随机数。
+    // 核函数注释里每个乘积都等于 2 的例子另用了便于手算的输入。
     srand(123);
 
     // Generating input data on CPU
@@ -120,10 +137,14 @@ int main(int argc, char **argv)
     printf("Data init done.\n");
 
     printf("Executing GPU kernel...\n");
+    // CPU 端计时。先等此前的设备工作结束，再开始计时，输入拷入和结果拷回都在计时区间外。
     checkCudaErrors(cudaDeviceSynchronize());
     sdkResetTimer(&hTimer);
     sdkStartTimer(&hTimer);
+    // <<<128, 256>>> 表示 128 个块、每块 256 个线程。最后两个实参表示 256 对向量、每行 4096 项。
+    // 两个 256 含义不同。块 b 先计算 C[b]，再用同一批线程计算 C[b + 128]。
     scalarProdGPU<<<128, 256>>>(d_C, d_A, d_B, VECTOR_N, ELEMENT_N);
+    // 启动调用返回时 GPU 可能还在算。先检查启动错误，再等执行完成，主机计时包含启动与同步开销。
     getLastCudaError("scalarProdGPU() execution failed\n");
     checkCudaErrors(cudaDeviceSynchronize());
     sdkStopTimer(&hTimer);
@@ -135,11 +156,13 @@ int main(int argc, char **argv)
 
     printf("Checking GPU results...\n");
     printf("..running CPU scalar product calculation\n");
+    // CPU 逐行顺序累加，GPU 分组做树形归约。两端使用相同输入，累加精度和加法顺序有差别。
     scalarProdCPU(h_C_CPU, h_A, h_B, VECTOR_N, ELEMENT_N);
 
     printf("...comparing the results\n");
     // Calculate max absolute difference and L1 distance
     // between CPU and GPU results
+    // 实际循环累计 256 个结果的绝对误差之和，代码中没有单独求最大误差。
     sum_delta = 0;
     sum_ref   = 0;
 
@@ -150,9 +173,12 @@ int main(int argc, char **argv)
         sum_ref += ref;
     }
 
+    // 本例输入非负，参考点积也非负。参考值总和大于 0 时，这个比值就是相对 L1 误差。
+    // 若改成全零输入，分母也会为 0，此时需要单独判断绝对误差。
     L1norm = sum_delta / sum_ref;
 
     printf("Shutting down...\n");
+    // 已完成回读和比较。cudaMalloc 对应 cudaFree，主机 malloc 对应 free，最后销毁计时器。
     checkCudaErrors(cudaFree(d_C));
     checkCudaErrors(cudaFree(d_B));
     checkCudaErrors(cudaFree(d_A));

@@ -741,6 +741,17 @@ x = 18 × 32 + 21 = 597，y = 8 + 2 = 10。行 0～7 的和 4784 留在 `stepSum
 
 </details>
 
+## 一个线程负责哪些乘积
+
+在 [scalarProdGPU](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd_kernel.cuh#L78) 中，块 1 正在处理行 1。T38 填完 `accumResult[38]` 后，下一个共享位置是哪一个？它要读 A、B 中的哪四个下标？
+
+<details>
+<summary>核对两个步长</summary>
+
+换共享位置加线程数 256，得到 38 + 256 = 294。行首是 4096，第一个下标为 4096 + 294 = 4390。取同一个位置的后续乘积时加 1024，四个下标为 4390、5414、6438、7462。[对照 T37 的分工](knowledge.md#批量点积的三层循环)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
