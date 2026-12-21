@@ -74,6 +74,7 @@
 | 运行原例 `scan` | 加注释前，原例的 9 种短数组和 8 种长数组均输出 `Results Match`。另用连续整数核对了各阶段的输出。加注释后未重新构建学习分支。 |
 | 在临时目录运行 `shfl_scan` | 原例在 T400 上输出 `Test Sum: 65536`、一维校验差为 0、行扫描差为 0、积分图右下角为 2073600。另在临时副本记录了一维扫描的中间值，全 1 和仅将前四项改成 1～4 的两组输入均逐项核对了 65536 个输出。行、列两遍也分别核对了 2073600 个结果，均符合预期。添加注释后没有重新编译学习分支。 |
 | 临时目录运行 `histogram` 原例 | 默认输入 67108864 字节，64 桶和 256 桶均与 CPU 匹配。另用临时副本核对了桶 14 从 2 到 7、247 和 1047900 的过程。加注释后未重新编译学习分支。 |
+| [上游修复 PR #484](https://github.com/NVIDIA/cuda-samples/pull/484) 的独立构建 | 修复版在计时前按输入量分配 64 桶的中间表。Release 通过 `-sizemult=1` 到 `10`，Debug 通过 8 和 10，均与 CPU 匹配。学习分支保留原例的[固定容量限制](knowledge.md#局部直方图怎样合并)。 |
 | [上游修复 PR #483](https://github.com/NVIDIA/cuda-samples/pull/483) 的独立构建 | T400 上通过 Release 和主机端 UBSan 两次运行。CPU 校验检出一对相互抵消的错误，未再出现原例计时循环中的有符号溢出。 |
 | [上游修正 PR #480](https://github.com/NVIDIA/cuda-samples/pull/480) 的独立构建 | 在 T400 上通过 17 项校验，两条性能汇总都显示 `Size = 6815744 Elements`，按[整批项数](knowledge.md#scan-的计时覆盖多少项)换算的时间与输出一致。SM 8.0 只做了编译检查。 |
 | `(cd build/simpleDrvRuntime && ./simpleDrvRuntime)` | 找到 `./vectorAdd_kernel64.fatbin`，输出 `Result = PASS`。另用临时副本核对了上下文和四个参数的偏移，复用主上下文也通过校验。 |
