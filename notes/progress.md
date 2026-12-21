@@ -4,9 +4,9 @@
 
 ## 下次从这里开始
 
-**2026-12-18 · 第 2 章 scan 已讲解并加中文注释。** 最后读到 [uniformUpdate](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L244) 给四项加上块偏移量并写回。原例在 T400 上通过全部 17 项校验。分组边界还可以用[离线图解](../cpp/2_Concepts_and_Techniques/scan/scan.html)和[两道自测](questions.md#前缀和的分组边界)确认。
+**2026-12-21 · 第 2 章 shfl_scan 已讲完并加注释。** 最后跟到 [shfl_vertical_shfl 原地写回](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L444)和[右下角校验](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L464)。一维前缀和已确认理解。二维部分已讨论，尚未单独确认掌握情况。用[写回下标](questions.md#四个线程怎样分配写入位置)和[同一列的下一批](questions.md#同一列的下一批从哪里接上)可以复习。浏览器打开同目录的 [shfl_scan.html](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html)，选择像素 (597, 2) 可沿行扫描、XOR 写回、列扫描跟到底。
 
-下次从 [shfl_scan_test](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L55) 开始，对照 [scan1Inclusive](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L73) 看 [__shfl_up_sync](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L78) 如何取到左侧线程的值。
+**下一个示例是 histogram。** 从 [main.cpp](../cpp/2_Concepts_and_Techniques/histogram/main.cpp#L46) 看输入字节怎样分到桶里，先跟进 [histogram64](../cpp/2_Concepts_and_Techniques/histogram/main.cpp#L117)，再对照 256 桶的版本。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -53,6 +53,7 @@
 | 已阅读并加注释 | [topologyQuery](knowledge.md#按方向查询-gpu-互连) 按源和目标设备区分 P2P 查询方向，核对两处 `atomicSupported` 各自在问哪一条连接。[自测](questions.md#互连方向和原子操作) |
 | 已确认理解、运行并加注释 | [reduction](knowledge.md#十种求和归约怎样分工) 跟踪线程、warp 和块的局部和，比较两种 [Cooperative Groups 归约](knowledge.md#两种分组怎样合并局部和)。[图解](../cpp/2_Concepts_and_Techniques/reduction/reduction.html) · [自测](questions.md#归约中的线程和分组) |
 | 已讨论、运行并加注释 | [scan](knowledge.md#每个线程怎样得到自己前面的和) 从四个线程的共享内存读写跟到 [三个核函数传递块偏移](knowledge.md#一个数组跨越多个块时怎样接上前缀和)。[逐轮图解](../cpp/2_Concepts_and_Techniques/scan/scan.html) · [分组自测](questions.md#前缀和的分组边界) |
+| 已讨论、运行并加注释 | [shfl_scan](knowledge.md#线程-37-怎样用-shuffle-得到前缀和) 从 T37 的块内前缀到跨块加回，再跟踪像素 (597, 2) 的[行扫描](knowledge.md#积分图的一行怎样分给-120-个线程)、[两轮 XOR](knowledge.md#行扫描结果由谁写回)和[列扫描](knowledge.md#积分图怎样跨行累加)。[离线图解](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html) · [原例限制与上游修复](knowledge.md#shfl_scan-的校验与分组限制) |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -70,6 +71,8 @@
 | `./build/reduction/reduction -n=256 -kernel=8`，再改用 `-kernel=9` | 原例随机输入，两次均为 1 个块、128 个线程，CPU 和 GPU 都得到 32454。另用临时程序传入连续整数 1～256，两版都得到 32896。 |
 | [上游修复 PR #479](https://github.com/NVIDIA/cuda-samples/pull/479) 的独立构建 | CUDA 13.2 编译 SM 7.5 和 SM 8.0 目标，在 T400 上核对 459 次启动的各块输出和 45 次原例运行结果，均通过。SM 8.0 只做了编译检查。[问题与验证方式](knowledge.md#原例与上游修复的区别) |
 | 运行原例 `scan` | 加注释前，原例的 9 种短数组和 8 种长数组均输出 `Results Match`。另用连续整数核对了各阶段的输出。加注释后未重新构建学习分支。 |
+| 在临时目录运行 `shfl_scan` | 原例在 T400 上输出 `Test Sum: 65536`、一维校验差为 0、行扫描差为 0、积分图右下角为 2073600。另在临时副本记录了一维扫描的中间值，全 1 和仅将前四项改成 1～4 的两组输入均逐项核对了 65536 个输出。行、列两遍也分别核对了 2073600 个结果，均符合预期。添加注释后没有重新编译学习分支。 |
+| [上游修复 PR #483](https://github.com/NVIDIA/cuda-samples/pull/483) 的独立构建 | T400 上通过 Release 和主机端 UBSan 两次运行。CPU 校验检出一对相互抵消的错误，未再出现原例计时循环中的有符号溢出。 |
 | [上游修正 PR #480](https://github.com/NVIDIA/cuda-samples/pull/480) 的独立构建 | 在 T400 上通过 17 项校验，两条性能汇总都显示 `Size = 6815744 Elements`，按[整批项数](knowledge.md#scan-的计时覆盖多少项)换算的时间与输出一致。SM 8.0 只做了编译检查。 |
 | `(cd build/simpleDrvRuntime && ./simpleDrvRuntime)` | 找到 `./vectorAdd_kernel64.fatbin`，输出 `Result = PASS`。另用临时副本核对了上下文和四个参数的偏移，复用主上下文也通过校验。 |
 | `(cd build/vectorAddMMAP && ./vectorAddMMAP)` | 设备 0 输出 `VIRTUAL ADDRESS MANAGEMENT SUPPORTED = 1` 和 `Result = PASS`。另用临时副本测得最小粒度 2 MiB，映射后权限由 0 变为授权后的 3。单卡分成两段、元素增至 1048576 的实验也通过校验。 |

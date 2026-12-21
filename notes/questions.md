@@ -655,11 +655,67 @@ CUDA 13.2 中属性枚举值为 16。设备 0 有 6 个 SM，驱动通过传入�
 
 </details>
 
+## Shuffle 从哪个线程取数
+
+块 0 的线程 37 在偏移 4 时取到线程 33 的值。输入全是 1，为什么取到 2？偏移变成 8 时，会加上线程 29 的值吗？
+
+<details>
+<summary>核对线程 33 此前做过的加法</summary>
+
+线程 33 是 warp 1 的 lane 1。偏移 1 时它已经合并了下标 32 和 33，偏移 2 时没有继续加。线程 37 在偏移 4 时取到这个 2。偏移 8 时，线程 37 的 lane 编号 5 小于 8，跳过加法。线程 29 属于另一个 warp。[逐轮读数](knowledge.md#线程-37-怎样用-shuffle-得到前缀和) · [选择下标 37 和偏移 4](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html#scan-37)
+
+</details>
+
+## 偏移后的块号
+
+原数组下标 549 在第一次、第三次启动时分别归哪个块的哪个线程处理？第三次应该读取哪个块和？
+
+<details>
+<summary>对照数据起点和块和起点</summary>
+
+549 = 2 × 256 + 37。第一次是块 2 的线程 37，块内值为 38。第三次从下标 256 开始，局部下标为 293，由块 1 的线程 37 处理。它加上 `d_partial_sums[1] = 512`，得到 550。[三次启动的实测读数](knowledge.md#从块内的-38-到全局的-294) · [切到下标 549](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html#scan-549)
+
+</details>
+
+## 积分图里一个线程的输入和输出
+
+输入为原例的全 1 图像。块 2 的线程 37 处理的最后一个像素在哪一列？行扫描后和列扫描后分别是多少？
+
+<details>
+<summary>按输入字节数和行列下标核对</summary>
+
+最后一列的下标为 37 × 16 + 15 = 607。行扫描结果为 608。行下标为 2，包含前三行，积分为 608 × 3 = 1824。[跟踪同一线程的第 5 号位置](knowledge.md#积分图的一行怎样分给-120-个线程) · [定位列 607](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html#row-607)
+
+</details>
+
+## 四个线程怎样分配写入位置
+
+第一次交换后 T0 的 x、y、z、w 分别保存 V0、V5、V10、V15。[第二次写入](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L313)时它选哪个字段？它写入的向量在这一行的下标是多少？
+
+<details>
+<summary>对照两个位运算和加 8 的位置</summary>
+
+T0 的 `idShift = 0`，`idSwizzle = (0 + 2) & 3 = 2`。它选择 z 字段的 V10，行内写入下标 0 + 2 + 8 = 10。T2 在同一步选择 x，写下标 8。[三次字段排布和四次写入](knowledge.md#行扫描结果由谁写回) · [查看 V10 的第二次写入](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html#xor-v10)
+
+</details>
+
+## 同一列的下一批从哪里接上
+
+块号 18 的线程 (21, 2) 进入 `step=1`。它读的像素坐标是多少？再加哪一格共享内存和多少 `stepSum`？如果直接加 `sums[21][2]` 会怎样？
+
+<details>
+<summary>按行号划开三段</summary>
+
+x = 18 × 32 + 21 = 597，y = 8 + 2 = 10。行 0～7 的和 4784 留在 `stepSum`，行 8、9 的和 1196 在 `sums[21][1]`，行 10 的 598 留在 `sum`。三者相加写回 6578。`sums[21][2]` 已含行 10，若把它加到 598 和 4784 上，结果就会多出 598。[对照各轮的线程分工](knowledge.md#积分图怎样跨行累加) · [定位下一批的行 10](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html#column-10)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
 | --- | --- |
 | 同一个线程先后读写 Bank 0 会冲突吗？不同 warp 访问同一个 Bank 会排队吗？ | [按一次请求判断 Bank Conflict](knowledge.md#按一次请求判断-bank-conflict) |
+| 输入是 1、2、3… 吗？为什么 lane 31 写入 32？ | [原例全 1 的输入和块内扫描结果](knowledge.md#从块内的-38-到全局的-294) |
 | Shuffle 和 Redux 各做什么？掩码选中 4 个线程会给其他位置补 0 吗？ | [从 Shuffle 到 Redux](knowledge.md#从-shuffle-到-redux) |
 | `cudaMallocManaged` 的数据在哪里？为什么 `cudaMalloc` 要传 `&d_A`？ | [内存分配与指针](knowledge.md#主机内存与显存) |
 | T400 有 2 GiB 独立显存，为什么只显示 1679？`Integrated GPU sharing Host Memory: No` 和主机内存映射的 `Yes` 矛盾吗？ | [对照显存预留量、硬件类型和映射能力](knowledge.md#独立显存与映射主机内存) |

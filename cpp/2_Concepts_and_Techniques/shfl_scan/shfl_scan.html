@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Shuffle 前缀和与积分图 · CUDA shfl_scan</title>
+<style>
+:root{
+  --page:#f2f5f5;--paper:#fff;--ink:#142f34;--dim:#52696e;--edge:#d8e2e3;--soft:#f3f7f7;
+  --sea:#006a59;--mint:#d8f4e9;--solid:#fff;--orange:#97430c;--sand:#fff0d9;
+  --violet:#4e49a2;--lilac:#eeecff;--bar:#173b41;--base:#bccecf;
+  --mono:"Cascadia Code","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+}
+@media(prefers-color-scheme:dark){
+  :root{--page:#0f1b1f;--paper:#18292e;--ink:#e1f1f1;--dim:#adc2c8;--edge:#365057;--soft:#20353b;
+    --sea:#6fe1bc;--mint:#164d41;--solid:#092e29;--orange:#ffbc7a;--sand:#493323;
+    --violet:#c0baff;--lilac:#332f54;--bar:#112e33;--base:#627b81}
+}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--page);font:15px/1.64 system-ui,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}
+main,header>div,footer{max-width:1180px;margin:auto;padding:0 24px}
+header{background:var(--paper);border-bottom:1px solid var(--edge)}
+header>div{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-block:24px}
+.kicker{font:600 12px var(--mono);letter-spacing:.08em;color:var(--sea)}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(23px,3.2vw,32px);letter-spacing:-.02em;line-height:1.3;margin:7px 0 6px}
+h2{font-size:20px;line-height:1.45}h3{font-size:15px;line-height:1.5;margin:0 0 10px}
+p+p{margin-top:10px}a{color:var(--sea);text-underline-offset:3px;overflow-wrap:anywhere}
+small,.quiet,footer{color:var(--dim);font-size:13px}
+code,pre,.box strong{font-family:var(--mono);font-variant-numeric:tabular-nums}
+code{font-size:.93em;overflow-wrap:anywhere}b,strong{font-weight:650}
+button,input{color:inherit;font:inherit;background:var(--paper);border:1px solid var(--edge);min-height:36px;border-radius:8px;max-width:100%;padding:6px 11px}
+button{font-size:14px;cursor:pointer;font-weight:550;line-height:1.45}
+button:hover:not(:disabled){border-color:var(--sea);box-shadow:0 0 0 1px var(--sea) inset}
+button:disabled{opacity:.4;cursor:default}
+button[aria-pressed=true]{background:var(--mint);border-color:var(--sea);color:var(--sea)}
+:focus-visible{outline:3px solid var(--violet);outline-offset:3px}
+button.main,.box.hit,.hit{color:var(--solid);background:var(--sea);border-color:var(--sea)}
+button.main:hover:not(:disabled),.box.hit:hover{box-shadow:0 0 0 2px var(--paper) inset}
+input[type=number]{width:103px;padding-inline:8px;font:600 16px var(--mono)}
+label{display:inline-flex;align-items:center;gap:7px;font-weight:600;font-size:14px}
+.wrap,nav,.line,.actions,.bar,.legend{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+nav{padding:19px 0 14px;gap:6px}
+nav button{display:flex;align-items:center;gap:8px;min-height:46px;flex:1 0 auto;justify-content:center;background:transparent;border-color:transparent}
+nav button span{font:13px var(--mono);opacity:.82}
+nav button[aria-pressed=true]{color:var(--sea);background:var(--paper);box-shadow:0 2px 5px #2639420b;border-color:var(--edge)}
+.card{border:1px solid var(--edge);background:var(--paper);border-radius:15px;padding:21px;min-width:0}
+#controls{display:flex;gap:12px 18px;justify-content:space-between;align-items:center;flex-wrap:wrap;padding:14px 20px}
+#controls .wrap{gap:9px}
+#controls button{font:600 13px var(--mono)}
+#controls .quiet{padding-right:4px}
+.layout{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(320px,1fr);gap:14px;margin-top:14px;align-items:start}
+.card>*+*,#view>*+*,#explain>*+*{margin-top:16px}#view>h3+*,#view>.legend+*,#view>div+.quiet{margin-top:8px}#view>.quiet+h3,#view>.tiles+h3{margin-top:18px}.ranges strong{font-size:clamp(12px,1.5vw,16px);overflow-wrap:anywhere}.card>h2+p,.card>h3+p{margin-top:6px}
+#controls>*{margin:0}
+.line,.bar,.actions{justify-content:space-between}
+.bar{border-top:1px solid var(--edge);padding-top:16px}
+#stages{display:flex;gap:5px;flex-wrap:wrap}
+#stages button{padding:5px 9px;font-size:13px;min-height:32px}
+.legend{font-size:13px;color:var(--dim);gap:8px 14px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:11px;height:11px;display:inline-block;border-radius:3px;background:var(--sea)}
+.legend .other{background:var(--orange)}.legend .past{background:var(--violet)}
+.board{display:grid;gap:6px;grid-template-columns:repeat(8,minmax(0,1fr))}
+.board.four{grid-template-columns:repeat(4,minmax(0,1fr))}
+.box{text-align:center;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border-radius:8px;background:var(--soft);border:1px solid transparent;padding:8px 1px;line-height:1.25}
+.box span{font:12px/1.4 var(--mono);color:var(--dim)}
+.box strong{font-size:clamp(15px,1.6vw,19px)}
+.box.from,.from{color:var(--orange);background:var(--sand);border-color:var(--orange)}
+.box.part,.part{background:var(--lilac);color:var(--violet)}
+.box:is(.hit,.from,.part) span{color:inherit}
+.pane{padding:14px 15px;border-radius:10px;background:var(--soft);overflow-wrap:anywhere}
+.pane h3{margin-bottom:6px}.pane+.pane{margin-top:9px}
+.calc{color:var(--sea);background:var(--mint);padding:13px 15px;border-radius:10px;overflow-wrap:anywhere}
+.calc b{font:650 clamp(17px,1.65vw,21px)/1.5 var(--mono);display:block;margin-top:3px}
+.calc span{font-size:13px;font-weight:600}
+pre{border-radius:10px;background:var(--bar);padding:15px;color:#e4faf4;font-size:13px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;margin-block:14px 8px}
+aside p{font-size:14px}
+.note{font-size:13px;color:var(--dim);border-left:3px solid var(--base);padding:1px 0 1px 12px}
+#source{display:inline-block;font:13px var(--mono);margin:0}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.stat{display:grid;gap:3px;background:var(--soft);border-radius:8px;padding:10px 12px}
+.stat strong{font:650 17px/1.4 var(--mono);overflow-wrap:anywhere}
+.stat span{font-size:12px;color:var(--dim)}
+table{border-collapse:separate;border-spacing:4px;width:100%;table-layout:fixed;text-align:center;font-size:14px}
+td,th{padding:5px 2px;background:var(--soft);border-radius:6px;overflow-wrap:anywhere}
+th{font-size:13px;font-weight:550;color:var(--dim);background:none}
+td{font-family:var(--mono)}
+tr.now th{color:var(--sea);font-weight:700}
+tr.now td:not(.hit,.from){background:var(--mint);color:var(--sea)}
+td button{background:transparent;min-height:30px;width:100%;padding:4px 0;border:0;color:inherit;font:inherit}
+.packed td{padding:1px}
+.status{color:var(--sea);font-size:13px;font-weight:650}
+.tile{display:grid;grid-template-columns:repeat(32,1fr);gap:3px;min-height:116px;align-items:stretch}
+.tile i{background:var(--edge);border-radius:2px;min-width:0}
+.tile i:nth-child(4n){margin-right:2px}
+.tile .vert{background:var(--sea)}.tile .orig{background:var(--orange)}.tile .focus{background:var(--violet);outline:1px solid var(--violet)}
+.tiles{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:3px}
+.tiles .box{font:13px var(--mono);padding:4px 0;min-height:36px}
+.tiles .box span{font-size:11px}.tiles .box strong{font-size:15px}
+#more{margin-top:14px}
+#more:empty{display:none}
+footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;padding-block:18px 36px}
+@media(max-width:970px){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  nav button{padding-inline:8px}#controls{justify-content:flex-start}
+}
+@media(max-width:650px){
+  main,header>div,footer{padding-inline:12px}
+  header>div{padding-block:17px}header svg{display:none}
+  .card,#controls{padding:14px;border-radius:12px}
+  .layout,#more{margin-top:10px;gap:10px}
+  nav{gap:4px;padding:11px 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  nav button{gap:4px;font-size:13px;padding:4px 1px;min-height:38px}
+  nav button span{font-size:11px}
+  h2{font-size:18px}.board{gap:4px;grid-template-columns:repeat(4,minmax(0,1fr))}
+  .ranges{grid-template-columns:repeat(2,minmax(0,1fr))!important}.ranges strong{font-size:15px}
+  .stat{padding:7px}.stat strong{font-size:15px}.stat span{font-size:11px}
+  .box{padding-block:6px}.box span{font-size:11px}
+  .tile{gap:1px;min-height:95px}.tile i:nth-child(4n){margin-right:1px}
+  .tiles{grid-template-columns:repeat(8,minmax(0,1fr))}
+  input[type=number]{width:85px}
+  .wrap,.actions{gap:6px}.actions button{padding-inline:8px}
+  table{border-spacing:2px;font-size:12px}th{font-size:12px}
+  .smallTable td,.smallTable th{font-size:11px;padding-inline:0}
+  .smallTable{border-spacing:1px}.smallTable th:first-child{width:34px}
+  #controls button{padding-inline:8px}
+}
+@media(max-width:420px){
+ .smallTable td,.smallTable th{font-size:10px}.smallTable th:first-child{width:30px}
+ .smallTable td{letter-spacing:-.065em}
+}
+</style>
+</head>
+<body>
+<header><div>
+  <div><div class="kicker">CUDA SAMPLES　/　02　/　SHFL_SCAN</div>
+    <h1>Shuffle 前缀和与积分图</h1>
+    <p class="quiet">沿着一个数，看看谁读、谁算、谁写回。输入全为 1，下标从 0 开始。</p></div>
+  <svg width="166" height="68" viewBox="0 0 166 68" aria-hidden="true">
+    <g fill="none" stroke="var(--base)" stroke-width="1.6">
+      <path d="M12 8H154 M12 25H154 M12 43H154 M12 60H154"/>
+      <path d="M12 60L60 43L108 8 M60 60L108 43L154 8 M12 43L60 25L108 60 M12 25L60 8L108 43L154 60"/>
+    </g>
+    <path d="M12 25L60 8L108 43L154 43" fill="none" stroke="var(--sea)" stroke-width="2.5"/>
+    <defs><g id="dots"><circle cy="8" r="4"/><circle cy="25" r="4"/><circle cy="43" r="4"/><circle cy="60" r="4"/></g></defs>
+    <g fill="var(--base)"><use href="#dots" x="12"/><use href="#dots" x="60"/><use href="#dots" x="108"/><use href="#dots" x="154"/></g>
+    <g fill="var(--sea)"><circle cx="12" cy="25" r="5"/><circle cx="60" cy="8" r="5"/><circle cx="108" cy="43" r="5"/><circle cx="154" cy="43" r="5"/></g>
+  </svg>
+</div></header>
+<main>
+  <nav aria-label="选择算法步骤"></nav>
+  <section class="card" id="controls" aria-label="选择跟踪位置"></section>
+  <div class="layout">
+    <section class="card" aria-label="逐轮推导">
+      <div class="line"><h2 id="title"></h2><span class="status" id="status"></span></div>
+      <div id="stages" role="group" aria-label="计算轮次"></div>
+      <div id="view"></div>
+      <div class="bar"><button id="prev">← 上一步</button><span class="quiet">也可按 ← →</span><button class="main" id="next">下一步 →</button></div>
+    </section>
+    <aside class="card">
+      <h2 id="question"></h2>
+      <div id="explain" aria-live="polite"></div>
+      <p class="quiet">代码简写</p>
+      <pre id="code"></pre>
+      <a id="source" href="shfl_scan.cu"></a>
+    </aside>
+  </div>
+  <section id="more" class="card" aria-label="对照结果"></section>
+  <noscript>请启用 JavaScript 后重新打开此文件。所有计算都在本地完成。</noscript>
+</main>
+<footer><span>按照原例的地址与算术推导，页面不调用 GPU，也不测量耗时。</span><span><a href="shfl_scan.cu">shfl_scan.cu</a>　<a href="shfl_integral_image.cuh">shfl_integral_image.cuh</a>　<a href="../../../notes/knowledge.md">学习笔记</a></span></footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const seq = (n,fn) => Array.from({length:n},(_,i)=>fn(i));
+const div = (a,b) => Math.floor(a/b);
+const names = {scan:"一维扫描",row:"行扫描",xor:"XOR 写回",column:"列扫描",banks:"Bank 分布"};
+const stages = {
+  scan:["读入","i = 1","i = 2","i = 4","i = 8","i = 16","i = 32","合并 warp","扫描块和","跨块加回"],
+  row:["拆字节","4 项","16 项","i = 1","i = 2","i = 4","i = 8","i = 16","合并 warp"],
+  xor:["初始","第一轮 XOR","写入 ①","写入 ②","第二轮 XOR","写入 ③","写入 ④"],
+  column:["横向读入","按列分组","i = 1","i = 2","i = 4","i = 8","加上前缀","原地写回"],
+  banks:["sums[tx][ty]","sums[k][j]"]
+};
+const pos = {scan:3,row:5,xor:1,column:6,banks:0};
+const state = {index:293,x:597,y:2,tx:0,ty:0};
+const fields = "xyzw";
+const sequence=Object.keys(names);
+// 自测题可直接打开对应的输入和轮次。普通标签切换不重置用户当前的像素。
+const examples=new Map([
+  ["scan-37",  ["scan",  3,{index:37}]],
+  ["scan-549", ["scan",  9,{index:549}]],
+  ["row-607",  ["row",   8,{x:607,y:2}]],
+  ["xor-v10",  ["xor",   3,{x:40,y:0}]],
+  ["column-10",["column",6,{x:597,y:10}]]
+]);
+function readMode(){
+  const key=location.hash.slice(1);
+  if(examples.has(key)){
+    const [page,s,values]=examples.get(key);
+    Object.assign(state,values);
+    pos[page]=s;
+    return page;
+  }
+  return sequence.includes(key)?key:"scan";
+}
+let mode=readMode();
+const chip=(label,cmd,value,pressed=false)=>`<button type="button" data-${cmd}="${value}" aria-pressed="${pressed}">${label}</button>`;
+const numeric=(label,key,max)=>`<label>${label}<input type="number" id="${key}" data-key="${key}" min="0" max="${max}" step="1" value="${state[key]}"></label>`;
+const quiet=s=>`<p class="quiet">${s}</p>`;
+const note=s=>`<p class="note">${s}</p>`;
+const math=(s,formula)=>`<div class="calc"><span>${s}</span><b>${formula}</b></div>`;
+const pane=(h,body)=>`<div class="pane"><h3>${h}</h3><p>${body}</p></div>`;
+const stats=items=>`<div class="stats">${items.map(([label,v])=>`<div class="stat"><span>${label}</span><strong>${v}</strong></div>`).join("")}</div>`;
+const legend=(a,b,c)=>`<div class="legend"><span><i></i>${a}</span>${b?`<span><i class="other"></i>${b}</span>`:""}${c?`<span><i class="past"></i>${c}</span>`:""}</div>`;
+const cell=(label,value,cl="",data="")=>{
+  const tag=data?"button":"div";
+  return `<${tag} class="box ${cl}" ${data}><span>${label}</span><strong>${value}</strong></${tag}>`;
+};
+function table(headers,rows,cl=""){
+  return `<table class="${cl}"><thead><tr>${headers.map(s=>`<th scope="col">${s}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
+}
+function tr(label,cells,now=false,cls=()=>"",data=()=>null){
+  return `<tr class="${now?"now":""}"><th scope="row">${label}</th>${cells.map((v,i)=>{
+    const attrs=data(i);
+    return `<td class="${cls(i)}">${attrs?`<button ${attrs}>${v}</button>`:v}</td>`;
+  }).join("")}</tr>`;
+}
+function show(title,view,question,explain,code,line,more){
+  $("title").textContent=title;
+  $("view").innerHTML=view;
+  $("question").textContent=question;
+  $("explain").innerHTML=explain;
+  $("code").textContent=code;
+  const src=mode==="scan"?"shfl_scan.cu":"shfl_integral_image.cuh";
+  $("source").href=src+"#L"+line;
+  $("source").textContent=src+" · L"+line+" ↗";
+  $("more").innerHTML=more;
+}
+function controls(){
+  if(mode==="scan"){
+    return `<div class="wrap">${numeric("数组下标","index",65535)}<small>0 ～ 65535</small></div>
+      <div class="wrap"><small>例子</small>${[37,293,549,65535].map(n=>chip("A["+n+"]","index",n,state.index===n)).join("")}</div>`;
+  }
+  if(mode==="banks") return `<div class="wrap">${numeric("Warp 号 ty","ty",7)}${numeric("Lane 号 tx","tx",31)}</div>
+      <div class="wrap">${[0,4,29,31].map(n=>chip("T"+n,"tx",n,state.tx===n)).join("")}</div>`;
+  const pixel=(x,y)=>chip(`(${x}, ${y})`,"pixel",x+","+y,state.x===x&&state.y===y);
+  return `<div class="wrap">${numeric("列 x","x",1919)}${numeric("行 y","y",1079)}<small>1920 × 1080</small></div>
+    <div class="wrap">${pixel(597,2)}${pixel(597,10)}${pixel(1919,1079)}</div>`;
+}
+
+// 每轮取数始终看同一份旧值。列扫描的分组边界由 j >= delta 保护。
+function rounds(input,deltas) {
+  const history=[input.slice()];
+  for(const delta of deltas){
+    const prev=history[history.length-1];
+    history.push(prev.map((v,i)=>v+(i>=delta?prev[i-delta]:0)));
+  }
+  return history;
+}
+function scan(s){
+  const n=state.index, b=div(n,256), t=n%256, w=div(t,32), l=t%32;
+  const base=b*256+w*32, delta=s>0&&s<=6?2**(s-1):0, take=delta>0&&l>=delta;
+  const history=rounds(Array(32).fill(1),[1,2,4,8,16,32]);
+  const before=history[Math.max(0,Math.min(s-1,6))], values=history[Math.min(s,6)];
+  const carry=(s>=7?w*32:0)+(s===9?b*256:0);
+  const warp=rounds(Array(8).fill(32),[1,2,4,8]);
+  const lines=[81,106,106,106,106,106,106,157,344,346];
+  let question,body,code;
+  if(!s){
+    question="data[id] 从哪里来？";
+    body=math("原数组下标",`${b} × 256 + ${t} = ${n}`)+`<p>每个线程读取一个 1，包含自己在内做前缀和。A[${n}] 最终要覆盖 0～${n}。</p>`;
+    code="int value = data[id];";
+  }else if(delta){
+    question=take?`T${t} 从谁取数？`:"这一轮为什么不加？";
+    const left=l-delta;
+    body=take?math(`T${t} 的旧值 + T${t-delta} 的旧值`,`${before[l]} + ${before[left]} = ${values[l]}`)+
+       `<p>本轮开始时 T${t-delta} 覆盖下标 ${n-delta-before[left]+1}～${n-delta}。合并后 T${t} 覆盖 ${n-values[l]+1}～${n}。</p>`:
+       math("进入 shuffle，但跳过加法",`lane ${l} &lt; ${delta}`)+
+       `<p>当前位置左边只有 ${l} 个同 warp 的线程。偏移越过起点时不跨到前一个 warp，保留 ${values[l]}。</p>`;
+    code=`n = __shfl_up_sync(0xffffffff,\n                   value, ${delta}, 32);\nif (lane_id >= ${delta}) value += n;`;
+  }else if(s===7){
+    question="怎样接上前面的 warp？";
+    body=math("Warp 内前缀 + 前面所有 warp 的和",`${l+1} + ${w*32} = ${t+1}`)+`<p>每个 warp 的 lane 31 写出 32。块同步后，warp 0 的前 8 个线程扫描这 8 项。再次同步后，${w?`T${t} 读取 sums[${w-1}]。`:"warp 0 无需补偏移。"}</p>`;
+    code="if (warp_id > 0)\n    blockSum = sums[warp_id - 1];\nvalue += blockSum;";
+  }else if(s===8){
+    question="第二次启动改了哪个数组？";
+    body=math("累计到本块末尾",`(${b} + 1) × 256 = ${(b+1)*256}`)+`<p>256 个块各自交出 256。单独一个块扫描这 256 项，原地更新 d_partial_sums。此刻 d_data[${n}] 仍为 ${t+1}。</p>`;
+    code="shfl_scan_test<<<1, 256, 32>>>(\n    d_partial_sums, 32);";
+  }else{
+    question=b?"为什么块号减了 1？":"块 0 需要加回吗？";
+    body=math("块内前缀 + 所有更早块的和",`${t+1} + ${b*256} = ${n+1}`)+
+      (b?`<p>data 从原下标 256 起算。局部下标 ${n-256} 落在新块 ${b-1} 的 T${t}。T0 将 partial_sums[${b-1}] 写进共享变量 buf，块内同步后所有线程读同一个值。</p>`:
+      "<p>原块 0 前面没有数据，第一次计算已得到正确答案。第三次启动跳过整个块 0。</p>");
+    code="uniform_add<<<255, 256>>>(\n    d_data + 256, d_partial_sums, 65536);";
+  }
+  const view=stats([["原始块 / 线程",`B${b} · T${t}`],["Warp / Lane",`W${w} · L${l}`],["当前值",values[l]+carry]])+
+    legend("当前线程",take?"本轮取数的来源":"",s>=7&&w?"前一 warp 的累计值":"")+
+    `<div class="board">${values.map((v,i)=>cell("T"+(w*32+i),v+carry,i===l?"hit":take&&i===l-delta?"from":"",`data-index="${base+i}"`)).join("")}</div>`+
+    quiet("点击方格可换线程。格子显示这一步结束时的值，shuffle 取的是上一步的值。")+
+    (s>=7?`<h3>共享内存 sums · 扫描后的 8 个 warp 和</h3><div class="board">${warp[4].map((v,i)=>cell("W"+i,v,i===w-1?"part":"")).join("")}</div>`:"");
+  const steps=table(["启动后",`d_data[${n}]`,b?`块和 [${b-1}]`:"块前偏移",`块和 [${b}]`],[
+    tr("① 块内",[t+1,b?256:"无",256],s===7),
+    tr("② 块和",[t+1,b?b*256:"无",(b+1)*256],s===8),
+    tr("③ 加回",[n+1,b?b*256:"无",(b+1)*256],s===9)
+  ]);
+  show("Warp 内的 32 个线程",view,question,body,code,lines[s],
+    '<h3>三次启动对照 · 块和数组保存在显存里</h3>'+steps+quiet("每个块 256 个线程，共 256 个块。块内共享的 sums 只活到本块结束，d_partial_sums 可以交给下一次启动。"));
+}
+function row(s){
+  const {x,y}=state,t=div(x,16),w=div(t,32),lane=t%32,j=x%16;
+  const source=120*y+t;
+  const hist=rounds(Array(32).fill(16),[1,2,4,8,16]);
+  const r=Math.max(0,Math.min(s-2,5)), offset=r?2**(r-1):0;
+  const prior=hist[r][lane]-16, earlier=s===8?w*512:0;
+  const val=i=>s===0?1:s===1?(i%4)+1:i+1+prior+earlier;
+  const vals=seq(16,val);
+  const view=stats([["输入 uint4 下标",source],["行内线程",`T${t} · L${lane}`],["选中的分量",`${fields[div(j,4)]}.${fields[j%4]}`]])+
+    legend("选中的像素","","相同的 4 像素分组")+
+    `<div class="board four">${vals.map((v,i)=>cell("x="+(16*t+i),v,j===i?"hit":div(i,4)===div(j,4)?"part":"",`data-pixel="${16*t+i},${y}"`)).join("")}</div>`+
+    quiet("每排四格最终组成一个 uint4。点选一格，再切到「XOR 写回」继续跟踪。")+
+    pane("输入和输出的单位",`一行输入是 120 个 uint4，每个装 16 个单字节像素。一行输出是 480 个 uint4，每个装 4 个 32 位前缀和。T${t} 的第 ${j} 项对应输出向量 V${div(x,4)}。`);
+  let question,body,code,line;
+  if(s===0){
+    question="一个 uint4 怎么装 16 个像素？";
+    body=math("输入向量地址",`${y} × 120 + ${t} = ${source}`)+`<p>四个 32 位分量都是 0x01010101。按字节拆开后，连续 16 个像素的值都是 1。</p>`;
+    code="scanline = &img[blockIdx.x * 120];\nget_prefix_sum(scanline[id], cta);";line=223;
+  }else if(s<=2){
+    question=s===1?"四组独立的前缀和":"四组合并成 16 项";
+    body=math(`result[${j}]`,s===1?`${j%4} + 1 = ${val(j)}`:`${j%4+1} + ${div(j,4)*4} = ${val(j)}`)+
+      (s===1?"<p>每组只把左边的值和自己相加。四个分组都从 1 开始。</p>":"<p>第二组加 4，第三组加更新过的 8，第四组再加 12。取最后一项 16 代表整个线程的和。</p>");
+    code=s===1?"result[0] = a.x;\nresult[1] = a.x + a.y;\n// 其余分组同理":"result[4..7]   += result[3];\nresult[8..11]  += result[7];\nresult[12..15] += result[11];";
+    line=s===1?79:104;
+  }else if(s<8){
+    const take=lane>=offset,n=take?hist[r-1][lane-offset]:0;
+    question=take?`向左 ${offset} 个线程取数`:"本轮没有更早的分组可加";
+    body=math(`result[${j}] 的变化`,`${val(j)-n} + ${n} = ${val(j)}`)+
+      (take?`<p>T${t-offset} 上一轮的末项是 ${n}。这些像素都在 T${t} 的 16 项之前，所以每项都加 ${n}。更新后的 sum 为 ${val(15)}。</p>`:
+       `<p>lane ${lane} 小于偏移 ${offset}，跳过加法，所有 16 个值保持不变。</p>`);
+    code=`n = tile.shfl_up(sum, ${offset});\nif (lane_id >= ${offset}) {\n    // 16 个 result[j] 都加 n\n    sum += n;\n}`;line=138;
+  }else{
+    question="同一行的前面还有几个 warp？";
+    body=math(`列 ${x} 的行前缀`,`${j+1} + ${prior} + ${earlier} = ${val(j)}`)+
+      `<p>自身包含 ${j+1} 个像素，同一 warp 内前 ${lane} 个线程包含 ${prior} 个，再加前面 ${w} 个完整 warp 的 ${earlier} 个像素。</p>`;
+    code="if (warp_id > 0) {\n    blockSum = sums[warp_id - 1];\n    // 每个 result[i] 加 blockSum\n}";line=195;
+  }
+  const four=seq(4,f=>cell("result."+fields[f],`${t*16+4*f+1}～${t*16+4*f+4}`,f===div(j,4)?"hit":"")).join("");
+  show(`T${t} · 列 ${t*16}～${t*16+15}`,view,question,body,code,line,
+    `<h3>本线程最终输出的四个向量</h3><div class="board four ranges">${four}</div>`+
+    note("原例把 120 个线程按 32 分组，最后只有 24 个线程。静态分组要求整除，且原例的 warp 0 会读取未初始化的槽位。这里展示算法预期值，不保证原程序在所有环境都成立。"));
+}
+// Vq 表示一行中的向量编号。寄存器矩阵的第一维为组内线程，第二维为字段编号。
+function exchange(base){
+  const start=seq(4,t=>seq(4,f=>base+4*t+f));
+  const one=seq(4,t=>seq(4,f=>start[t^f][f]));
+  const two=seq(4,t=>one[t^1].slice());
+  const writes=[0,8,4,12].map((off,i)=>seq(4,t=>{
+    const field=(t+(i%2)*2)%4;
+    return {field,addr:base+off+field,value:(i<2?one:two)[t][field]};
+  }));
+  return {start,one,two,writes};
+}
+function xor(s){
+  const {x,y}=state,v=div(x,4),group=div(x,64),base=group*16,first=group*4;
+  const {start,one,two,writes}=exchange(base);
+  const regs=s===0?start:s<4?one:two, f=v%4;
+  const original=div(v-base,4), a=original^f, b=a^1;
+  const holder=s===0?original:s<4?a:b, line=[295,303,309,313,319,329,332][s];
+  const write=[2,3,5,6].indexOf(s), batch=writes.findIndex(row=>row.some(o=>o.value===v));
+  const writer=writes[batch].findIndex(o=>o.value===v);
+  const owner=first+holder, others=seq(4,i=>"T"+(first+i));
+  const buttons=(q)=>`data-pixel="${q*4+x%4},${y}" title="跟踪 V${q}"`;
+  const board=table(["线程",...fields.split("")],regs.map((row,t)=>
+    tr(others[t],row.map(q=>"V"+q),false,i=>row[i]===v?"hit":write>=0&&writes[write][t].field===i?"from":"",i=>buttons(row[i]))
+  ),"packed");
+  const out=table(["写入",...others],writes.map((list,i)=>tr("①②③④"[i],list.map(o=>"V"+o.value),i===write,
+    j=>list[j].value===v?"hit":"",j=>buttons(list[j].value))),"packed");
+  const view=stats([["组的起始向量",`V${base}`],["当前持有者",`T${owner}.${fields[f]}`],["最终写入者",`T${first+writer}`]])+
+    legend(`跟踪 V${v}`,write>=0?"本轮其他写入字段":"")+board+
+    quiet("一格就是一个 uint4。点击它可改选跟踪对象，所选向量内的分量编号保持不变。")+
+    "<h3>四次写回 · 每个线程每次写一个向量</h3>"+out;
+  const route=math(`V${v} 所在的线程 · 初始 / 第一次 / 第二次`,`T${first+original} → T${first+a} → T${first+b}`);
+  let body=route,code;
+  if(s===0){
+    body+="<p>每个线程初始拥有连续的四个向量。若各线程同时写 x 字段，相邻线程的地址间隔为 4 个向量，也就是 64 字节。</p>";
+    code="idMask = id & 3;\nidSwizzle = (id + 2) & 3;\nidShift = (id >> 2) << 4;";
+  }else if(write<0){
+    body+=s===1?`<p>各字段分别异或 0、1、2、3。${fields[f]} 字段的向量从组内编号 ${original} 移到 ${original} ^ ${f} = ${a}，高位保持不变。</p>`:
+      `<p>这次四个字段都异或 1，交换相邻线程的整组数据。所选向量从组内编号 ${a} 移到 ${a} ^ 1 = ${b}。</p>`;
+    code=s===1?"// x 保留原值\ny = tile.shfl_xor(y, 1);\nz = tile.shfl_xor(z, 2);\nw = tile.shfl_xor(w, 3);":"// x、y、z、w 都做同样的交换\nx = tile.shfl_xor(x, 1);";
+  }else{
+    const order=writes[write].map(o=>"V"+o.addr).join("、");
+    body+=`<p>这一批按线程顺序写 ${order}。${write===batch?`T${first+writer} 选 ${fields[f]} 字段，正好写回 V${v}。`:`V${v} 的写入发生在第 ${batch+1} 批。`}</p>`;
+    const key=write%2?"idSwizzle":"idMask";
+    code=`integral_image[blockOffset + idShift\n    + ${key} + ${[0,8,4,12][write]}]\n    = idxToElem(${key});`;
+  }
+  const g=y*480+v;
+  show(`T${first}～T${first+3} · 四个字段的去向`,view,"同一个向量交给了谁？",body,code,line,
+    math("从向量位置换回像素下标",`(${y} × 480 + ${v}) × 4 + ${x%4} = ${y*1920+x}`)+
+    `<p>行内 V${v} 包含 ${4*v+1}～${4*v+4}。第 ${batch+1} 批由 T${first+writer} 写入全局向量 ${g}，分量 ${fields[x%4]} 的值为 ${x+1}。接下来的列扫描会读出这个值。</p>`);
+}
+function column(s){
+  const {x,y}=state, b=div(x,32), tx=x%32, ty=y%8, step=div(y,8), top=8*step;
+  const a=x+1, group=tx%4, worker=div(tx,4), lane=8*group+ty;
+  const owner=`(${tx}, ${ty})`, helper=`(${lane}, ${worker})`;
+  const hist=rounds(Array(8).fill(a),[1,2,4,8]);
+  const row=Math.min(4,Math.max(0,s-1)),d=row?2**(row-1):0;
+  const prev=ty?hist[4][ty-1]:0, carry=a*top, final=a+prev+carry;
+  const cycle=dir=>`<button data-shift="${dir}" ${step+dir<0||step+dir>134?"disabled":""}>${dir<0?"上":"下"}一批 8 行</button>`;
+  const grid=seq(256,n=>{
+    const col=n%32,r=div(n,32);
+    const cls=r===ty&&col===tx?"focus":col===tx?"vert":r===ty?"orig":"";
+    return `<i class="${cls}"></i>`;
+  }).join("");
+  const data=table(["位置",...seq(8,i=>"L"+(8*group+i))],[
+    tr("行号",seq(8,i=>top+i),false,i=>i===ty?"part":""),
+    ...hist.map((v,r)=>tr(["读入","i=1","i=2","i=4","i=8"][r],v,r===row&&s<6,i=>{
+      if(i===ty&&r===row)return "hit";
+      if(s>=6&&r===4&&i===ty-1)return "from";
+      if(s>=2&&s<=5&&r===row-1&&i===ty-d)return "from";
+      return "";
+    }))
+  ],"smallTable");
+  const view=`<div class="actions">${cycle(-1)}<b>step ${step} / 134</b>${cycle(1)}</div>`+
+    legend("同一列的 8 行","同一行的 32 列","选中的像素")+
+    `<div class="tile" role="img" aria-label="块 ${b} 的第 ${step} 批，选中线程 ${owner}">${grid}</div>`+
+    quiet(`块 ${b} 覆盖列 ${b*32}～${b*32+31}。当前批次为行 ${top}～${top+7}，交点 ${owner} 读写显存。`)+
+    `<h3>Warp ${worker} 的 8 个 lane · 扫描列 ${x}</h3>`+data+
+    quiet(s>=6?(ty?"绿色为本批局部结果，橙色为写回线程需要的上一行前缀。":"绿色为本批第一行的局部结果，这一行无需加本批前缀。"):"绿色为跟踪的值，橙色为该轮取到的旧值。");
+  let question,body,code;
+  if(!s){
+    question="哪个线程读取这个像素？";
+    body=math(`块 ${b} 的线程 ${owner}`,`img[${y*1920+x}] = ${a}`)+
+      `<p>图中每一横排属于一个 warp，一次读相邻 32 列。沿列计算所需的 8 个值分散在 8 个 warp。写入 sums[${tx}][${ty}] 后先等全块装完数据。</p>`;
+    code="sum = *p;\nsums[tx][ty] = sum;\n__syncthreads();";
+  }else if(s===1){
+    question="哪个线程接手列计算？";
+    body=math("显存读写线程 → 计算线程",`${owner} → ${helper}`)+
+      `<p>Warp ${worker} 扫描块内列 ${4*worker}～${4*worker+3}。其中 lane ${group*8}～${group*8+7} 通过共享内存取得块内列 ${tx} 的 8 项。线程 ${helper} 取走第 ${ty} 项。</p>`;
+    code=`j = ${lane} % 8;            // ${ty}\nk = ${lane} / 8 + ${worker} * 4;   // ${tx}\npartial_sum = sums[k][j];`;
+  }else if(s<=5){
+    question="这个 lane 会采用取到的值吗？";
+    body=ty>=d?math(`Lane ${lane} + Lane ${lane-d}`,`${hist[row-1][ty]} + ${hist[row-1][ty-d]} = ${hist[row][ty]}`)+
+      `<p>组内编号 ${ty} ≥ ${d}。两项来自同列，在本轮开始时覆盖相邻的两段行。</p>`:
+      math("组内编号小于偏移，跳过加法",`${ty} &lt; ${d}`)+
+      `<p>宽度为 32，借助组内编号判断，避免采用前一列的值。${d===8?"所有组内编号都小于 8，这一轮没有任何加法。":""}</p>`;
+    code=`n = __shfl_up_sync(mask,\n    partial_sum, ${d}, 32);\nif (lane_id >= ${d}) partial_sum += n;`;
+  }else if(s===6){
+    question=ty?"为什么这里取 ty − 1？":"为什么第 0 行跳过这一步？";
+    body=math("当前行 + 本批前面的行 + 之前各批",`${a} + ${prev} + ${carry} = ${final}`)+
+      `<p>计算线程 ${helper} 已把局部结果 ${hist[4][ty]} 写入 sums[${tx}][${ty}]。块同步后，原线程 ${owner} 仍保有自己的 ${a}。${ty?`它只需加上线程 (${lane-1}, ${worker}) 写到 sums[${tx}][${ty-1}] 的 ${prev}，再补上 stepSum。`:"本批没有更早的行，只加 stepSum，避免访问下标 -1。"}</p>`;
+    code="if (ty > 0)\n    sum += sums[tx][ty - 1];\nsum += stepSum;";
+  }else{
+    question="下一轮使用哪个累计值？";
+    body=math("stepSum + 本批最后一项",`${carry} + ${8*a} = ${carry+8*a}`)+
+      `<p>线程 ${owner} 在写回前等全块读完共享内存，再将 ${final} 存到 img[${y*1920+x}]。${step===134?"这是最后一批，循环结束。":`它下一轮会处理像素 (${x}, ${y+8})。`}</p>`;
+    code="stepSum += sums[tx][7];\n__syncthreads();\n*p = sum;";
+  }
+  const span=(l,h)=>l>h?"无":l===h?`第 ${l} 行`:`第 ${l}～${h} 行`;
+  const parts=stats([[span(0,top-1),carry],[span(top,y-1),prev],[span(y,y),a]]);
+  show(`像素 (${x}, ${y}) · 块 ${b}`,view,question,body,code,[384,404,417,417,417,417,430,440][s],
+    "<h3>最终写回值覆盖哪些行？</h3>"+parts+
+    math("完整积分 · 包含当前像素",`${carry} + ${prev} + ${a} = ${a} × ${y+1} = ${final}`));
+}
+function bankMap(stride,warp,permute){
+  const words=seq(32,i=>permute?(div(i,8)+warp*4)*stride+i%8:i*stride+warp);
+  const lanes=seq(32,b=>seq(32,i=>i).filter(i=>words[i]%32===b));
+  return {words,lanes,used:lanes.filter(a=>a.length).length,depth:Math.max(...lanes.map(a=>a.length))};
+}
+function banks(s){
+  const {tx,ty}=state, k=s?div(tx,8)+ty*4:tx, j=s?tx%8:ty;
+  const maps=[8,9].map(n=>bankMap(n,ty,s));
+  const diagrams=maps.map(({words,lanes,used,depth},i)=>{
+    const selected=words[tx]%32;
+    const cells=lanes.map((a,b)=>cell("B"+b,a.length||"·",b===selected?"hit":a.length>1?"from":"",
+      a.length?`data-tx="${a[0]}" title="Bank ${b} · T${a.join("、T")}"`:"")).join("");
+    return `<h3>sums[32][${i+8}] · 用到 ${used} 个 Bank，最多 ${depth} 个不同字落入同一 Bank</h3>
+      <div class="tiles">${cells}</div>`+quiet(`T${tx} 与 Bank ${selected} 对应。这个 Bank 收到的请求来自 T${lanes[selected].join("、T")}。`);
+  }).join("");
+  const view=legend("选中的 Bank","其他有冲突的 Bank")+diagrams+
+    note("方格内数字是同一条访存指令中落到该 Bank 的不同 32 位字数。点有数字的格子会选中其中第一个线程。");
+  const body=maps.map(({words},i)=>math(`步长 ${8+i} · 字下标 ${words[tx]}`,`(${k} × ${8+i} + ${j}) % 32 = ${words[tx]%32}`)).join("")+
+    (s?"<p>每 8 个线程切换到下一列。步长 9 使部分地址落在同一个 Bank，例如 warp 0 的 T0 和 T29 分别访问字 0、32。</p>":
+      "<p>固定 ty 时，8 和 32 有公因数 8，线程反复落入相同的 4 个 Bank。9 和 32 互质，所以 32 个线程分散到不同 Bank。</p>");
+  show("比较两种共享内存步长",view,`T${tx} 访问 sums[${k}][${j}]`,body,
+    s?"j = tx % 8;\nk = tx / 8 + ty * 4;\npartial_sum = sums[k][j];":"sums[tx][ty] = sum;",s?407:359,
+    pane("填充的收益取决于访问方式","每块额外使用 32 × 4 = 128 字节。切换上方的两种下标，观察同样的数组如何产生不同的 Bank 分布。这里假设首字在 Bank 0，按一个 warp 的一次 32 位访存推算。"));
+}
+const pages={scan,row,xor,column,banks};
+function render(){
+  const focus=document.activeElement;
+  const key=focus&&focus.tagName==="BUTTON"?JSON.stringify(focus.dataset):null;
+  document.querySelector("nav").innerHTML=sequence.map((key,i)=>
+    chip(`<span>0${i+1}</span>${names[key]}`,"page",key,key===mode)).join("");
+  $("controls").innerHTML=controls();
+  const s=pos[mode], steps=stages[mode];
+  $("stages").innerHTML=steps.map((label,i)=>chip(label,"stage",i,i===s)).join("");
+  $("status").textContent=`${s+1} / ${steps.length}`;
+  $("prev").disabled=s===0;
+  $("next").disabled=s===steps.length-1;
+  pages[mode](s);
+  if(focus&&!focus.isConnected){
+    const updated=focus.id?$(focus.id):Array.from(document.querySelectorAll("button")).find(el=>JSON.stringify(el.dataset)===key);
+    if(updated)updated.focus({preventScroll:true});
+  }
+}
+function step(d){
+  pos[mode]=Math.max(0,Math.min(stages[mode].length-1,pos[mode]+d));
+  render();
+}
+function updateField(el){
+  const name=el.dataset.key;
+  const v=el.valueAsNumber;
+  if(Number.isFinite(v))state[name]=Math.min(+el.max,Math.max(0,Math.trunc(v)));
+  el.value=state[name];
+}
+document.addEventListener("change",e=>{
+  if(!e.target.matches("input[data-key]"))return;
+  updateField(e.target);
+  // 保持表单节点不变，避免点击另一个控件触发失焦时吞掉这次点击。
+  pages[mode](pos[mode]);
+  const stub=document.createElement("div");
+  stub.innerHTML=controls();
+  $("controls").querySelectorAll("button").forEach((el,i)=>{
+    el.setAttribute("aria-pressed",stub.querySelectorAll("button")[i].getAttribute("aria-pressed"));
+  });
+});
+document.addEventListener("click",e=>{
+  const btn=e.target.closest("button");
+  if(!btn||btn.disabled)return;
+  const d=btn.dataset;
+  if(d.page){
+    mode=d.page;
+    if(location.hash!=="#"+mode)location.hash=mode;
+  }else if(d.stage!==undefined)pos[mode]=+d.stage;
+  else if(d.index!==undefined)state.index=+d.index;
+  else if(d.pixel!==undefined)[state.x,state.y]=d.pixel.split(",").map(Number);
+  else if(d.shift!==undefined)state.y+=8*Number(d.shift);
+  else if(d.tx!==undefined)state.tx=+d.tx;
+  else if(btn.id==="prev"||btn.id==="next")return step(btn.id==="prev"?-1:1);
+  render();
+});
+document.addEventListener("keydown",e=>{
+  if(e.target.tagName==="INPUT"){
+    if(e.key==="Enter")e.target.blur();
+    return;
+  }
+  if(e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.key==="ArrowLeft"||e.key==="ArrowRight"){
+    e.preventDefault();step(e.key==="ArrowLeft"?-1:1);
+  }
+});
+window.addEventListener("hashchange",()=>{
+  mode=readMode();render();
+});
+render();
+</script>
+</body>
+</html>

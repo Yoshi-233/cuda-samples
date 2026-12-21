@@ -1162,3 +1162,131 @@ readelf -d build/deviceQueryDrv/deviceQueryDrv | grep libcuda
 `main.cpp` 对每种长度连续扫描 100 次，每次都处理整批 `N = 6815744` 项。等待 GPU 完成后，用总秒数除以 100 得到 `timerValue`。整批吞吐量以 MElements/s 为单位，计算公式为 `1.0e-6 * N / timerValue`。回读和 CPU 校验在计时结束后进行。
 
 学习分支保留了原例的计算式，分子和打印的 `Size` 都取单个数组的长度。[短数组汇总](../cpp/2_Concepts_and_Techniques/scan/main.cpp#L142) 每批有 6656 个长度 1024 的数组，[长数组汇总](../cpp/2_Concepts_and_Techniques/scan/main.cpp#L201) 每批有 26 个长度 262144 的数组。同样的耗时换算为整批吞吐量，分别是原式的 6656 倍和 26 倍。向上游提交的 [PR #480](https://github.com/NVIDIA/cuda-samples/pull/480) 单独修正了统计口径和块大小相关的注释，核函数算法保持不变。
+
+## 线程 37 怎样用 shuffle 得到前缀和
+
+[一维逐轮读数](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html#scan) · [16 个像素](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html#row) · [四次写回](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html#xor) · [纵向累加](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html#column) · [比较两种 Bank 分布](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.html#banks)
+
+用浏览器离线打开 shfl_scan.html。按左右方向键逐步查看，切换行扫描、XOR 和列扫描时保留同一像素。页面按原例全 1 输入推算。下面标明实测的表格来自单独的 GPU 测试。
+
+[上一例](../cpp/2_Concepts_and_Techniques/scan/scan.cu#L93) 从共享内存读左边的旧值。[本例](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L106) 用 `__shfl_up_sync(mask, value, i, 32)` 取得同一 warp 中编号小 `i` 的 lane 在这一轮提供的 `value`。全 warp 参加交换，只有 `lane_id >= i` 的线程执行加法。每个位置保留包含自己的和。前四项换成 1、2、3、4 时，前四个结果是 1、3、6、10。[NVIDIA 的 warp shuffle 说明](https://docs.nvidia.com/cuda/archive/13.0.1/cuda-c-programming-guide/index.html#warp-shuffle-functions)
+
+[原例输入](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L303) 全是 1。下面是 T400 上临时副本记录的块 0 线程 37 的读数。它属于 warp 1，lane 为 5。
+
+| 偏移 | 参与加法的左侧值 | 更新后覆盖的下标 | `value` |
+| --- | --- | --- | --- |
+| 1 | 线程 36 的 1 | 36～37 | 2 |
+| 2 | 线程 35 的 2 | 34～37 | 4 |
+| 4 | 线程 33 的 2 | 32～37 | 6 |
+| 8、16、32 | 跳过加法 | 32～37 | 6 |
+
+各 warp 末线程将结果写入 [sums](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L119)。第一次块同步后，warp 0 的前 8 个线程把 8 个 32 扫描成 32、64、96、128、160、192、224、256。第二次块同步后，线程 37 [读取前一个 warp 的累计和](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L156)，把 6 + 32 写到 `data[37]`。
+
+### 从块内的 38 到全局的 294
+
+[原例](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L303) 的 65536 个输入都是 1。每个 warp 算完得到 1～32，末线程写入 32。每个块的 8 个 warp 合并后得到 1～256，线程 255 [把块总和 256 写入显存](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L168)。共享内存 `sums` 保存本块的 8 个 warp 和，显存 `d_partial_sums` 保存 256 个块的结果，供下次启动读取。
+
+在 T400 上用临时程序按[原例的顺序和参数启动三次核函数](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L342)，每一步都回读并逐项检查 65536 个数据和 256 个块结果。
+
+| 完成步骤 | `d_data[293]` | `d_data[549]` | `d_partial_sums` 前三项和末项 |
+| --- | ---: | ---: | --- |
+| 各块各自扫描 | 38 | 38 | 256、256、256、…、256 |
+| 扫描块和 | 38 | 38 | 256、512、768、…、65536 |
+| 跨块加回 | 294 | 550 | 256、512、768、…、65536 |
+
+第二次只用一个 256 线程块，`data` 指向 `d_partial_sums`，结果原地写回。第三个形参[默认为 NULL](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L65)，跳过另存块总和的分支。
+
+[第三次启动](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L346) 将数据首地址移到 `d_data + 256`，块和指针保持原位。新块 b 处理原第 b+1 号块，使用累计到原块 b 为止的和。新块 0 的线程 0 将 256 写进共享变量 `buf`，[块同步](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L192)后线程 37 写 `data[37]`，即 `d_data[293]`。它已有下标 256～293 的 38 项，再加 0～255 的 256 项，合计 294。原块 0 前面没有数据，无需加回。
+
+[主机打印的总和](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L357)来自第二次启动写出的最后一个块前缀和。第三次启动负责补齐每个位置。原例的 [CPUverify](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L204) 将带符号的差累加，正负误差可能抵消。临时程序逐项比较，三个阶段的错误数均为 0。
+
+## 积分图的一行怎样分给 120 个线程
+
+[二维示例](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L388) 使用 1920 × 1080 的单通道图像，下标从 0 开始，x 表示列，y 表示行。输入每个字节都是 1。先沿行累加到 x，结果为 x + 1。再沿列把上面各行和本行的结果加起来，积分图中这一项就是左上角到 (x, y) 的矩形之和，等于 (x + 1) × (y + 1)。对普通图像同样可以用四个积分图读数求任意矩形内的像素和。
+
+例如求列 596～597、行 1～2 的窗口和。用右下角的积分减去左侧和上方，再加回重复扣掉的左上角，得到 `I(597,2) - I(595,2) - I(597,0) + I(595,0) = 1794 - 1788 - 598 + 596 = 4`。即使图中像素值各不相同，仍只需这四次读取。窗口贴着上边或左边时，把越过边界的项当成零。
+
+[输入填充](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L420) 按字节执行。一个 uint4 的四个分量均为 `0x01010101`，[拆开](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L43)后共 16 个值为 1 的像素。每行分 120 份，用一个块处理，一共 1080 个块。输出每像素 4 字节，16 个结果放入 [packed_result](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L52) 的四个 uint4。输入每行 120 个 uint4，输出每行 480 个 uint4。源码给两个设备数组都分配了实际图像所需容量的 4 倍，理解行跨度时按有效项数算。
+
+在 [shfl_intimage_rows](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L223) 中取 `blockIdx.x = 2`、`threadIdx.x = 37`。读取 `img[2 × 120 + 37]`，对应这一行的列 592～607。先做四组独立的 1～4，再用[组末的值](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L102)依次补成 1～16。[warp 内扫描](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L137)时，lane 5 在偏移 1、2、4 时从线程 36、35、33 取得 16、32、32，每次都加到全部 16 项上，得到 81～96。再[补上 warp 0 的 512](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L190)，得到 593～608。
+
+| 跟踪像素 (597, 2) | 数值 |
+| --- | ---: |
+| 线程 37 的第 5 号位置，含自己共 6 项 | 6 |
+| 加上同一 warp 前五个线程 | 86 |
+| 加上第一个 warp，得到行前缀和 | 598 |
+| 把第 0、1、2 行在这一列的结果相加 | 1794 |
+
+CUDA 13.2、T400 上，临时程序分别调用原行、列核函数，每次回读 2073600 个结果，逐项校验均通过。另调用原 `get_prefix_sum` 读到线程 37 的四组输出依次为 593～596、597～600、601～604、605～608。[原例最后的检查](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L464)只比较右下角的和。
+
+**分组限制**　[NVIDIA 文档第 5.7.3.3.1 节](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/device-callable-apis.html#tiled-partition) 要求父组大小能被静态分组大小整除。原例 [120 个线程](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L409) 调用 [tiled_partition<32>](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L63) 时剩余 24 个线程。当前环境的实测结果不能保证这种配置在其他环境也能正确运行。
+
+### 行扫描结果由谁写回
+
+[`idxToElem`](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L230) 用 0～3 选择当前 `result.x/y/z/w`，按引用捕获，能看到交换后的内容。把行内第 j 个 `uint4` 记作 Vj，它包含列 4j～4j+3 的结果。输入全为 1 时，V0 为 (1, 2, 3, 4)，V1 为 (5, 6, 7, 8)。表中数字只表示 V 的编号。
+
+| 线程 | 初始 x、y、z、w | [第一次交换后](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L303) | [第二次交换后](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L319) |
+| --- | --- | --- | --- |
+| T0 | 0、1、2、3 | 0、5、10、15 | 4、1、14、11 |
+| T1 | 4、5、6、7 | 4、1、14、11 | 0、5、10、15 |
+| T2 | 8、9、10、11 | 8、13、2、7 | 12、9、6、3 |
+| T3 | 12、13、14、15 | 12、9、6、3 | 8、13、2、7 |
+
+[`shfl_xor`](https://docs.nvidia.com/cuda/archive/13.0.1/cuda-c-programming-guide/index.html#warp-shuffle-functions) 从组内编号为 `lane ^ mask` 的线程复制同一字段。第一次 x 不动，y、z、w 分别用 1、2、3。第二次对四个字段都用 1。只改变编号最低两位，交换始终在每四个相邻线程内部进行。
+
+| 写入行号 | T0～T3 依次写的行内向量下标 | 这些数据原来由谁计算 |
+| --- | --- | --- |
+| [309](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L309) | 0、1、2、3 | T0 |
+| [313](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L313) | 10、11、8、9 | T2 |
+| [329](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L329) | 4、5、6、7 | T1 |
+| [332](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L332) | 14、15、12、13 | T3 |
+
+[合并访问](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#coalesced-access-to-global-memory)看同一条访存指令的地址。以这四个线程为例，直接同时写自己的 x 会访问向量 0、4、8、12，涉及四段 32 字节空间。重排后第一次写 0、1、2、3，只涉及两段。第二次的 10、11、8、9 也覆盖相邻四个向量。这个推算没有计入交换和选择字段的开销。
+
+在行 y=2，T37 计算 V148～V151。V149 的四个值为 597～600。两次 y 字段交换使它从 T37 到 T36 再回到 T37。第三次写的全局向量下标为 2 × 480 + 144 + 4 + 1 = 1109。第二个分量 598 对应标量下标 1109 × 4 + 1 = 4437，也就是 2 × 1920 + 597。
+
+CUDA 13.2、T400 上用临时副本记录了第 2 号行 120 个线程在三处的字段和四次写入，480 个向量位置各写一次。原核函数编译出的 PTX 中有 28 条 `shfl.sync.bfly` 和 4 条 `st.global.v4.u32`，未测量重排带来的性能差异。
+
+### 积分图怎样跨行累加
+
+[列扫描启动](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L448)时，1920 列分给 60 个块。一个块有 32 × 8 个线程，每个 warp 横向读连续 32 列。块号 18 负责 x=576～607，沿纵向每次处理 8 行。[循环](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L377)写死了 135 次，刚好覆盖 1080 行，未用参数 `height` 控制边界。
+
+像素坐标用 (x, y)，线程坐标用 (tx, ty)，都从 0 开始。输入全为 1，行扫描后 x=597 这一列每行都是 598。第一次迭代中，线程 (21, 2) 从 `img[2 × 1920 + 597]` 读到 598，留下自己的 `sum`，再将 598 写入 `sums[21][2]`。[第 386 行](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L386)让全块写完再按列取数。
+
+原来同一列的 8 个值分属 8 个 warp。[重新分配读取位置](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L404)后，`k = tx / 8 + ty * 4` 选块内列，`j = tx % 8` 选这批里的行。warp 5 的线程 (8, 5)～(15, 5) 依次取出 `sums[21][0..7]`，于是这 8 个值就可以在同一 warp 内交换。线程 (21, 2) 这时也在干活，它计算的是 `sums[10][5]`，得到 587 × 6 = 3522，和它自己留下的 598 分开保存。
+
+| warp 5 的 lane | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 组内编号 j | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| 读入 | 598 | 598 | 598 | 598 | 598 | 598 | 598 | 598 |
+| i=1 | 598 | 1196 | 1196 | 1196 | 1196 | 1196 | 1196 | 1196 |
+| i=2 | 598 | 1196 | 1794 | 2392 | 2392 | 2392 | 2392 | 2392 |
+| i=4 | 598 | 1196 | 1794 | 2392 | 2990 | 3588 | 4186 | 4784 |
+
+[`__shfl_up_sync`](https://docs.nvidia.com/cuda/archive/13.0.1/cuda-c-programming-guide/index.html#warp-shuffle-functions) 的宽度为 32。这里 `lane_id = tidx % 8` 等于 j。只有 j ≥ i 才累加，越过 8 人小组边界取得的值会被丢弃。i=8 时无人累加。
+
+[第 425 行](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L425)让所有线程写完这批的列前缀再读。线程 (21, 2) 用自己的 598 加上线程 (9, 5) 写的 `sums[21][1]`，刚好包含前三行。若再把 598 加到线程 (10, 5) 写的 `sums[21][2]`，当前行就会算两次。
+
+| step | 写回位置 | 当前行的 sum | 本批前两行的和 | 更早各批的 stepSum | 写回值 | 下一批的 stepSum |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | (597, 2) | 598 | 1196 | 0 | 1794 | 4784 |
+| 1 | (597, 10) | 598 | 1196 | 4784 | 6578 | 9568 |
+| 134 | (597, 1074) | 598 | 1196 | 641056 | 642850 | 645840 |
+
+每个线程都用本列的 `sums[tx][7]` 更新自己的 `stepSum`。[第 443 行](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L443)保护本轮最后的共享内存读取，防止快线程提前写入下一批。随后 `*p = sum` 原地写回显存。
+
+**为什么每列留 9 个位置**　按 [32 个 Bank 的映射规则](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#shared-memory-and-memory-banks)，假设首字在 Bank 0。固定 ty 时，一个 warp 写 `sums[tx][ty]` 的 Bank 编号是 `(tx * 9 + ty) % 32`。步长 8 只用到 4 个 Bank，每个 Bank 对应 8 个不同地址。步长 9 让 32 个线程分到 32 个 Bank，代价是每块多 128 字节。换成 `sums[k][j]` 要重新判断，例如 warp 0 的 lane 0 和 29 访问字下标 0 和 32，仍落在同一 Bank。
+
+两张表的值来自 CUDA 13.2、T400 上的临时副本。记录了 135 次迭代，行扫描和列扫描各检查 2073600 项，均与推算一致。Bank 分布按地址推算，未测量性能。
+
+### shfl_scan 的校验与分组限制
+
+个人分支保留 NVIDIA 原算法。下列修复分别针对不同问题，阅读本地代码时仍能看到原实现。
+
+| 位置 | 原例的行为 | 上游记录 |
+| --- | --- | --- |
+| [CPUverify](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L204) | 输入 [1, 1] 时，期望 [1, 2]。若回读 [2, 1]，两项差为 −1、+1，原例会判为正确。计时又反复扫描上一轮输出，默认输入在首轮计时末尾算出 2147450880 + 65536，超出 32 位有符号整数范围。 | [PR #483](https://github.com/NVIDIA/cuda-samples/pull/483) 用独立缓冲区从原输入重新计算，每轮从 0 开始，计时后逐项统计不匹配数。 |
+| [行扫描的分组与共享内存](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_integral_image.cuh#L165) | 120 个线程的末组缺少 lane 31。只有 T31、T63、T95 写入前三个槽位，warp 0 接着读取的 `sums[3..31]` 没有初始化。原例需要前三个累计和，实测通过仍不能保证分组合法。 | [Issue #473](https://github.com/NVIDIA/cuda-samples/issues/473) · [PR #474](https://github.com/NVIDIA/cuda-samples/pull/474) |
+| [图像缓冲区](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L418) | 一张 1920 × 1080 灰度图只需 2073600 个输入字节，32 位积分图需 8294400 字节。原例两个显存区都申请了所需容量的 4 倍。 | [Issue #273](https://github.com/NVIDIA/cuda-samples/issues/273) · [PR #455](https://github.com/NVIDIA/cuda-samples/pull/455) |
+
+在独立的 CPU 测试中，原函数接受了交换两项的错误结果，主机端 UBSan 也报告了上述溢出。PR #483 的函数检出两项错误，默认输入与含正、负值的非均匀输入均通过参考校验。计时不含参考缓冲区分配和逐项比较。另两个 PR 由其他贡献者提出。
