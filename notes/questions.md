@@ -710,6 +710,37 @@ x = 18 × 32 + 21 = 597，y = 8 + 2 = 10。行 0～7 的和 4784 留在 `stepSum
 
 </details>
 
+## 同一批字节怎样分桶
+
+只读输入的头 8 个字节 59、21、126、181、165、211、57、169。64 桶的第 14 号桶是多少？256 桶中要把哪几个桶相加才能得到同一个数？
+
+<details>
+<summary>对照桶号和计数</summary>
+
+桶 14 覆盖 56～59，57 和 59 各出现一次，所以计数是 2。256 桶中下标 56、57、58、59 的计数分别为 0、1、0、1，相加也是 2。[追踪首个 uint4 和完整输入](knowledge.md#同一批字节怎样分成-64-桶和-256-桶) · [修改输入](../cpp/2_Concepts_and_Techniques/histogram/histogram.html#bins)
+
+</details>
+
+## 直方图的写入位置与合并
+
+假设块 0 的 T0、T16 和 T37 都读到 59。64 桶版分别写哪个字节？256 桶版哪些线程会更新同一格？
+
+<details>
+<summary>核对两个版本的寻址单位</summary>
+
+64 桶版都更新第 14 号桶，行基址是 896，三个字节下标分别为 896、897、918。256 桶版 T0、T16 在 warp 0，都更新 uint 下标 59。T37 在 warp 1，更新下标 315。[线程重排](../cpp/2_Concepts_and_Techniques/histogram/histogram.html#private) · [warp 内共享](../cpp/2_Concepts_and_Techniques/histogram/histogram.html#warp)
+
+</details>
+
+第一阶段共有 4370 张 64 桶直方图。第二阶段合并桶 14 时，T17 和 T18 各读几项？如果换成 256 桶版，T240 到 T255 能否在读取局部表后直接跳过归约？
+
+<details>
+<summary>核对最后一行和块同步</summary>
+
+4370 = 17 × 256 + 18。T17 读 18 项，最后一项是第 4369 行。T18 只读 17 项。256 桶版有 240 行，最后 16 个线程要在共享内存中放入 0，其他线程在第一轮会读取这些位置，所以它们仍要执行原例的初始化和同步。[逐轮合并](../cpp/2_Concepts_and_Techniques/histogram/histogram.html#merge)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

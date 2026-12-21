@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>直方图 · 两种 CUDA 分桶方法</title>
+<style>
+:root{--bg:#f2f6f5;--paper:#fff;--ink:#193039;--dim:#536970;--line:#d8e3e3;--tint:#f0f5f5;--sea:#006957;--mint:#d9f4e9;--gold:#944607;--sand:#fff1dc;--blue:#4c47a3;--iris:#eeecff;--on:#fff;--mono:"Cascadia Code",Consolas,"Liberation Mono",monospace}
+@media(prefers-color-scheme:dark){
+:root{--bg:#0e1b20;--paper:#17292f;--ink:#e0f0f1;--dim:#afc5cc;--line:#344e55;--tint:#20363d;--sea:#75e2bf;--mint:#164b41;--gold:#ffbc80;--sand:#473524;--blue:#c1bcff;--iris:#343052;--on:#082d25}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 system-ui,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}
+header{background:var(--paper);border-bottom:1px solid var(--line)}
+main,header>div,footer{max-width:1180px;margin:auto;padding:0 22px}
+header>div,footer,.bar,.spread,nav,.legend,.group{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+header>div,footer,.bar,.spread{justify-content:space-between}
+header>div{padding-block:24px}
+.kicker{font:600 12px var(--mono);letter-spacing:.09em;color:var(--sea)}
+h1,h2,h3,p,pre{margin:0}
+h1{font-size:clamp(24px,3vw,32px);letter-spacing:-.02em;margin-top:5px;line-height:1.45}
+h2{font-size:20px;line-height:1.4}h3{font-size:15px;line-height:1.5}
+code,pre,.num,output,.cell b,.cell small{font-family:var(--mono)}
+small,.muted,footer,.legend{color:var(--dim);font-size:13px}
+a{color:var(--sea);text-underline-offset:3px;overflow-wrap:anywhere}
+button,input{font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);padding:6px 11px;min-height:37px}
+button{cursor:pointer;font-size:14px;font-weight:600;line-height:1.45;touch-action:manipulation}
+button:disabled{cursor:default;opacity:.42}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+button:hover:not(:disabled){border-color:var(--sea);box-shadow:inset 0 0 0 1px var(--sea)}
+button[aria-pressed=true]{color:var(--sea);background:var(--mint);border-color:var(--sea)}
+input[type=range]{width:100%;accent-color:var(--sea);padding:0;margin:0;cursor:pointer;min-height:24px}
+input[type=number]{width:82px;font:600 16px var(--mono)}
+label{font-weight:600;font-size:14px;display:inline-flex;align-items:center;gap:6px}
+nav{padding:18px 0 14px;gap:6px}
+nav button{flex:1;min-height:45px;border-color:transparent;background:transparent;white-space:nowrap}
+nav button small{font:13px var(--mono);margin-right:8px}
+nav [aria-pressed=true]{background:var(--paper);border-color:var(--line)}
+.panel{background:var(--paper);border:1px solid var(--line);padding:20px;border-radius:15px;min-width:0}
+.panel>*+*{margin-top:15px}
+.panel>h3+*,.panel>.legend+*,.panel>.spread+*,.panel>pre+*{margin-top:8px}
+.bar{padding-block:14px}
+.bar>*{margin-top:0}
+.layout{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(325px,1fr);gap:14px;margin:14px 0;align-items:start}
+aside{font-size:14px}
+.cellGrid,.tiles,.stats{display:grid;gap:5px;grid-template-columns:repeat(var(--n,8),minmax(0,1fr))}
+.cell,.stat{display:grid;justify-items:center;align-content:center;gap:3px;min-width:0;overflow-wrap:anywhere;border:1px solid transparent;border-radius:8px;background:var(--tint);padding:8px 2px;line-height:1.35}
+.cell b{font-size:17px}.cell small{font-size:12px}
+.cell.picked,.picked{background:var(--sea);color:var(--on);border-color:var(--sea)}
+.cell.related,.related{background:var(--sand);color:var(--gold);border-color:var(--gold)}
+.cell.mark,.mark{background:var(--iris);color:var(--blue)}
+.cell:is(.picked,.related,.mark) small{color:inherit}
+.cellGrid.dense{gap:4px}.dense .cell{padding-block:5px}.dense .cell b{font-size:15px}
+.stats{gap:8px}.stat{justify-items:start;padding:11px 13px}
+.stat b{font:600 19px var(--mono)}.stat small{font-size:12px}
+.result,.detail,.warn{border-radius:11px;padding:13px 15px;overflow-wrap:anywhere}
+.result{background:var(--mint);color:var(--sea);font-weight:600;font-size:13px}
+.result b{font:650 clamp(17px,1.6vw,21px)/1.45 var(--mono);display:block;margin-top:5px}
+.detail{background:var(--tint)}.warn{background:var(--sand);color:var(--gold)}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--sea)}
+.legend span:nth-child(2) i{background:var(--gold)}.legend span:nth-child(3) i{background:var(--blue)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;font-size:13px;background:#14383e;color:#e6faf3;border-radius:10px;padding:14px}
+.codeLink{font:13px var(--mono)}
+.codeLink a{display:inline-block}
+.line{border-top:1px solid var(--line);padding-top:14px}
+.range{display:grid;align-items:center;grid-template-columns:auto minmax(60px,1fr) auto;gap:10px}
+.range button{min-width:40px}
+.range button:last-child,.primary{background:var(--sea);color:var(--on)}
+.chart{display:flex;align-items:end;gap:2px;height:116px;position:relative;padding-top:13px;background-image:linear-gradient(to top,var(--line) 1px,transparent 1px);background-size:100% 25%}
+.chart i{flex:1;background:var(--blue);border-radius:2px 2px 0 0;min-height:2px}
+.chart i.key{background:var(--sea);outline:1px solid var(--sea)}
+.chart i.empty{background:var(--line)}
+span.bits{display:inline-block;font:600 22px var(--mono);letter-spacing:.12em;white-space:nowrap}
+.bits b{background:var(--mint);color:var(--sea);padding:4px 5px}.bits em{background:var(--sand);color:var(--gold);padding:4px 5px;font-style:normal}
+.pipeline{display:flex;align-items:stretch;gap:8px;flex-wrap:wrap}
+.pipeline .node{flex:1;min-width:97px;text-align:center;padding:10px 5px;display:grid;gap:4px}
+.node b{font-family:var(--mono);font-size:18px}.node small{color:inherit}
+footer{padding-block:17px 34px}
+@media(max-width:970px){.layout{grid-template-columns:minmax(0,1fr)}nav button{padding-inline:5px}}
+@media(max-width:720px){
+  main,header>div,footer{padding-inline:12px}
+  header>div{padding-block:16px}header svg{display:none}
+  nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:12px 0}
+  nav button{font-size:13px;min-height:38px;padding:5px 2px}nav button small{font-size:11px;margin-right:4px}
+  .panel{padding:14px;border-radius:12px}.layout{gap:10px;margin:10px 0}
+  .group,.bar{gap:7px}h2{font-size:18px}
+  .stat{padding:8px}.stat b{font-size:16px}.stats{gap:5px}
+  .cellGrid:not(.dense){grid-template-columns:repeat(4,minmax(0,1fr))}
+  .dense .cell small{font-size:11px}.dense .cell b{font-size:14px}
+  .chart{gap:1px}.range{gap:6px}.range button{padding-inline:7px}
+  .node b{font-size:15px}.pipeline .node{min-width:105px}
+}
+@media(max-width:450px){
+  .tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .dense .cell{padding-inline:0}.dense .cell small{font-size:10px}
+  .cellGrid.dense{gap:3px}button{padding-inline:8px}.cell{padding-inline:1px}.cell b{font-size:16px}
+  span.bits{font-size:19px}.stat small{font-size:11px}.stat b{font-size:15px}
+}
+@media(max-width:355px){nav{grid-template-columns:repeat(2,minmax(0,1fr))}.cellGrid.dense{grid-template-columns:repeat(4,minmax(0,1fr))}}
+</style>
+</head>
+<body>
+<header><div>
+ <div><div class="kicker">CUDA SAMPLES　/　02　/　HISTOGRAM</div>
+ <h1>直方图里的线程分工</h1>
+ <p class="muted">从一个输入字节，到共享内存中的计数器，再到所有块的总和。</p></div>
+ <svg width="168" height="66" viewBox="0 0 168 66" aria-hidden="true">
+  <path d="M0 60H168M0 40H168M0 20H168" stroke="var(--line)" stroke-width="1"/>
+  <path d="M6 60V52M18 60V41M30 60V25M42 60V7M54 60V14M66 60V29M78 60V38M90 60V44M102 60V35M114 60V21M126 60V26M138 60V38M150 60V47M162 60V54" fill="none" stroke="var(--sea)" stroke-width="8"/>
+  <path d="M102 60V35M114 60V21M126 60V26M138 60V38" stroke="var(--gold)" stroke-width="8"/>
+ </svg>
+</div></header>
+<main>
+ <nav aria-label="选择主题"></nav>
+ <div class="bar panel" id="tools"></div>
+ <div class="layout">
+  <section class="panel" id="figure" aria-label="计算过程"></section>
+  <aside class="panel" id="why" aria-label="当前步骤和源码"></aside>
+ </div>
+ <section class="panel" id="summary" aria-label="结果核对"></section>
+ <noscript>请启用 JavaScript。所有计算都在本地完成。</noscript>
+</main>
+<footer><span>首屏仅修改 16 个演示字节。其他页面按本机默认输入重放，不调用 GPU。</span><span><a href="main.cpp">main.cpp</a>　<a href="histogram64.cu">histogram64.cu</a>　<a href="histogram256.cu">histogram256.cu</a>　<a href="../../../notes/knowledge.md">学习笔记</a></span></footer>
+<script>
+"use strict";
+// 固定数据取自 Linux 上 glibc 的 srand(2009)，按 main.cpp 生成 64 MiB 的 rand() % 256。
+// 依据两个核函数的网格步长按整数重放，只保留需要展示的字节、桶和局部计数。
+// lane64 保存第二个核函数每个线程将多行相加后的值。lane256 只保存前 240 个非补零位置。
+
+const initial = [59, 21, 126, 181, 165, 211, 57, 169, 234, 141, 30, 189, 76, 112, 243, 213];
+const bins = [
+  262441, 262157, 261969, 261830, 262095, 262314, 262993, 262146, 261994, 263027, 262969, 261020, 261759, 261465, 262788, 261604,
+  261711, 261759, 262033, 262239, 261791, 262611, 262046, 261892, 261617, 261403, 261100, 261650, 261477, 262108, 262295, 261788,
+  262725, 261468, 262550, 261624, 262580, 262270, 262374, 262459, 262369, 262309, 261895, 262397, 261410, 262553, 262030, 262314,
+  262556, 261647, 261789, 261651, 261977, 262369, 261333, 261735, 262211, 261781, 262327, 261581, 261762, 261167, 262048, 262595,
+  261979, 262007, 261939, 261873, 262169, 261968, 261566, 261590, 262596, 261944, 261262, 261751, 261669, 261491, 262199, 262528,
+  262439, 262963, 261476, 262050, 263053, 262703, 262192, 261881, 261077, 262237, 262123, 262324, 261783, 262635, 261935, 262726,
+  262082, 262359, 261057, 262559, 262499, 262196, 263234, 261791, 262106, 262166, 262999, 261848, 262239, 262351, 263021, 261212,
+  261669, 262796, 262229, 262478, 262418, 261651, 261596, 262614, 262089, 261472, 262511, 261686, 262331, 261771, 262169, 261674,
+  262121, 262448, 262361, 262526, 262176, 262893, 261555, 261715, 261334, 261952, 262467, 262943, 262246, 262049, 262239, 262064,
+  262305, 262603, 261588, 262707, 262576, 262201, 263278, 261355, 261755, 262267, 262510, 262584, 263251, 262937, 262227, 262562,
+  261761, 262675, 261683, 262212, 262131, 261868, 262269, 261256, 263623, 262682, 261839, 261181, 262553, 262177, 261093, 261830,
+  262910, 262197, 262460, 262696, 263447, 262594, 262629, 262635, 261599, 262146, 262149, 261565, 261943, 262309, 261915, 262440,
+  261930, 261883, 261581, 261406, 262517, 262084, 263306, 262181, 262344, 262679, 262572, 262255, 262558, 261773, 262442, 262167,
+  262687, 262025, 263006, 261666, 262044, 261801, 261842, 261495, 261723, 261637, 261543, 262953, 262487, 262839, 261889, 262172,
+  263055, 262686, 262374, 262670, 262386, 261834, 261578, 261700, 262985, 261465, 262173, 262931, 261832, 262842, 261613, 262290,
+  262695, 261968, 262164, 261339, 261912, 261297, 262847, 261453, 262502, 262576, 261195, 261862, 262507, 262406, 262348, 262682
+];
+const thread14 = [
+  7, 6, 4, 2, 3, 2, 8, 7, 7, 2, 3, 3, 6, 4, 5, 1,
+  3, 3, 6, 4, 3, 5, 0, 8, 6, 7, 7, 3, 4, 5, 1, 2,
+  4, 4, 3, 4, 3, 4, 3, 2, 3, 4, 5, 1, 2, 1, 3, 6,
+  3, 4, 4, 8, 3, 3, 4, 4, 1, 4, 4, 6, 2, 2, 3, 3
+];
+const word0 = [
+  [59,21,126,181,165,211,57,169,234,141,30,189,76,112,243,213],
+  [160,175,68,240,245,103,50,152,191,216,9,169,159,95,216,147],
+  [151,99,150,74,187,25,45,12,7,247,189,152,106,29,217,185],
+  [159,192,121,145,39,92,236,174,164,67,23,90,246,230,107,122],
+  [253,77,153,54,237,170,149,46,5,3,40,169,214,133,57,227],
+  [156,164,186,101,4,209,216,247,103,125,227,235,57,254,54,194],
+  [113,160,246,145,145,101,129,169,227,91,190,86,162,163,57,70],
+  [40,245,232,240,80,227,113,111,8,211,37,154,77,239,162,164],
+  [81,228,92,81,49,59,110,170,138,227,228,31,50,7,168,244],
+  [128,25,130,130,130,98,192,159,224,78,16,44,187,220,9,79],
+  [12,228,54,170,39,183,167,199,223,215,51,251,201,157,41,248],
+  [191,125,29,203,246,48,249,173,255,59,182,130,63,123,250,4],
+  [65,214,192,163,160,207,254,154,134,146,115,113,109,41,240,239],
+  [171,49,243,232,24,21,130,77,175,251,228,25,141,197,11,228],
+  [25,87,224,36,235,69,174,214,197,124,111,38,74,193,17,93]
+];
+const lane64 = [
+  4167, 4254, 4458, 4326, 4246, 4403, 4203, 4396, 4287, 4295, 4338, 4281, 4352, 4424, 4412, 4258,
+  4320, 4303, 4011, 3949, 4089, 4049, 4178, 4180, 4146, 4005, 4075, 4080, 4103, 4129, 4032, 4097,
+  4126, 4058, 4106, 3967, 4095, 4192, 4072, 4148, 4101, 4167, 4103, 4043, 4058, 4053, 4032, 4080,
+  4086, 3998, 4159, 4109, 4070, 3990, 4056, 4040, 4096, 4019, 4182, 4085, 4048, 4175, 4088, 4035,
+  4093, 3955, 4023, 4167, 4107, 4007, 4111, 4108, 4106, 4056, 4064, 4056, 4041, 4115, 4035, 4069,
+  4091, 4144, 4126, 4062, 4022, 4099, 4165, 4126, 4151, 4130, 4054, 3997, 4113, 4005, 4067, 4104,
+  4109, 4130, 4028, 4120, 4052, 4040, 4102, 4105, 4145, 3972, 4051, 3998, 3997, 4080, 4076, 4117,
+  4075, 4068, 3940, 4079, 4069, 4027, 4125, 3934, 4073, 4092, 4143, 4118, 3956, 4054, 4223, 4153,
+  4126, 4160, 4106, 4102, 4160, 4081, 4105, 4025, 4099, 4143, 4089, 4034, 4068, 4026, 4054, 4023,
+  4002, 4160, 4064, 3991, 4016, 4066, 4042, 4193, 4107, 4066, 4137, 4121, 4162, 4093, 3997, 4088,
+  4046, 4097, 4052, 4083, 3996, 4097, 4113, 4145, 4162, 4083, 4039, 4132, 3987, 4070, 4122, 4098,
+  4031, 4034, 4132, 4126, 4018, 4008, 3973, 4140, 4172, 4062, 4048, 3989, 4114, 4087, 4052, 4093,
+  4062, 4160, 4105, 4029, 4087, 4160, 4033, 4009, 4096, 4080, 4019, 4045, 4003, 3993, 4018, 4157,
+  4068, 4054, 4159, 4003, 3965, 3986, 4031, 4077, 4103, 4069, 4062, 4221, 4071, 4125, 4097, 4047,
+  4055, 4033, 4092, 4013, 4055, 4128, 4088, 4184, 4121, 4013, 4008, 3957, 4132, 4030, 4126, 4055,
+  4089, 4118, 4089, 3965, 3958, 4139, 4110, 4207, 4139, 4069, 3926, 4017, 4071, 4079, 4055, 4175
+];
+const parts64 = [247, 229, 238, 219, 215, 234, 238, 224, 255, 231, 238, 218, 242, 235, 228, 219, 230, 227];
+const lane256 = [
+  1020, 1134, 1068, 1121, 1121, 1100, 1082, 1140, 1117, 1127, 1096, 1096, 1057, 1063, 1090, 1091,
+  1144, 1090, 1077, 1087, 1124, 1088, 1150, 1073, 1124, 1063, 1098, 1101, 1084, 1040, 1057, 1117,
+  1069, 1106, 1157, 1053, 1116, 1132, 1015, 1129, 1099, 1084, 1080, 1149, 1099, 1070, 1106, 1146,
+  1068, 1034, 1096, 1092, 1111, 1109, 1099, 1163, 1088, 1130, 1086, 1140, 1028, 1034, 1090, 1126,
+  1095, 1056, 1102, 1097, 1080, 1054, 1077, 1098, 1111, 1040, 1072, 1105, 1110, 1092, 1069, 1103,
+  1125, 1104, 1032, 1123, 1112, 1088, 1106, 1056, 1116, 1133, 1069, 1125, 1101, 1115, 1008, 1073,
+  1109, 1021, 1053, 1119, 1103, 1024, 1081, 1091, 1054, 1099, 1111, 1051, 1110, 1096, 1091, 1123,
+  1058, 1047, 1067, 1091, 1080, 1118, 1111, 1064, 1088, 1046, 1041, 1089, 1153, 1059, 1112, 1116,
+  1132, 1104, 1110, 1105, 1038, 1108, 1064, 1094, 1075, 1077, 1063, 1031, 1185, 1114, 1090, 1085,
+  1121, 1126, 1054, 1001, 1061, 1082, 1173, 1108, 1031, 1059, 1127, 1099, 1090, 1061, 1060, 1091,
+  1087, 1050, 1051, 1145, 1094, 1082, 1140, 1119, 1100, 1126, 1149, 1113, 1062, 1103, 1096, 1091,
+  1047, 1090, 1078, 1071, 1009, 1100, 1076, 1108, 1094, 1089, 1113, 1087, 1058, 1019, 1103, 1083,
+  1069, 1121, 1113, 1059, 1130, 1116, 1081, 1058, 1078, 1034, 1113, 1101, 1083, 1126, 1083, 1086,
+  1092, 1071, 1074, 1051, 1086, 1105, 1162, 1109, 1086, 1085, 1089, 1107, 1115, 1100, 1115, 1049,
+  1047, 1097, 1061, 1064, 1110, 1142, 1107, 1135, 1100, 1036, 1072, 1054, 1076, 1081, 1014, 1119
+];
+const thread59 = [
+  6, 8, 6, 4, 3, 3, 4, 9, 4, 6, 6, 7, 4, 4, 8, 4,
+  6, 4, 6, 6, 2, 5, 4, 5, 6, 7, 4, 5, 9, 4, 3, 6,
+  11, 4, 8, 8, 7, 9, 5, 5, 5, 5, 3, 5, 3, 7, 4, 4,
+  4, 6, 2, 2, 6, 7, 7, 1, 4, 5, 7, 4, 4, 3, 12, 3,
+  6, 2, 5, 3, 2, 8, 5, 10, 7, 4, 5, 7, 7, 8, 5, 6,
+  5, 7, 4, 7, 4, 2, 6, 3, 3, 7, 7, 5, 10, 1, 4, 3,
+  5, 3, 5, 4, 5, 4, 4, 9, 6, 4, 6, 7, 2, 8, 7, 6,
+  6, 7, 5, 2, 5, 8, 5, 5, 5, 5, 7, 7, 6, 7, 7, 3,
+  6, 6, 4, 6, 9, 3, 6, 4, 5, 4, 4, 8, 4, 1, 4, 6,
+  3, 5, 8, 10, 1, 5, 2, 7, 8, 5, 4, 3, 3, 4, 6, 4,
+  8, 7, 6, 8, 6, 2, 8, 7, 7, 9, 7, 2, 3, 7, 4, 4,
+  3, 7, 6, 6, 4, 6, 6, 1, 8, 10, 4, 3, 5, 3, 8, 6
+];
+const example153 = [111, 248, 99, 143, 136, 53, 39, 224, 84, 141, 59, 173, 233, 106, 79, 250, 211, 209, 191, 79, 237, 139, 45, 247, 91, 184, 59, 76, 58, 216, 177, 48];
+
+const $=id=>document.getElementById(id);
+const seq=(n,f)=>Array.from({length:n},(_,i)=>f(i));
+const total=a=>a.reduce((s,n)=>s+n,0);
+const bin=v=>v>>2;
+const slot=t=>(t%16)*4+(t>>4);
+const thread=p=>(p>>2)+(p%4)*16;
+const word=x=>x.slice().reverse().map(v=>v.toString(16).padStart(2,"0")).join("").toUpperCase();
+const targets={bins:"字节分桶",private:"线程独占",warp:"Warp 共享",merge:"跨块合并",size:"输入上限"};
+const state={bytes:initial.slice(),byte:0,t:0,group:0,order:1,w:0,round:0,ver:64,r:0,size:1};
+const mode=()=>Object.hasOwn(targets,location.hash.slice(1))?location.hash.slice(1):"bins";
+const btn=(label,key,v,active=state[key]===v)=>`<button data-key="${key}" data-v="${v}" aria-pressed="${active}">${label}</button>`;
+const cell=(label,value,cls="",key=null,v=null,tip="")=>{
+  const tag=key?"button":"div";
+  return `<${tag} class="cell ${cls}" ${key?`data-key="${key}" data-v="${v}"`:""} ${tip?`title="${tip}"`:""}><small>${label}</small><b>${value}</b></${tag}>`;
+};
+const grid=(cells,n=8,cls="cellGrid")=>`<div class="${cls}" style="--n:${n}">${cells.join("")}</div>`;
+const stats=items=>`<div class="stats" style="--n:${items.length}">${items.map(([name,val])=>`<div class="stat"><small>${name}</small><b>${val}</b></div>`).join("")}</div>`;
+const h2=s=>`<h2>${s}</h2>`, h3=s=>`<h3>${s}</h3>`;
+const p=(s,c="")=>`<p class="${c}">${s}</p>`;
+const sub=s=>p(s,"muted");
+const big=(label,value)=>`<div class="result" aria-live="polite">${label}<b>${value}</b></div>`;
+const legend=(...words)=>`<div class="legend">${words.map(s=>`<span><i></i>${s}</span>`).join("")}</div>`;
+const group=s=>`<div class="group">${s}</div>`;
+const src=(f,n)=>`<div class="codeLink"><a href="${f}#L${n}">${f} · L${n} ↗</a></div>`;
+const code=s=>`<pre>${s.replaceAll("&","&amp;").replaceAll("<","&lt;")}</pre>`;
+function steps(key,max,label){
+  const v=state[key];
+  return `<div class="range"><button aria-label="上一步" data-key="${key}" data-v="${v-1}" ${v===0?"disabled":""}>←</button>
+    <input type="range" id="${key}" aria-label="${label}" data-field="${key}" min="0" max="${max}" value="${v}">
+    <button aria-label="下一步" data-key="${key}" data-v="${v+1}" ${v===max?"disabled":""}>→</button></div>`;
+}
+function view(tools,left,right,extra){
+  if(tools!==null)$("tools").innerHTML=tools;
+  $("figure").innerHTML=left;
+  $("why").innerHTML=right;
+  $("summary").innerHTML=extra;
+}
+function bars(freq,target){
+  const max=Math.max(...freq);
+  return `<div class="chart" role="img" aria-label="共 64 个桶，桶 ${target} 有 ${freq[target]} 项，最大频数 ${max}">${freq.map((v,i)=>
+    `<i class="${!v?"empty":i===target?"key":""}" style="height:${100*v/max}%" title="桶 ${i} · ${v} 次"></i>`).join("")}</div>
+    <div class="spread muted"><span>桶 0</span><span>共 ${total(freq)} 项 · 最高 ${max} 次</span><span>桶 63</span></div>`;
+}
+function binsPage(keepControls=false){
+  const a=state.bytes, j=state.byte, value=a[j], b=bin(value), k=j%4, base=j-k;
+  const coarse=Array(64).fill(0), fine=Array(256).fill(0);
+  a.forEach(v=>{coarse[bin(v)]++;fine[v]++;});
+  const idx=seq(4,i=>b*4+i);
+  const bits=value.toString(2).padStart(8,"0");
+  const packed=word(a.slice(base,base+4));
+  view(keepControls?null:group(`<label>字节 [${j}] <input id="edit" type="number" min="0" max="255" data-field="edit" value="${value}"></label>`+
+    [0,56,59,60,255].map(n=>btn(n,"edit",n,value===n)).join(""))+
+    group(btn("全部填 59","fill",59,false)+btn("恢复首组","reset",0,false)),
+    h2("同一组 16 字节，分两次统计")+
+    legend("点选一个字节","同属这个区间的其他字节")+
+    grid(a.map((v,i)=>cell("["+i+"]",v,i===j?"picked":bin(v)===b?"related":"","byte",i)))+
+    h3(`64 桶 · 桶 ${b} 覆盖 ${4*b}～${4*b+3}`)+bars(coarse,b)+
+    h3("256 桶 · 上面这一桶拆成四个原值")+
+    grid(idx.map(i=>cell("值 "+i,fine[i]+" 次",i===value?"picked":"")),4)+
+    big("同一区间内的次数相加",`${idx.map(i=>fine[i]).join(" + ")} = ${coarse[b]}`),
+    h2("逐位看桶号")+
+    p(`选中的字节是 <b>${value}</b>。64 桶取高 6 位，最低两位区分区间内的 4 个原值。`)+
+    `<span class="bits"><b>${bits.slice(0,6)}</b><em>${bits.slice(6)}</em></span>`+
+    stats([["高 6 位",b],["完整 8 位",value]])+
+    p(`小端布局下，把下标 ${base}～${base+3} 的字节装入一个 uint，得到 <code>0x${packed}</code>。选中字节在这个字内的编号为 ${k}。`)+
+    code(`(data >> ${8*k+2}) & 0x3F  // ${b}\n(data >> ${8*k}) & 0xFF  // ${value}`)+src("histogram_gold.cpp",56)+src("histogram_gold.cpp",76)+
+    sub("修改数值后按回车。首屏只统计这 16 个字节，不会改变其余页面的原始输入。"),
+    h3("同一桶在完整 64 MiB 输入中的计数")+
+    stats(idx.map(i=>["值 "+i,bins[i]]))+
+    big(`原始输入 · H64[${b}]`,`${idx.map(i=>bins[i]).join(" + ")} = ${total(idx.map(i=>bins[i]))}`)+
+    sub("这里使用固定的完整输入。点击上面的 0、56、59、60、255 可观察四个连续值的区间边界。"));
+}
+function addresses(t){
+  const offset=slot(t);
+  return {offset,addr:896+offset,word:offset>>2,byte:offset%4};
+}
+function privatePage(){
+  const {t,order,group:g}=state, {offset,addr,word:w,byte}=addresses(t);
+  const indices=seq(64,i=>order?thread(i):i);
+  const reads=seq(16,i=>seq(4,k=>(56+4*i+k)%64));
+  const parts=reads.map(row=>total(row.map(q=>thread14[thread(q)])));
+  const start=reads[g][0], vals=reads[g].map(q=>thread14[thread(q)]);
+  const first=state.round;
+  const hits=word0.map(row=>row.filter(v=>bin(v)===14).length);
+  view(group("<b>块 0 · 桶 14</b>"+[0,1,16,37,63].map(v=>btn("T"+v,"t",v)).join(""))+
+    group(btn("按线程号","order",0)+btn("按字节位置","order",1)),
+    h2("64 个线程各写一格")+
+    legend("点选的线程","本轮合并的四格")+
+    grid(indices.map(i=>cell("T"+i,thread14[i],i===t?"picked":reads[g].includes(slot(i))?"related":"","t",i,`字节 ${896+slot(i)} · ${thread14[i]} 次`)),8,"cellGrid dense")+
+    sub("格内是第一遍统计结束时每个线程对桶 14 的贡献。换排列只改变查看顺序，实际写入位置不变。")+
+    h3(`T14 合并 · 第 ${g+1} / 16 组 · 行内偏移 ${start}～${start+3}`)+
+    steps("group",15,"T14 读到的组号")+
+    grid(reads[g].map((q,i)=>cell("T"+thread(q),vals[i],q===offset?"picked":"related")),4)+
+    big("已读过的组 + 这四个字节",`${total(parts.slice(0,g))} + (${vals.join(" + ")}) = ${total(parts.slice(0,g+1))}`),
+    h2(`T${t} 写哪里？`)+
+    stats([["行内字下标",w],["字内偏移",byte]])+
+    big("threadPos",`(${t} % 16) × 4 + ${t>>4} = ${offset}`)+
+    code(`s_ThreadBase = s_Hist + ${offset};\ns_ThreadBase[14 * 64]++;\n// s_Hist[${addr}]`)+src("histogram64.cu",114)+
+    p(`这个字节在桶 14 所占的 896～959 之间。T${t} 独占它，计数结束时为 ${thread14[t]}。块同步后，T14 在第 ${1+reads.findIndex(row=>row.includes(offset))} 组读到它。`)+
+    p("T14 从 56 开始，每轮前进 4 字节，经过 60 后回到 0，16 轮共计 247 次。","detail")+src("histogram64.cu",172),
+    h3(`单独跟踪 T0 · 第 ${first+1} / 15 次读取 · uint4 下标 ${first*279680}`)+
+    steps("round",14,"T0 的读取次数")+
+    grid(word0[first].map((v,i)=>cell("["+i+"]",v,bin(v)===14?"picked":"")))+
+    big("T0 之前的次数 + 本轮落入 56～59 的次数",`${total(hits.slice(0,first))} + ${hits[first]} = ${total(hits.slice(0,first+1))}`)+
+    sub("同一线程的读取下标每次增加 279680。第 1 次读到 59 和 57，全部 15 次一共命中 7 次。"));
+}
+
+function warpPage(){
+  const w=state.w, values=thread59.slice(32*w,32*w+32);
+  const counts=seq(6,i=>total(thread59.slice(32*i,32*i+32)));
+  view(group("<b>块 0 · 桶 59</b>"+counts.map((n,i)=>btn("W"+i,"w",i)).join(""))+
+    "<small>6 个 warp × 32 个线程</small>",
+    h2(`Warp ${w} 内 32 个线程的贡献`)+
+    sub("当前分组内各线程对桶 59 的总贡献。图中展开为 32 格便于看清来源，设备上这 32 个线程共用一个计数器。")+
+    grid(values.map((n,i)=>cell("T"+(32*w+i),n,"mark")))+
+    big("32 个线程原子累加到同一个地址",`s_Hist[${w*256+59}] = ${total(values)}`)+
+    h3("块同步后 T59 读取六个 warp 的桶 59")+
+    grid(counts.map((n,i)=>cell("W"+i,n,i===w?"picked":"","w",i)),6,"tiles")+
+    big("块 0 写入 d_PartialHistograms[59]",counts.join(" + ")+" = "+total(counts)),
+    h2("各自清零，共同计数")+
+    p(`每块的 1536 个 uint 按 6 行、每行 256 项排列。Warp ${w} 使用下标 ${w*256}～${w*256+255}，行内第 59 号桶的下标为 ${w*256+59}。`)+
+    code(`s_WarpHist = s_Hist + ${w} * 256;\natomicAdd(s_WarpHist + 59, 1);`)+src("histogram256.cu",59)+
+    p("清零后要等全块写完才开始统计。原子加保护同一格的并发更新。统计结束后再次块同步，再由每个桶的负责线程读取六行。")+
+    p("槽位按桶分给线程。T59 先合并桶 59，下一轮还负责 59 + 192 = 251。","detail")+src("histogram256.cu",116),
+    h3("一次实际的同桶更新 · 固定观察块 0 的 warp 0")+
+    sub("网格跨步循环的第 153 轮，从 0 开始。每格显示该线程读取的 uint 中的第二个字节。")+
+    grid(example153.map((v,i)=>cell("T"+i,v,v===59?"picked":"")))+
+    p("T10、T26 都会把桶 59 加 1。两次 atomicAdd 完成后，这两项共贡献 2 次。源代码里的 tag 没有参与计数。"));
+}
+function reduce(seed){
+  const rows=[seed.concat(Array(256-seed.length).fill(0))];
+  for(let stride=128;stride>=1;stride>>=1){
+    const old=rows.at(-1);
+    rows.push(seq(stride,t=>old[t]+old[t+stride]));
+  }
+  return rows;
+}
+function mergePage(){
+  const {ver,r}=state, is64=ver===64;
+  const b=is64?14:59, count=is64?4370:240;
+  const rows=reduce(is64?lane64:lane256), row=rows[r], prev=rows[r-1];
+  const file="histogram"+ver+".cu";
+  const inputs=is64?parts64:[lane256[0]];
+  const scan=rows.map((a,i)=>`<button data-key="r" data-v="${i}" aria-pressed="${i===r}" class="node"><small>${i?"步长 "+a.length:"初值"}</small><b>${a[0]}</b></button>`).join("");
+  const explanation=r?big("上一轮 data[0] + data["+row.length+"]",`${prev[0]} + ${prev[row.length]} = ${row[0]}`):
+    big("线程 0 先合并自己读取的局部表",`${inputs.length} 项合计 ${row[0]}`);
+  view(group(btn("64 桶 · 桶 14","ver",64)+btn("256 桶 · 桶 59","ver",256))+
+    group(btn("从头看","r",0)+btn("看最终结果","r",8)),
+    h2(`第二个核函数 · 块 ${b} 负责桶 ${b}`)+
+    stats([["局部表行数",count],["归约前线程",256],["剩余部分和",row.length]])+
+    steps("r",8,"对半归约轮次")+
+    h3("每一轮的 data[0] · 点击数字切换")+
+    `<div class="pipeline">${scan}</div>`+explanation+
+    h3(`本轮有效部分和的前 ${Math.min(8,row.length)} 项`)+
+    grid(row.slice(0,8).map((v,i)=>cell("["+i+"]",v,i?"":"picked")),Math.min(4,row.length),"tiles")+
+    big("所有有效部分和相加应保持不变",`${total(row)} 次`),
+    h2("块号在两次启动中的含义")+
+    p(`第一遍，块 b 写出局部表的第 b 行。第二遍，块 ${b} 固定列 ${b}，把所有行在该列上的次数加起来。`)+
+    code(`i = threadIdx.x;\nsum += partial[i * ${ver} + ${b}];\n// 还没读完就令 i += 256`)+
+    src(file,is64?211:150)+
+    p(is64?"4370 张表分给 256 个线程，T0～T17 各读 18 行，其他线程各读 17 行。":"240 张表分给 256 个线程，T0～T239 各读一行，T240～T255 把零写到共享内存后也参加同步。")+
+    code(r?`cg::sync(cta);\nif (t < ${row.length})\n    data[t] += data[t + ${row.length}];`:"data[threadIdx.x] = sum;")+
+    src(file,is64?222:160)+
+    p(`完成 8 轮后由 T0 写回 d_Histogram[${b}] = ${rows[8][0]}。`,"detail"),
+    h3("第二阶段 T0 最初从哪些局部表取数？")+
+    grid(inputs.map((v,i)=>cell("行 "+(i*256),v,i?"":"picked")),is64?6:1,"tiles")+
+    sub(is64?"上面的 247 来自第一阶段的块 0。再加上同一个线程负责的其他 17 行，得到归约开始前的 4167。":"块 0 的六张 warp 表合计 1020。第二阶段的 T0 只读这一行，其他行由各自的线程处理。"));
+}
+function capacity(n){
+  const bytes=n*64*1048576, perThread=255-255%16, perBlock=64*perThread;
+  return {bytes,perThread,perBlock,count:Math.ceil(bytes/perBlock)};
+}
+function sizePage(){
+  const n=state.size, {bytes,count,perThread,perBlock}=capacity(n),ok=count<=32768;
+  view(group("<b>原例的 -sizemult</b>"+seq(10,i=>btn(i+1,"size",i+1)).join(""))+
+    "<small>只计算容量，不启动 GPU</small>",
+    h2("64 桶 · 需要多少张局部表？")+
+    stats([["输入",n*64+" MiB"],["需要的表",count],["预留的表",32768]])+
+    `<div style="display:flex;align-items:end;gap:5px;height:135px;border-bottom:1px solid var(--line)" aria-label="输入倍数和容量">
+      ${seq(10,i=>`<button data-key="size" data-v="${i+1}" class="${n===i+1?"picked":i>=7?"related":"mark"}" style="min-width:0;min-height:22px;flex:1;padding:0;height:${20+i*8}%">${i+1}</button>`).join("")}</div>`+
+    sub("每柱代表一种输入倍数。绿色是当前选择，未选中的超容量档位用橙色标出。")+
+    big("所需局部表数 · 字节数向上取整",`ceil(${bytes} / ${perBlock}) = ${count}`)+
+    p(ok?`原例容量足够，还剩 ${32768-count} 行空间。`:`超出原例缓冲区 ${count-32768} 行。请勿在原例上运行这个倍数，关闭断言不会增加显存。`,ok?"detail":"warn"),
+    h2("为什么每线程只分 240 字节？")+
+    p("局部计数器是 uchar，最多表示 255。当所有值落到同一桶，计数器也要能容纳这个线程的全部样本。")+
+    code(`255 - 255 % 16 = ${perThread}\n64 × ${perThread} = ${perBlock}`)+src("histogram64.cu",278)+
+    p("每次读 16 字节，每线程最多读 15 次。块内 64 个线程最多处理 15360 字节。")+
+    big("固定容量","32768 × 15360 = 480 MiB"),
+    h3("同样大小的输入交给 256 桶版本")+
+    p(`这个版本固定使用 240 个块、每块 192 个线程，输入为 ${bytes/4} 个 uint。每个线程最多读 ${Math.ceil(bytes/(4*46080))} 次，局部表仍为 240 × 256 × 4 = 245760 字节。`)+
+    src("histogram256.cu",200));
+}
+
+const pages={bins:binsPage, private:privatePage, warp:warpPage, merge:mergePage, size:sizePage};
+function render(){
+  const old=document.activeElement, at=old?.dataset;
+  document.querySelector("nav").innerHTML=Object.entries(targets).map(([key,name],i)=>
+    `<button data-tab="${key}" aria-pressed="${mode()===key}"><small>0${i+1}</small>${name}</button>`).join("");
+  pages[mode()]();
+  if(!old || old.isConnected)return;
+  const match=old.id?$(old.id):at.tab?document.querySelector(`[data-tab="${at.tab}"]`):
+    [...document.querySelectorAll("button[data-key]")].find(b=>b.dataset.key===at.key&&b.dataset.v===at.v);
+  match?.focus({preventScroll:true});
+}
+function setByte(value){
+  if(Number.isFinite(value))state.bytes[state.byte]=Math.max(0,Math.min(255,Math.trunc(value)));
+}
+function commitInput(){
+  const el=$("edit");
+  if(el)setByte(el.valueAsNumber);
+}
+document.addEventListener("click",e=>{
+  const button=e.target.closest("button");
+  if(!button||button.disabled)return;
+  commitInput();
+  const {tab,key,v}=button.dataset;
+  if(tab){
+    if(tab!==mode()){location.hash=tab;return;}
+  }else if(key==="fill")state.bytes.fill(Number(v));
+  else if(key==="reset"){state.bytes=initial.slice();state.byte=0;}
+  else if(key==="edit")setByte(Number(v));
+  else if(key&&Object.hasOwn(state,key))state[key]=Number(v);
+  render();
+});
+document.addEventListener("input",e=>{
+  if(e.target.id!=="edit")return;
+  // 只重绘统计结果，保留原来的输入框、光标与正在点击的快捷按钮。
+  commitInput();
+  binsPage(true);
+  $("tools").querySelectorAll('[data-key="edit"]').forEach(b=>b.setAttribute("aria-pressed",Number(b.dataset.v)===state.bytes[state.byte]));
+});
+document.addEventListener("change",e=>{
+  const el=e.target,key=el.dataset.field;
+  if(!key)return;
+  if(key==="edit"){
+    commitInput();
+    el.value=state.bytes[state.byte];
+    binsPage(true);
+  }else{
+    state[key]=Number(el.value);
+    render();
+  }
+});
+document.addEventListener("keydown",e=>{
+  if(e.target.id==="edit"&&e.key==="Enter"){
+    e.preventDefault();commitInput();render();return;
+  }
+  if(e.target.tagName==="INPUT"||e.ctrlKey||e.altKey||e.metaKey)return;
+  if(e.key!=="ArrowRight"&&e.key!=="ArrowLeft")return;
+  const [key,max]={bins:["byte",15],private:["group",15],warp:["w",5],merge:["r",8],size:["size",10]}[mode()];
+  e.preventDefault();
+  state[key]=Math.max(key==="size"?1:0,Math.min(max,state[key]+(e.key==="ArrowRight"?1:-1)));
+  render();
+});
+window.addEventListener("hashchange",render);
+render();
+</script>
+</body>
+</html>

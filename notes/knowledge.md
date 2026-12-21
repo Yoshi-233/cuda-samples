@@ -1290,3 +1290,51 @@ CUDA 13.2、T400 上用临时副本记录了第 2 号行 120 个线程在三处�
 | [图像缓冲区](../cpp/2_Concepts_and_Techniques/shfl_scan/shfl_scan.cu#L418) | 一张 1920 × 1080 灰度图只需 2073600 个输入字节，32 位积分图需 8294400 字节。原例两个显存区都申请了所需容量的 4 倍。 | [Issue #273](https://github.com/NVIDIA/cuda-samples/issues/273) · [PR #455](https://github.com/NVIDIA/cuda-samples/pull/455) |
 
 在独立的 CPU 测试中，原函数接受了交换两项的错误结果，主机端 UBSan 也报告了上述溢出。PR #483 的函数检出两项错误，默认输入与含正、负值的非均匀输入均通过参考校验。计时不含参考缓冲区分配和逐项比较。另两个 PR 由其他贡献者提出。
+
+## 同一批字节怎样分成 64 桶和 256 桶
+
+[修改输入字节](../cpp/2_Concepts_and_Techniques/histogram/histogram.html#bins) · [查看线程布局](../cpp/2_Concepts_and_Techniques/histogram/histogram.html#private) · [查看 warp 计数](../cpp/2_Concepts_and_Techniques/histogram/histogram.html#warp) · [逐轮归约](../cpp/2_Concepts_and_Techniques/histogram/histogram.html#merge) · [检查容量](../cpp/2_Concepts_and_Techniques/histogram/histogram.html#size)
+
+用浏览器直接打开 histogram.html，首屏可以改 16 个输入字节，例如全部填 59 后查看两个版本的计数。其余各页按默认的 64 MiB 输入重放。真实场景可以按灰度统计暗部和高光的比例，也可以在直方图上做一次包含式前缀和，得到灰度小于等于每个阈值的像素数。
+
+[main.cpp](../cpp/2_Concepts_and_Techniques/histogram/main.cpp#L71) 默认生成 64 MiB，即 67108864 个字节。每项为 0～255 的整数。[两种 CPU 参考实现](../cpp/2_Concepts_and_Techniques/histogram/histogram_gold.cpp#L42) 给出了分桶规则。桶号是数组下标，桶里存放落入这个范围的输入个数。两种算法都统计每个输入字节一次。
+
+| 本机首个 uint4 的分量 | 按地址递增读出的四个字节，也是 256 桶的桶号 | 64 桶的桶号 |
+| --- | --- | --- |
+| x | 59、21、126、181 | 14、5、31、45 |
+| y | 165、211、57、169 | 41、52、14、42 |
+| z | 234、141、30、189 | 58、35、7、47 |
+| w | 76、112、243、213 | 19、28、60、53 |
+
+[64 桶的 addWord](../cpp/2_Concepts_and_Techniques/histogram/histogram64.cu#L74) 取每个字节的高 6 位，桶号等于该字节整除 4。四个字节分别右移 2、10、18、26 位，再与 0x3F 做按位与。[256 桶的 addWord](../cpp/2_Concepts_and_Techniques/histogram/histogram256.cu#L61) 保留 8 位，分别右移 0、8、16、24 位，再与 0xFF 做按位与。
+
+[块 0 的 T0](../cpp/2_Concepts_and_Techniques/histogram/histogram64.cu#L152) 首次读入 16 个字节。它的 threadPos 为 0，所以 [addByte](../cpp/2_Concepts_and_Techniques/histogram/histogram64.cu#L65) 在桶 14 写入的字节下标为 14 × 64 + 0 = 896。59 和 57 落在同一桶，四次 addWord 后这个字节依次为 1、2、2、2。循环结束时 T0 在桶 14 共记了 7 次，块 0 合计 247 次，全部块合并后是 1047900 次。
+
+CUDA 13.2、T400 上，原例的两种 GPU 结果均与 CPU 相符。上面的中间值来自另一个临时副本，仍使用本机的 `srand(2009)` 和默认数据量。256 桶中下标 56～59 的计数分别为 262211、261781、262327、261581，正好加成 1047900。逐组核对全部 64 组均吻合，两种直方图的计数和都是 67108864。其他平台的随机数实现可能不同。
+
+### 直方图中的共享计数器
+
+| 观察项 | [histogram64Kernel](../cpp/2_Concepts_and_Techniques/histogram/histogram64.cu#L85) | [histogram256Kernel](../cpp/2_Concepts_and_Techniques/histogram/histogram256.cu#L72) |
+| --- | --- | --- |
+| 默认网格与块 | 4370 块，每块 64 个线程 | 240 块，每块 192 个线程 |
+| 每次读取与跨步 | 16 字节，步长 279680 个 uint4 | 4 字节，步长 46080 个 uint |
+| 共享数组 | 每桶给 64 个线程各留 1 字节，总共 4096 字节 | 6 个 warp 各有 256 个 uint，总共 6144 字节 |
+| 同一桶的更新 | 线程各自对独立的字节执行 ++ | 同一 warp 对同一桶使用 [atomicAdd](../cpp/2_Concepts_and_Techniques/histogram/histogram256.cu#L59) |
+| 每块的合并 | 一线程读同一桶的 64 个字节 | 一线程按桶号跨 6 行求和，T0～T63 再各处理一桶 |
+
+[threadPos](../cpp/2_Concepts_and_Techniques/histogram/histogram64.cu#L114) 等于 `(t % 16) * 4 + t / 16`，除法取整。块 0 的 T0、T1、T16、T37 更新桶 14 时，对应共享内存字节号 896、900、897、918。各线程只改自己的字节。初始化后第一次同步保护清零与计数的先后，第二次同步让全块完成计数后再合并。源码中用于重排的常量 16 与 T400 的硬件 Bank 数要区分。[NVIDIA 的 Bank 映射说明](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#shared-memory-and-memory-banks)
+
+[256 桶的地址](../cpp/2_Concepts_and_Techniques/histogram/histogram256.cu#L81)以 uint 为单位。T10 和 T26 都属于 warp 0，计数时若同时读到 59，就会更新同一格。原子加保证两次贡献都被计入。T37 在 warp 1 更新同样的值则写下标 315。块同步后 T59 才能安全地读取所有行的桶 59。这里的 tag 不参与计数，`TAG_MASK` 为全 1。[NVIDIA 的 atomicAdd 说明](https://docs.nvidia.com/cuda/archive/13.0.1/cuda-c-programming-guide/index.html#atomicadd)
+
+### 局部直方图怎样合并
+
+第一阶段每块写入显存中的一行，第二阶段每块合并一列。下表依据本机 glibc 生成的相同输入与源码下标独立重放。原例的 GPU 实测范围见上方记录。图中保留了重放用的局部计数和部分输入，未将整张输入保存进仓库。
+
+| 阶段 | [64 桶的桶 14](../cpp/2_Concepts_and_Techniques/histogram/histogram64.cu#L198) | [256 桶的桶 59](../cpp/2_Concepts_and_Techniques/histogram/histogram256.cu#L139) |
+| --- | --- | --- |
+| 块 0 的 T0 贡献 | 7 | 6，计入 warp 0 的 168 |
+| 块 0 的总数 | T14 合并 64 个字节得 247 | T59 合并 168、170、168、175、158、181 得 1020 |
+| 第二阶段的 T0 | 读取第 0、256、…、4352 行，共 18 项，合计 4167 | 读取第 0 行的 1020。T240～T255 补零 |
+| 步长 128 到 1 共 8 轮后 | 1047900 | 261581 |
+
+**原例的输入上限**　[64 桶入口](../cpp/2_Concepts_and_Techniques/histogram/histogram64.cu#L278) 每线程最多处理 15 个 uint4，也就是 240 个字节，即使全部落在同一桶也不会超过 uchar 上限。一个块最多处理 15360 字节，预留的 32768 行最多覆盖 480 MiB。学习分支请使用默认输入或 `-sizemult=1` 到 `-sizemult=7`。参数处理允许的 8～10 超出原例容量，不能依赖发布构建中的断言保护。
