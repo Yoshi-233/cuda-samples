@@ -272,13 +272,18 @@ void ParticleSystem::update(float deltaTime)
     integrateSystem(dPos, m_dVel, deltaTime, m_numParticles);
 
     // calculate grid hash
+    // 对照 ../radixSortThrust。先给每个粒子生成一对数据，键是所在网格单元的编号，值是粒子原下标。
+    // 下面三个函数是主机入口，定义在 particleSystem_cuda.cu。它们操作同一对显存数组。
     calcHash(m_dGridParticleHash, m_dGridParticleIndex, dPos, m_numParticles);
 
     // sort particles based on hash
+    // 这里只重排网格编号和原下标。dPos、m_dVel 仍按粒子原顺序存放，排序过程中无需反复搬动两个 float4。
     sortParticles(m_dGridParticleHash, m_dGridParticleIndex, m_numParticles);
 
     // reorder particle arrays into sorted order and
     // find start and end of each cell
+    // 再按新位置查原下标，分别取回位置和速度，写到 m_dSortedPos、m_dSortedVel。
+    // 排序把同一单元的粒子聚在一起，记录它们的首尾范围后，碰撞计算就能直接遍历附近单元。
     reorderDataAndFindCellStart(m_dCellStart,
                                 m_dCellEnd,
                                 m_dSortedPos,

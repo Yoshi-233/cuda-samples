@@ -153,12 +153,16 @@ __global__ void calcHashD(uint   *gridParticleHash,  // output
     uint hash    = calcGridHash(gridPos);
 
     // store grid hash and particle index
+    // 对照 radixSortThrust 的两个数组。这里 index 是原粒子编号，hash 是它所在的网格单元编号。
+    // 例如线程 4 读 pos[4] 算出单元 1，就在下标 4 写入键 1、值 4。第二行相当于现场生成 sequence。
     gridParticleHash[index]  = hash;
     gridParticleIndex[index] = index;
 }
 
 // rearrange particle data into sorted order, and find the start of each cell
 // in the sorted hash array
+// 从这里开始 index 表示排序后的新位置。当前只有网格编号和原下标已经排好。
+// 传入的 oldPos、oldVel 仍按粒子原下标排列，当前核函数负责生成排好序的两个输出数组。
 __global__ void reorderDataAndFindCellStartD(uint   *cellStart,         // output: cell start index
                                              uint   *cellEnd,           // output: cell end index
                                              float4 *sortedPos,         // output: sorted positions
@@ -183,6 +187,7 @@ __global__ void reorderDataAndFindCellStartD(uint   *cellStart,         // outpu
         // Load hash data into shared memory so that we can look
         // at neighboring particle's hash value without loading
         // two hash values per thread
+        // 每个线程把自己的编号放到右边一格，等同步后读 sharedHash[threadIdx.x] 就是前一项的编号。
         sharedHash[threadIdx.x + 1] = hash;
 
         if (index > 0 && threadIdx.x == 0) {
@@ -191,6 +196,7 @@ __global__ void reorderDataAndFindCellStartD(uint   *cellStart,         // outpu
         }
     }
 
+    // 本块要等邻居写完编号。最后一块里没有对应粒子的线程也必须到达这里，然后才能跳过下方读写。
     cg::sync(cta);
 
     if (index < numParticles) {
@@ -200,6 +206,8 @@ __global__ void reorderDataAndFindCellStartD(uint   *cellStart,         // outpu
         // As it isn't the first particle, it must also be the cell end of
         // the previous particle's cell
 
+        // 对照 [0, 1, 1, 2, 3, 3]。线程 1 首次遇到单元 1，写 cellStart[1] = 1。
+        // 线程 3 发现从 1 变成 2，写 cellEnd[1] = 3。因此单元 1 的范围是 [1, 3)，只含新位置 1 和 2。
         if (index == 0 || hash != sharedHash[threadIdx.x]) {
             cellStart[hash] = index;
 
@@ -212,6 +220,9 @@ __global__ void reorderDataAndFindCellStartD(uint   *cellStart,         // outpu
         }
 
         // Now use the sorted index to reorder the pos and vel data
+        // 名字容易混淆。sortedIndex 是原数组的读取位置，index 是排序后数组的写入位置。
+        // 若 gridParticleIndex 为 [5, 1, 4, 3, 0, 2]，全局线程 2 先取到 4，
+        // 再把 oldPos[4]、oldVel[4] 分别写进 sortedPos[2]、sortedVel[2]。这两项都属于原粒子 4。
         uint   sortedIndex = gridParticleIndex[index];
         float4 pos         = oldPos[sortedIndex];
         float4 vel         = oldVel[sortedIndex];
@@ -335,6 +346,7 @@ __global__ void collideD(float4 *newVel,            // output: new velocity
                             0.0f);
 
     // write new velocity back to original unsorted location
+    // 仍用同一张下标表。排序后的位置 2 属于原粒子 4，碰撞产生的新速度要写回 newVel[4]。
     uint originalIndex    = gridParticleIndex[index];
     newVel[originalIndex] = make_float4(vel + force, 0.0f);
 }

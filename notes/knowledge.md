@@ -1446,3 +1446,30 @@ T400 上每个 SM 有自己的 L1，多个 SM 共用片上 L2，显卡上的 GDD
 小输入还要看[实际分到的线程数](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.cu#L195)。课堂的 2 块 × 64 线程若改用 `--multipass`，第二次启动只剩 2 个数，主机会选 1 个线程。原版固定[每组 32 个线程](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L72)，这时无法分出一组。若输入本身只有 1 项，原版还会因 1 是 2 的幂而[跳过第二项的边界检查](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L144)。
 
 [独立修复 PR #487](https://github.com/NVIDIA/cuda-samples/pull/487) 补齐 1024 线程的启动分支，检查命令行线程数，让组大小适配小块，并在不能成对读取时保留判界。学习分支保留原始实现。上面的 acq_rel 对照实验也没有合入这份修复。
+
+## 排序后怎样找回原来的数据
+
+用浏览器打开同目录的[离线交互图](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.html)，先选输出位置 2，看看它连到上排的哪一项。再切换“相同键交换”和“模拟重复下标”，比较两次结果中两个 1 各自对应的粒子。
+
+[radixSortThrust](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L282) 默认用无符号整数做键，`-float` 改用浮点键。默认还给每个键配一个值，[thrust::sequence](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L165) 把它们初始化为从 0 开始的原下标。值的含义由调用者决定。
+
+原程序用随机数。临时副本固定 6 个输入，T400 的键值对模式得到下表。按列看，每个键和它的原下标一起移动。
+
+| 数组或位置 | 0 | 1 | 2 | 3 | 4 | 5 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 输入键 | 3 | 1 | 3 | 2 | 1 | 0 |
+| 输入值 | 0 | 1 | 2 | 3 | 4 | 5 |
+| 输出键 | 0 | 1 | 1 | 2 | 3 | 3 |
+| 输出值 | 5 | 1 | 4 | 3 | 0 | 2 |
+
+[sort_by_key](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L222) 按键升序排列，同时重排值。键的起点和尾后位置已经确定长度，值只需给起点。输出值 `h_values[2] = 4` 表示新位置 2 的键来自原位置 4。传 `-keysonly` 则调用 [sort](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L220)，只留下有序键。两个 1 来源不同，若要求它们保留原先的相对次序，使用 [stable_sort_by_key](https://github.com/NVIDIA/cccl/blob/v3.2.0/thrust/thrust/sort.h)。
+
+每轮在[开始计时前](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L180)从主机恢复输入。当前 CUDA 13.2 的 [Thrust CUDA 实现](https://github.com/NVIDIA/cccl/blob/v3.2.0/thrust/thrust/system/cuda/detail/sort.h) 对本例的数值键和默认比较方式选用 CUB 的基数排序。`-keybits` 在样例中只参与参数检查和打印，没有传到排序调用。最后的 [is_sorted](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L259) 只检查键有序。若要校验原下标，还要确认它们构成 0 到 n−1 的排列，且每项满足 `h_keysSorted[j] == h_keys[h_values[j]]`。
+
+在粒子系统中，[calcHashD](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L158) 写出网格编号和粒子原下标，[sortParticles](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L225) 按网格编号排序。代入上表，[后续重排核函数](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L226)的全局线程 2 读取 `gridParticleIndex[2] = 4`，把 `oldPos[4]` 和 `oldVel[4]` 分别写到 `sortedPos[2]` 和 `sortedVel[2]`。相同网格的粒子因此连续存放。
+
+回到 [ParticleSystem::update](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L277) 串起这三次调用。网格 1 对应新位置区间 `[1, 3)`，遍历这段就能找到 P1 和 P4。碰撞结束后，[collideD](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L350) 再沿同一张表，把新位置 2 的速度写回原数组的第 4 项。
+
+**为什么只验有序会漏错**　把输出下标的第 2 项从 4 改成 1，数组变为 `[5, 1, 1, 3, 0, 2]`。键仍然有序，两个位置查到的原键也都是 1，但 P1 用了两次，P4 丢失。临时副本复现了原版仍打印 `Test passed`。[独立修复 PR #488](https://github.com/NVIDIA/cuda-samples/pull/488) 在计时结束后检查下标范围、重复和键值对应关系，并让校验失败反映到进程退出码。学习分支保留原始逻辑。
+
+**基数排序怎样用到直方图和前缀和**　[四个数的算例](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L211)每轮只看一位。输入 `[3, 1, 2, 0]` 按低位分桶，两桶计数为 `[2, 2]`，排他前缀和为 `[0, 2]`，所以两桶分别从位置 0 和 2 开始写。保持桶内次序得到 `[2, 0, 3, 1]`。第二轮按高位稳定分桶，得到 `[0, 1, 2, 3]`。这个推演只说明分桶原理，实际实现可以每轮处理多位。

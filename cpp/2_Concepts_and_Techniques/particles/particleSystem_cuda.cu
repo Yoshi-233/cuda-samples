@@ -146,6 +146,7 @@ extern "C"
         computeGridSize(numParticles, 256, numBlocks, numThreads);
 
         // execute the kernel
+        // 对应 particles_kernel_impl.cuh 中的 calcHashD。每个有效线程按原粒子下标写一对键和值。
         calcHashD<<<numBlocks, numThreads>>>(gridParticleHash, gridParticleIndex, (float4 *)pos, numParticles);
 
         // check if kernel invocation generated an error
@@ -167,8 +168,10 @@ extern "C"
         computeGridSize(numParticles, 256, numBlocks, numThreads);
 
         // set all cells to empty
+        // 排序后只会为非空单元写入范围。先把每个单元的起点标为 0xffffffff，后面即可跳过空单元。
         checkCudaErrors(cudaMemset(cellStart, 0xffffffff, numCells * sizeof(uint)));
 
+        // 每个线程在共享内存中放一个网格编号，额外的一项让块首线程带入上一块末尾的编号。
         uint smemSize = sizeof(uint) * (numThreads + 1);
         reorderDataAndFindCellStartD<<<numBlocks, numThreads, smemSize>>>(cellStart,
                                                                           cellEnd,
@@ -210,6 +213,15 @@ extern "C"
 
     void sortParticles(uint *dGridParticleHash, uint *dGridParticleIndex, uint numParticles)
     {
+        /*
+         * 和 radixSortThrust.cu 的 sort_by_key 用法相同。这里拿到的是已经分配好的设备指针，
+         * 用 device_ptr 包装后，Thrust 能从迭代器类型识别设备端范围。包装本身不拷贝数据，也不接管释放。
+         * 前两个参数圈出 numParticles 个键，第三个参数指向同样多的值。调用完成后，原数组已被重排。
+         *
+         * 代入 6 个粒子。网格编号 [3, 1, 3, 2, 1, 0]，粒子原下标 [0, 1, 2, 3, 4, 5]。
+         * 一种有效输出是网格编号 [0, 1, 1, 2, 3, 3]，粒子原下标 [5, 1, 4, 3, 0, 2]。
+         * 网格 1 的两个粒子现在相邻。下一个核函数以新位置 2 查到原粒子 4，再取它的位置和速度。
+         */
         thrust::sort_by_key(thrust::device_ptr<uint>(dGridParticleHash),
                             thrust::device_ptr<uint>(dGridParticleHash + numParticles),
                             thrust::device_ptr<uint>(dGridParticleIndex));

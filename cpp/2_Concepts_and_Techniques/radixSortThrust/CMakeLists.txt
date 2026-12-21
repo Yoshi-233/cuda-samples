@@ -15,6 +15,8 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# Thrust 和它调用的 CUB 通过 CUDA Toolkit 的头文件提供模板实现。
+# 本例只列出一个 .cu 源文件，编译器在实例化排序模板时生成相应的设备代码。
 add_executable(radixSortThrust radixSortThrust.cu)
 
 target_compile_options(radixSortThrust PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)

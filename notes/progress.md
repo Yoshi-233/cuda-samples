@@ -6,9 +6,9 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-21 · 第 2 章 threadFenceReduction，85%，第 2/2 次。** 已确认听懂[取号和收尾过程](knowledge.md#最后一个取号的块怎样收尾)。第二次从 [`__threadfence()`](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L245) 跟到收尾块的 T1 读取局部和，再看 [benchmarkReduce 的多次启动路径](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.cu#L253)。最后对照了 [Arm 的 DMB、DSB 和 GPU 缓存层次](knowledge.md#访存顺序与缓存位置)。已补全源码注释和[取号交互图](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.html)。尚未确认能否独立解释[同步范围和读写顺序](questions.md#哪一步保证能读到局部和)。
+**2026-12-21 · 第 2 章 radixSortThrust，70%，第 1/1 次。** 已对照 [sort 和 sort_by_key](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L219)，跟到 [is_sorted 的校验范围](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L259)，再用 [particles 的位置重排](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L226)解释原下标的用途。已补全排序示例和粒子重排相关注释，附[六个粒子的交互图](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.html)。是否能独立判断[排序后的下标指向哪里](questions.md#排好序后应该读哪个粒子)待确认。
 
-**下次继续**　若有追问，先区分[原例的设备级栅栏与临时对照版的 acq_rel 原子操作](knowledge.md#设备级栅栏与块内同步)。直接继续则进入 `radixSortThrust`，比较 [thrust::sort 只排键](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L160)和 [thrust::sort_by_key 同步重排值](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L162)。
+**下次继续**　有追问先看[两个相同的键怎样找到各自的原下标](knowledge.md#排序后怎样找回原来的数据)。直接继续则进入 `sortingNetworks`，从 [bitonicSortShared](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L43) 看一个块内怎样分轮比较、交换键值对。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -60,6 +60,7 @@
 | 已讨论、运行并加注释 | [scalarProd](knowledge.md#批量点积的三层循环) 块 1 依次完成向量对 1 和 129 的点积，跟踪 T37 的 4 个局部和怎样合并。[自测](questions.md#一个线程负责哪些乘积) |
 | 已讨论、运行并加注释 | [reductionMultiBlockCG](knowledge.md#一次启动怎样合并多个块的结果) 跟踪组内归约、每块局部和与全网格同步，区分每块的线程 0 和全局线程 0。[交互图](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.html) · [自测](questions.md#哪个线程负责最后一次加法) |
 | 已讨论、运行并加注释 | [threadFenceReduction](knowledge.md#最后一个取号的块怎样收尾) 对照两种取号顺序，跟踪[设备级栅栏、原子计数和块内同步](knowledge.md#设备级栅栏与块内同步)。[交互图](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.html) · [取号自测](questions.md#最后一张票的编号) · [顺序自测](questions.md#哪一步保证能读到局部和) |
+| 已讨论、运行并加注释 | [radixSortThrust](knowledge.md#排序后怎样找回原来的数据) 跟踪原下标如何随键移动，对照粒子按网格分组后的位置重排。[交互图](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.html) · [自测](questions.md#排好序后应该读哪个粒子) |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -83,6 +84,8 @@
 | 临时目录运行 `reductionMultiBlockCG` | 默认 6 个块，每块 1024 个线程，GPU 和 CPU 均输出 1.992401361465。原程序传 `--n=256 --threads=64 --maxblocks=2` 实际为 2 块 × 1024 线程。另用临时程序直接调用原启动函数，指定 2 块 × 64 线程，输入 1～256 得 32896。用记录中间值的临时副本核对了每个线程、每个组和两个块的结果。加注释后未重新编译学习分支，另在浏览器核对了图中全部 128 个线程和两种到达顺序。 |
 | 临时目录运行 `threadFenceReduction` | 默认 1048576 项、64 块 × 128 线程，GPU 和 CPU 分别输出 0.062298238277、0.062298242003，通过原例校验。另用 `--n=256 --threads=64 --maxblocks=2` 通过随机输入校验。临时程序用 1～256 调用原函数得到 [32896, 24640]，在记录中间值的副本上分别延迟两个块的取号，均核对了 128 份线程局部和及收尾块 64 份输入。 |
 | `threadFenceReduction` 第二次对照 | 默认规模下，单次启动、`--multipass`、`--multipass --cpufinal` 和 `--multipass --cputhresh=64` 都通过原例校验。用 nvcc 13.2.51 和 nvdisasm 查看了 sm_75 的 64 线程特化。临时的设备级 acq_rel 版本每次改变输入，验证了 100 次总和、第二块的局部和以及计数器清零。学习分支加注释后未重新编译。浏览器中核对了 128 个线程的读数、五轮组内归约和两种取号次序。 |
+| 临时目录运行 `radixSortThrust` | 默认 1048576 项，整数和浮点键各试了仅排键和键值对两种模式，四次均输出 `Test passed`。另用临时副本固定 6 个整数键，核对了原下标没有重复或遗漏、逐项对应原键。粒子部分仅作源码对照。学习分支加注释后未重新编译，在浏览器核对了交互图的六种模式和两轮分桶。 |
+| [上游修复 PR #488](https://github.com/NVIDIA/cuda-samples/pull/488) 的独立构建 | 在 T400 上通过了 9 种规模 × 4 种模式共 36 组输入。另用临时副本为整数和浮点键分别检查 7 种情况。相同键对调原下标仍然通过，配错键、重复下标、两种越界下标和无序键均被检出，程序返回 1。[为什么只验有序会漏错](knowledge.md#排序后怎样找回原来的数据) |
 | [上游修复 PR #487](https://github.com/NVIDIA/cuda-samples/pull/487) 的独立构建 | 在 T400 上复现了 `--threads=1024` 在两条启动路径上校验失败。修复版通过 84 组有效命令行参数，拒绝 5 组非法线程数。另用整数输入直接检查 528 次核函数调用，覆盖每块 1～1024 线程的 11 种规格，核对了输出和计数器。[原例的块大小限制](knowledge.md#线程数和最后一轮的边界) |
 | [上游修复 PR #486](https://github.com/NVIDIA/cuda-samples/pull/486) 的独立构建 | 在 T400 上用 CUDA 13.2 检查了 38 组有效参数、10 组无效参数。以 7 种块大小和 21 种数组长度验证了 147 个整数序列的求和结果。学习分支保留原例，详见[启动参数与小输入](knowledge.md#一次启动怎样合并多个块的结果)。 |
 | [上游修复 PR #484](https://github.com/NVIDIA/cuda-samples/pull/484) 的独立构建 | 修复版在计时前按输入量分配 64 桶的中间表。Release 通过 `-sizemult=1` 到 `10`，Debug 通过 8 和 10，均与 CPU 匹配。学习分支保留原例的[固定容量限制](knowledge.md#局部直方图怎样合并)。 |
