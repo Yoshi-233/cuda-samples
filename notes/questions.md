@@ -752,6 +752,17 @@ x = 18 × 32 + 21 = 597，y = 8 + 2 = 10。行 0～7 的和 4784 留在 `stepSum
 
 </details>
 
+## 哪个线程负责最后一次加法
+
+在 [reductionMultiBlockCG 的写回部分](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L192)，2 个块各有 64 个线程。块 1 的 T0 能通过哪一个 `if`？如果只让两个 T0 调用 `cg::sync(grid)`，其余线程跳过，是否可行？
+
+<details>
+<summary>核对编号、同步范围和最后一次写入</summary>
+
+块 1 的 T0 在块内编号是 0，在全网格编号是 64。它通过第一个条件，写入 `g_odata[1]`。网格同步要求全部 128 个线程参加，只让两个 T0 调用会违反同步要求。通过第二个条件的只有块 0 的 T0，它把 20544 加到原来的 12352 上。[查看线程和数据的交接](knowledge.md#一次启动怎样合并多个块的结果)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

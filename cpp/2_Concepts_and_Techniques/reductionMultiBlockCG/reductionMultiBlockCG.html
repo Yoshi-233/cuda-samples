@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>多块归约 · 从线程 37 到全局线程 0</title>
+<style>
+:root{
+  --bg:#f1f5f5;--paper:#fff;--ink:#142f39;--muted:#50656e;--line:#cfdede;--pale:#f5f8f9;
+  --sea:#006858;--mint:#dbf4eb;--accent:#493ba4;--iris:#efedff;--gold:#8d4c00;--sand:#ffefd7;
+  --button:#006858;--on:#fff;--mono:"Cascadia Code",Consolas,"Liberation Mono",monospace;
+}
+@media(prefers-color-scheme:dark){
+  :root{
+    --bg:#0c191e;--paper:#16282f;--ink:#e1eeef;--muted:#b2c8cb;--line:#36515b;--pale:#20353e;
+    --sea:#78e3c3;--mint:#124638;--accent:#c3baff;--iris:#393464;--gold:#ffcd80;--sand:#48331a;
+    --button:#78e3c3;--on:#0a2c24;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.55 system-ui,"Microsoft YaHei","Noto Sans CJK SC",sans-serif;color:var(--ink);background:var(--bg);font-variant-numeric:tabular-nums}
+header{background:var(--paper);border-bottom:1px solid var(--line)}
+main,header>div,footer{max-width:1030px;margin:auto;padding:18px 24px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(23px,3.7vw,30px);line-height:1.3;letter-spacing:-.02em;margin:6px 0}
+h2{font-size:18px;line-height:1.4}
+h3{font-size:16px}
+a{color:var(--sea);text-underline-offset:3px;overflow-wrap:anywhere}
+code,.mono,output,.eyebrow{font-family:var(--mono)}
+.eyebrow,.number{color:var(--sea);font-weight:700}
+.eyebrow{font-size:13px;letter-spacing:.04em}
+.number{margin-right:9px;font:700 14px var(--mono)}
+small,.muted,footer{font-size:13px;color:var(--muted)}
+.flex,.buttons,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.buttons{gap:6px;justify-content:flex-start}
+button,input{font:inherit}
+button{background:var(--paper);color:var(--ink);font-size:14px;line-height:1.3;border:1px solid var(--line);border-radius:7px;padding:7px 11px;min-height:36px;font-weight:600;cursor:pointer;touch-action:manipulation}
+button:hover:enabled{border-color:var(--sea)}
+button[aria-pressed=true]{background:var(--mint);border-color:var(--sea);color:var(--sea)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+button:disabled{opacity:.55;cursor:default}
+.primary{background:var(--button);border-color:transparent;color:var(--on)}
+section{padding:17px 19px;background:var(--paper);border:1px solid var(--line);border-radius:12px}
+.track{margin:13px 0 9px;display:grid;grid-template-columns:auto minmax(80px,1fr) auto;align-items:center;gap:14px}
+.track label{font-weight:600}
+#rank{margin:0;width:100%;min-height:28px;cursor:pointer;accent-color:var(--sea)}
+#rankVal{font-weight:bold;color:var(--sea);min-width:3ch;text-align:right;font-size:20px}
+.calcs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.calc{background:var(--pale);border-radius:8px;padding:11px 13px}
+.calc strong{display:block;margin:3px 0;font-size:19px;line-height:1.25}
+.calc span{display:block;color:var(--muted);font-size:13px}
+.calc:last-child{background:var(--iris)}
+.calc:last-child strong{color:var(--accent)}
+.blocks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.blocks section{position:relative}
+.block[data-selected=true]{border-color:var(--sea)}
+.path{color:var(--muted);margin:12px 2px 8px;font-size:14px}
+.warps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:11px 0}
+.warp{padding:9px 10px;background:var(--pale);border-radius:8px;display:flex;flex-direction:column}
+.warp span{color:var(--muted);font-size:13px}
+.warp b{font:700 21px var(--mono);margin-top:5px}
+.warp[data-selected=true]{color:var(--accent);background:var(--iris);box-shadow:inset 0 0 0 1px var(--accent)}
+.math{font-family:var(--mono);font-weight:600;font-size:16px}
+.write{padding-top:11px;margin-top:12px;border-top:1px solid var(--line)}
+.write output{font-weight:700;color:var(--sea)}
+.write output.pending{color:var(--muted);font-size:13px}
+.switch{display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-weight:600;font-size:14px;min-height:30px}
+.switch input{width:18px;height:18px;margin:0;accent-color:var(--sea)}
+.wires{display:grid;grid-template-columns:1fr 1fr;text-align:center;gap:14px;color:var(--muted);font-size:13px}
+.wires span{padding:6px 0}
+.wires .arrived{color:var(--sea)}
+.gate{background:var(--sand);color:var(--gold);border-block:2px dashed currentColor;padding:10px 16px}
+.gate[data-ready=true]{color:var(--sea);background:var(--mint);border-block-style:solid}
+.gate code{font-weight:700}
+.gate p{font-size:14px}
+.total{margin-top:12px}
+.total p{margin-top:6px}
+#sum{font:700 20px/1.5 var(--mono);overflow-wrap:anywhere}
+#back{color:var(--sea);font-weight:600}
+footer{padding-top:0}
+@media(max-width:760px){
+  .calcs{grid-template-columns:1fr}
+  .calc{padding:8px 12px}
+  .calc strong{font-size:17px}
+  .blocks{grid-template-columns:1fr;gap:9px}
+  main,header>div,footer{padding-inline:13px}
+  section{padding:13px}
+  .gate{gap:4px}
+  .warp{padding:8px}
+  .math{font-size:15px}
+  .track{gap:8px}
+  .buttons button{font-size:13px;padding-inline:8px}
+}
+</style>
+</head>
+<body>
+<header><div>
+  <div class="flex"><span class="eyebrow">CUDA · 02 / reductionMultiBlockCG</span><a href="reductionMultiBlockCG.cu">打开源码</a></div>
+  <h1>两个块怎样合成一个总和？</h1>
+  <p class="muted">对照实验用 2 个块，每块 64 个线程，输入为 1～256。原例默认使用随机数，实际启动配置由设备决定。</p>
+</div></header>
+<main>
+  <noscript>请在浏览器中启用 JavaScript，以便切换线程和同步状态。</noscript>
+  <section aria-labelledby="pick">
+    <div class="flex">
+      <h2 id="pick"><span class="number">01</span>跟踪一个线程</h2>
+      <div class="buttons" aria-label="常用线程">
+        <button type="button" data-rank="0">块 0 · T0</button>
+        <button type="button" data-rank="64">块 1 · T0</button>
+        <button type="button" data-rank="101">块 1 · T37</button>
+      </div>
+    </div>
+    <div class="track">
+      <label for="rank">全局线程号</label><input type="range" id="rank" min="0" max="127" value="101">
+      <output id="rankVal" for="rank">101</output>
+    </div>
+    <div class="calcs" aria-live="polite">
+      <div class="calc"><small>全局起点与步长</small><strong id="who"></strong><span id="indices"></span></div>
+      <div class="calc"><small>两个输入值相加</small><strong id="addition"></strong><span id="slot"></span></div>
+      <div class="calc"><small>32 个线程执行 cg::reduce</small><strong id="groupSum"></strong><span id="groupWrite"></span></div>
+    </div>
+  </section>
+  <div class="flex path">
+    <h2><span class="number">02</span>每块 T0 只取每组的第一项</h2>
+    <span>紫色标出所选线程所在的组。框内数值是每一格的值。</span>
+  </div>
+  <div class="blocks" id="blocks"></div>
+  <div class="wires" aria-hidden="true"><span id="wire0"></span><span id="wire1"></span></div>
+  <div class="gate flex" id="gate" role="status">
+    <code>cg::sync(grid)</code>
+    <p id="status"></p>
+  </div>
+  <section class="total" aria-labelledby="merge">
+    <div class="flex">
+      <h2 id="merge"><span class="number">03</span>只让全局线程 0 汇总</h2>
+      <div class="buttons">
+        <button id="reset" type="button">重置</button>
+        <button id="finish" type="button" class="primary">执行最后一次加法</button>
+      </div>
+    </div>
+    <div aria-live="polite">
+      <p id="sum"></p>
+      <p id="back"></p>
+      <p id="hint" class="muted"></p>
+    </div>
+  </section>
+</main>
+<footer>
+  <span>切换勾选框可对比先后顺序。图中把一个块的 64 个线程全部到达画成一步。</span>
+  <span>下标从 0 开始 · 每块独享 512 字节共享内存</span>
+</footer>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const count = 128;
+const data = Array.from({length:256}, (_,i)=>i+1);
+const local = Array.from({length:count}, (_,i)=>data[i]+data[i+count]);
+const add = (a,b)=>a+b;
+const groups = Array.from({length:4}, (_,i)=>local.slice(32*i,32*i+32).reduce(add,0));
+const partial = [groups[0]+groups[1], groups[2]+groups[3]];
+const total = partial.reduce(add,0);
+let finished = false;
+for(let b=0;b<2;b++){
+  const card = document.createElement('section');
+  card.className = 'block';
+  card.id = 'block'+b;
+  card.innerHTML = `
+    <div class="flex">
+      <h3>块 ${b} · 共享内存</h3><small>本块 T0 的全局编号为 ${64*b}</small>
+    </div>
+    <div class="warps">
+      <div class="warp" id="warp${2*b}"><span>组 0 · sdata[0～31]</span><b>${groups[2*b]}</b></div>
+      <div class="warp" id="warp${2*b+1}"><span>组 1 · sdata[32～63]</span><b>${groups[2*b+1]}</b></div>
+    </div>
+    <div class="flex">
+      <small>sdata[0] + sdata[32]</small>
+      <span class="math">${groups[2*b]} + ${groups[2*b+1]} = ${partial[b]}</span>
+    </div>
+    <div class="write flex">
+      <label class="switch"><input id="done${b}" type="checkbox" aria-label="块 ${b} 已写入并到达网格同步点">已写入并到达</label>
+      <output id="out${b}" for="done${b}"></output>
+    </div>`;
+  $('blocks').append(card);
+  $('done'+b).addEventListener('change',()=>{finished=false; showGate();});
+}
+function showThread(){
+  const r=Number($('rank').value), b=Math.floor(r/64), t=r%64, g=Math.floor(r/32);
+  $('rankVal').value = String(r);
+  $('who').textContent = `块 ${b} · T${t}`;
+  $('indices').textContent = `${b} × 64 + ${t} = ${r}，再加 128 到 ${r+count}`;
+  $('addition').textContent = `${data[r]} + ${data[r+count]} = ${local[r]}`;
+  $('slot').textContent = `读下标 ${r} 和 ${r+count}，写 sdata[${t}]`;
+  $('groupSum').textContent = `组 ${g%2} 合计 ${groups[g]}`;
+  $('groupWrite').textContent = `sdata[${t}] 从 ${local[r]} 变为 ${groups[g]}`;
+  for(let i=0;i<4;i++) $('warp'+i).dataset.selected = String(i===g);
+  for(let i=0;i<2;i++) $('block'+i).dataset.selected = String(i===b);
+  for(const btn of document.querySelectorAll('[data-rank]')){
+    btn.setAttribute('aria-pressed',String(Number(btn.dataset.rank)===r));
+  }
+}
+function showGate(){
+  const done=[$('done0').checked,$('done1').checked];
+  const ready=done.every(Boolean);
+  const arrived=done.filter(Boolean).length*64;
+  for(let b=0;b<2;b++){
+    const dest=$('out'+b);
+    dest.classList.toggle('pending',!done[b]);
+    dest.value=`g_odata[${b}] ${done[b]?'← '+partial[b]:'尚未写入'}`;
+    $('wire'+b).textContent=`块 ${b} · ${done[b]?'64 个线程已到达 ↓':'等待写入'}`;
+    $('wire'+b).classList.toggle('arrived',done[b]);
+  }
+  $('gate').dataset.ready=String(ready);
+  $('status').textContent=`${arrived} / 128 个线程到达。`+(ready?
+    '两个块的写入都已可见。':'等全网格到齐后才能读取所有局部和。');
+  $('finish').disabled=!ready||finished;
+  $('finish').textContent=finished?'已完成加法':'执行最后一次加法';
+  $('sum').textContent=finished?`g_odata[0] = ${partial[0]} + ${partial[1]} = ${total}`:
+    `g_odata = [${done[0]?partial[0]:'?'}, ${done[1]?partial[1]:'?'}]`;
+  $('back').textContent=finished?`最终数组为 [${total}, ${partial[1]}]。CPU 只取第一项，拷回 4 字节。`:
+    ready?'同步完成，两个局部和仍然分开放着。':'勾选尚未到达的块，观察同步点的变化。';
+  $('hint').textContent=finished?'首项已经包含块 0 的结果，循环从下标 1 开始。其余线程不再读取总和，无需第二次网格同步。':
+    ready?'点击执行加法。只有块 0 的 T0 满足 grid.thread_rank() == 0。':
+    '问号表示这个块尚未写入本轮结果。即使块 0 已完成块内同步，也要等块 1。';
+}
+function reset(){
+  $('rank').value='101';
+  $('done0').checked=true;
+  $('done1').checked=false;
+  finished=false;
+  showThread();
+  showGate();
+}
+$('rank').addEventListener('input',showThread);
+for(const btn of document.querySelectorAll('[data-rank]')){
+  btn.addEventListener('click',()=>{$('rank').value=btn.dataset.rank; showThread();});
+}
+$('finish').addEventListener('click',()=>{
+  if($('done0').checked && $('done1').checked){finished=true;showGate();}
+});
+$('reset').addEventListener('click',reset);
+reset();
+</script>
+</body>
+</html>

@@ -1360,3 +1360,30 @@ CUDA 13.2、T400 上，原例的两种 GPU 结果均与 CPU 相符。上面的�
 每轮开始的 [块同步](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd_kernel.cuh#L139)让同块线程等上一轮写完再读。[循环后的同步](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd_kernel.cuh#L147)让 T1 等 T0 读完位置 1，之后才能把下一行的局部和写到那里。位置 0 的读出和下一行的覆盖都由 T0 顺序完成。
 
 最终 T0 写 `C[1] = 4096 × 2 = 8192`。整个块复用共享数组处理行 129，写出 `C[129] = 4096 × 130 = 532480`。每一行由一个块独立算完，无需跨块再求和。CPU 用 double 顺序累加，GPU 用 float 分组求和，两者的结果可能略有差异。[主程序用相对 L1 误差校验](../cpp/2_Concepts_and_Techniques/scalarProd/scalarProd.cu#L178)，把这 256 个结果的绝对误差相加，再除以本例中非负的 CPU 参考值总和。
+
+## 一次启动怎样合并多个块的结果
+
+打开[离线交互图](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.html)，从块 1 的 T37 开始。先让两个块都到达，再点击执行最后一次加法，观察同步前后哪一步改写了第 0 项。
+
+`scalarProd` 每行各留一个输出，`reductionMultiBlockCG` 要把所有块的结果合成一个数。先看[核函数最后几行](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L192)。每个块的 T0 把本块的 `sdata[0]` 写到全局内存 `g_odata[blockIdx.x]`，所有线程执行 `cg::sync(grid)`，最后只有块 0 的 T0 逐项累加。
+
+为方便核对，用临时程序直接调用[原协作启动函数](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L217)，传入 2 个块、每块 64 个线程，令 `g_idata[i] = i + 1`，共 256 项。下面的中间值由临时副本记录。
+
+1. [跨步读取](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L179)。块 1 的 T37 全局编号为 1 × 64 + 37 = 101，步长为 2 × 64 = 128。它读下标 101 和 229，把 102 + 230 = 332 放进本块的 `sdata[37]`。块 0 也有自己的位置 37。
+2. [每 32 个线程求和](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L128)。块 1 的 T32～T63 各贡献一个数，依次为 322、324、…、384，和为 (322 + 384) × 32 / 2 = 11296。组内每个线程都把同一结果写回自己的位置。T37 的位置从 332 变为 11296。
+3. [每块取一个数代表每个组](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L133)。块同步后，各块的 T0 只读位置 0、32，避免把每组的和重复加 32 次。块内用 double 累加，写入 `g_odata` 时转成 float。
+
+| 块 | 位置 0～31 的每一项 | 位置 32～63 的每一项 | 网格同步前写入 |
+| --- | ---: | ---: | --- |
+| 0 | 5152 | 7200 | `g_odata[0] = 12352` |
+| 1 | 9248 | 11296 | `g_odata[1] = 20544` |
+
+[网格同步](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L201)保证全组到达，之前的写入对同步后的组员可见。所有 128 个线程都参加，块 0 的 T0 随后能读到两个局部和。它从下标 1 开始，把 `g_odata[0]` 更新成 12352 + 20544 = 32896。最终数组是 `[32896, 20544]`，[主机只取第一个 float](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L362)。对照 [simpleAWBarrier](../cpp/0_Introduction/simpleAWBarrier/simpleAWBarrier.cu#L290)，那里的所有块还要使用最终结果，本例到这里就结束了。[NVIDIA 对组同步与归约的说明](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cooperative-groups.html)
+
+**默认启动配置**　[原例](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L422)在 T400 上选了每块 1024 个线程，动态共享内存为 1024 × 8 = 8192 字节。该核函数按此配置每个 SM 最多驻留 1 块，6 个 SM 最多协作启动 6 块。总计 6144 个线程依靠跨步循环覆盖 33554432 个输入。每次求和只启动一次核函数，[循环 100 次](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L350)用于计时。[NVIDIA 协作启动的块数限制](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__EXECUTION.html)
+
+**命令行容易误读的地方**　[参数解析](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L404)读了 `--threads`，但 [getNumBlocksAndThreads](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L311) 没有使用传入的 `maxThreads`。指定 `--threads=64` 仍可能看到 1024 个线程。上面的 64 线程算例用独立调用指定了块大小。
+
+**小输入的边界**　[单元素路径](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L315)只启动一个线程，而 [NVIDIA 的分组要求](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/device-callable-apis.html)规定父组大小必须能被组大小整除，这里每组 32 个线程。另一个问题在[输出初始化](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L461)，当块数大于输入长度时，这次拷贝会读出输入数组范围。每块都会写出自己的局部和，因此可以省去这次拷贝。
+
+[独立修复 PR #486](https://github.com/NVIDIA/cuda-samples/pull/486) 让显式指定的合法线程数生效，小输入也使用完整的线程组，取消了输出初始化拷贝。修复分支上 `--n=256 --threads=64 --maxblocks=2` 可选中 2 个块、每块 64 个线程，输入仍由原例随机生成。学习分支仅添加注释，保留了原始行为。
