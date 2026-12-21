@@ -15,6 +15,8 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# 只编译一个 .cu 文件。它通过 #include 把 .cuh 中的主机启动函数和设备端模板编进同一编译单元。
+# 同目录的 threadFenceReduction.html 可单独用浏览器打开，不参与构建。
 add_executable(threadFenceReduction threadFenceReduction.cu)
 
 target_compile_options(threadFenceReduction PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)

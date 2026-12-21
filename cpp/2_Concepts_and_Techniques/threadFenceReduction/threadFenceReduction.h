@@ -28,6 +28,8 @@
 #ifndef __REDUCTION_H__
 #define __REDUCTION_H__
 
+// 这里只声明 CPU 端的计数器设置函数。retCnt 是要写入设备符号的值，返回 CUDA 拷贝操作的状态。
+// 读本例时可以直接跳到 threadFenceReduction_kernel.cuh 中的定义，主程序直接包含了那个文件。
 cudaError_t setRetirementCount(int retCnt);
 
 #endif

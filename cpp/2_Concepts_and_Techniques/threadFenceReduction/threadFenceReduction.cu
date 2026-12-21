@@ -61,6 +61,18 @@
   "--multipass":     Use a multipass reduction instead of a single-pass reduction
 */
 
+/*
+ * 读这一例先抓住一个问题。每块都能把自己的输入加成一个数，谁来合并这些数？
+ *
+ *   runTest 选规模并准备数据 → benchmarkReduce 选路径 → threadFenceReduction_kernel.cuh 选模板。
+ *   默认路径在一次启动中让每块 T0 登记，最后登记的块负责收尾。先看 .cuh 中的 reduceSinglePass。
+ *   --multipass 将局部和留给下一次启动，或用 --multipass --cpufinal 拷回 CPU 求最后的和。
+ *   这两条路径的第一轮都调用 reduceBlocks，差别在于怎样把本轮结果交给下一阶段。
+ *
+ * 传 --n=256 --threads=64 --maxblocks=2 可以复现课堂的线程布局。程序默认填的是随机数。
+ * 同目录 threadFenceReduction.html 把输入换成 1～256，方便跟踪一个线程并交换两块的取号顺序。
+ */
+
 // includes, system
 #include <math.h>
 #include <stdio.h>
@@ -77,6 +89,7 @@
 const char *sSDKsample = "threadFenceReduction";
 
 #if CUDART_VERSION >= 2020
+// 启动封装、核函数、设备计数器和 setRetirementCount 的实现都随这个头文件编译。
 #include "threadFenceReduction_kernel.cuh"
 #else
 #pragma comment(user, "CUDA 2.2 is required to build for threadFenceReduction")
@@ -88,6 +101,8 @@ bool runTest(int argc, char **argv);
 
 extern "C"
 {
+    // 两个都是供 CPU 调用的启动函数。size 是元素数，threads 是每块线程数，blocks 是块数。
+    // d_idata、d_odata 是设备内存地址，分配和释放都留给调用者。
     void reduce(int size, int threads, int blocks, float *d_idata, float *d_odata);
     void reduceSinglePass(int size, int threads, int blocks, float *d_idata, float *d_odata);
 }
@@ -116,6 +131,7 @@ int main(int argc, char **argv)
 
     printf("%s Starting...\n\n", sSDKsample);
 
+    // 选设备并打印计算能力。下面通过 runTest 的返回值决定进程退出码，普通运行时 0 表示校验通过。
     dev = findCudaDevice(argc, (const char **)argv);
 
     checkCudaErrors(cudaGetDeviceProperties(&deviceProp, dev));
@@ -144,10 +160,12 @@ int main(int argc, char **argv)
 ////////////////////////////////////////////////////////////////////////////////
 template <class T> T reduceCPU(T *data, int size)
 {
+    // CPU 参考值使用 Kahan 补偿求和。默认 T = float，这里直接取首项，要求 size 至少为 1。
     T sum = data[0];
     T c   = (T)0.0;
 
     for (int i = 1; i < size; i++) {
+        // 本次实际增加的量是 t - sum，和期望的 y 相差 c。下一轮先减去 c 再加新项，补偿舍入误差。
         T y = data[i] - c;
         T t = sum + y;
         c   = (t - sum) - y;
@@ -159,6 +177,8 @@ template <class T> T reduceCPU(T *data, int size)
 
 unsigned int nextPow2(unsigned int x)
 {
+    // 正整数向上取到 2 的幂。例 25 先减成二进制 11000，右移并按位或补成 11111，再加 1 得 32。
+    // 先减 1 可以让本来就是 32 的输入仍返回 32。
     --x;
     x |= x >> 1;
     x |= x >> 2;
@@ -174,15 +194,21 @@ unsigned int nextPow2(unsigned int x)
 ////////////////////////////////////////////////////////////////////////////////
 void getNumBlocksAndThreads(int n, int maxBlocks, int maxThreads, int &blocks, int &threads)
 {
+    // blocks、threads 是引用输出。先按每个线程一轮最多读两项来分配，再把块数限制在 maxBlocks 以内。
+    // n = 1 虽然在这里设成 1 块 1 线程，仍须留意原核函数中无条件读第二项和固定 32 线程分组的前提。
     if (n == 1) {
         threads = 1;
         blocks  = 1;
     }
     else {
+        // 默认 1048576 项，每块 128 线程，先算出 1048576 / (128 × 2) = 4096 块。
+        // 课堂例 256 项，maxThreads = 64，得到 2 块。若只剩 64 项，默认上限下用 1 块 × 32 线程。
         threads = (n < maxThreads * 2) ? nextPow2(n / 2) : maxThreads;
         blocks  = max(1, n / (threads * 2));
     }
 
+    // 默认只发出 64 块。剩余数据由核函数的 while 循环跨步读完，每块处理 4096 / 64 = 64 轮。
+    // 这里用整数除法，末尾多出来的项也由跨步循环处理。普通启动允许不同批次的块先后驻留在 SM 上。
     blocks = min(maxBlocks, blocks);
 }
 
@@ -190,6 +216,11 @@ void getNumBlocksAndThreads(int n, int maxBlocks, int maxThreads, int &blocks, i
 // This function performs a reduction of the input data multiple times and
 // measures the average reduction time.
 ////////////////////////////////////////////////////////////////////////////////
+/*
+ * testIterations 表示同一组输入做多少次完整的求和。每次都从 d_idata 重新读，互不累加。
+ * 一次求和内要启动几次核函数取决于 multiPass 和阈值。先读下方默认分支，再回头看多次启动。
+ * bNeedReadback 为 true 表示最后还要从设备取回 1 个 float。CPU 已做完收尾就可以省掉这次拷贝。
+ */
 float benchmarkReduce(int                 n,
                       int                 numThreads,
                       int                 numBlocks,
@@ -210,15 +241,18 @@ float benchmarkReduce(int                 n,
 
     for (int i = 0; i < testIterations; ++i) {
         gpu_result          = 0;
+        // 每轮计时前由 CPU 把设备计数器设为 0。多次启动路径虽然也会重置它，实际求和时并不取号。
         unsigned int retCnt = 0;
         error               = setRetirementCount(retCnt);
         checkCudaErrors(error);
 
+        // 先等当前设备上此前提交的工作完成，第一轮也会等预热结束。计数器初始化在计时区间之外。
         cudaDeviceSynchronize();
         sdkStartTimer(&timer);
 
         if (multiPass) {
             // execute the kernel
+            // 默认规模第一轮产生 64 个局部和。这里启动的是 reduceMultiPass，写完各块结果就返回。
             reduce(n, numThreads, numBlocks, d_idata, d_odata);
 
             // check if kernel execution generated an error
@@ -227,6 +261,7 @@ float benchmarkReduce(int                 n,
             if (cpuFinalReduction) {
                 // sum partial sums from each block on CPU
                 // copy result from device to host
+                // --multipass --cpufinal 直接取回 64 × 4 = 256 字节。拷贝和 CPU 求和都计入每轮耗时。
                 error = cudaMemcpy(h_odata, d_odata, numBlocks * sizeof(float), cudaMemcpyDeviceToHost);
                 checkCudaErrors(error);
 
@@ -238,19 +273,26 @@ float benchmarkReduce(int                 n,
             }
             else {
                 // sum partial block sums on GPU
+                // s 表示待合并的项数。默认 s = 64、阈值为 1，继续在 GPU 上合并。
+                // 若传 --multipass --cputhresh=64，则 64 > 64 不成立，直接走下方 CPU 收尾。
                 int s = numBlocks;
 
                 while (s > cpuFinalThreshold) {
                     int threads = 0, blocks = 0;
                     getNumBlocksAndThreads(s, maxBlocks, maxThreads, blocks, threads);
 
+                    // 默认第二轮在同一流中启动，前一轮所有块都写完后才会执行。1 块 × 32 线程读 64 项，
+                    // T0 先读下标 0、32，T31 读 31、63，全块归约后由 T0 把总和写回 d_odata[0]。
                     reduce(s, threads, blocks, d_odata, d_odata);
 
+                    // 默认得到 64 / (32 × 2) = 1，结束循环。自定义规模要核对实际 blocks 和整数商。
+                    // 若中间轮仍有多个块，还要检查输入输出共用 d_odata 时是否会覆盖其他块尚未读取的项。
                     s = s / (threads * 2);
                 }
 
                 if (s > 1) {
                     // copy result from device to host
+                    // 剩余数量已降到阈值以内，但仍有多个数。只回传这 s 项，由 CPU 串行合并。
                     error = cudaMemcpy(h_odata, d_odata, s * sizeof(float), cudaMemcpyDeviceToHost);
                     checkCudaErrors(error);
 
@@ -266,18 +308,22 @@ float benchmarkReduce(int                 n,
             getLastCudaError("Kernel execution failed");
 
             // execute the kernel
+            // 默认走这里。每轮只启动一次，最后取号的块在核函数内部做第二次块内归约。
+            // 启动返回时 GPU 可能仍在计算。下面先检查启动错误，真正等待完成的是后面的设备同步。
             reduceSinglePass(n, numThreads, numBlocks, d_idata, d_odata);
 
             // check if kernel execution generated an error
             getLastCudaError("Kernel execution failed");
         }
 
+        // CPU 等 GPU 完成后才停主机计时器。这里的同步跨越一次完整求和，和核函数内部的块同步作用不同。
         cudaDeviceSynchronize();
         sdkStopTimer(&timer);
     }
 
     if (bNeedReadback) {
         // copy final sum from device to host
+        // 默认 100 轮都用了相同的输入，只在所有计时结束后取最后一轮的第 0 项，共 4 字节。
         error = cudaMemcpy(&gpu_result, d_odata, sizeof(float), cudaMemcpyDeviceToHost);
         checkCudaErrors(error);
     }
@@ -293,6 +339,7 @@ float benchmarkReduce(int                 n,
 ////////////////////////////////////////////////////////////////////////////////
 void shmoo(int minN, int maxN, int maxThreads, int maxBlocks)
 {
+    // 可选的批量计时。先为最大输入分配一次内存，后面不同规模复用同一个输入数组的前缀。
     // create random input data on CPU
     unsigned int bytes = maxN * sizeof(float);
 
@@ -329,6 +376,8 @@ void shmoo(int minN, int maxN, int maxThreads, int maxBlocks)
     // print headers
     printf("N, %d blocks one pass, %d blocks multipass\n", maxBlocks, maxBlocks);
 
+    // 从 1 开始依次翻倍到 33554432。当前代码对每种长度比较单次启动和多次启动两种模式，
+    // 每种各做 100 轮，打印平均毫秒数。表头中的 maxBlocks 是上限，小输入实际使用的块数更少。
     for (int i = minN; i <= maxN; i *= 2) {
         printf("%d, ", i);
 
@@ -373,6 +422,7 @@ void shmoo(int minN, int maxN, int maxThreads, int maxBlocks)
 ////////////////////////////////////////////////////////////////////////////////
 bool runTest(int argc, char **argv)
 {
+    // 默认输入有 2^20 = 1048576 个 float，占 4 MiB。maxThreads 与 maxBlocks 是上限，实际配置稍后算。
     int  size              = 1 << 20; // number of elements to reduce
     int  maxThreads        = 128;     // number of threads per block
     int  maxBlocks         = 64;
@@ -396,6 +446,7 @@ bool runTest(int argc, char **argv)
     printf("%d elements\n", size);
     printf("%d threads (max)\n", maxThreads);
 
+    // --cpufinal 和 --cputhresh 只在多次启动分支生效。单独传 --cpufinal 仍由最后取号的块合并。
     cpuFinalReduction = checkCmdLineFlag(argc, (const char **)argv, "cpufinal");
     multipass         = checkCmdLineFlag(argc, (const char **)argv, "multipass");
 
@@ -406,6 +457,7 @@ bool runTest(int argc, char **argv)
     bool runShmoo = checkCmdLineFlag(argc, (const char **)argv, "shmoo");
 
     if (runShmoo) {
+        // 批量计时不做下方 CPU 数值校验，原代码也没有把 bTestResult 置为 true。读结果时留意其退出码。
         shmoo(1, 33554432, maxThreads, maxBlocks);
     }
     else {
@@ -414,6 +466,8 @@ bool runTest(int argc, char **argv)
 
         float *h_idata = (float *)malloc(bytes);
 
+        // rand() 只保留低 8 位再除以 RAND_MAX，所以每项都很小。即使设 n = 256 也不会得到 32896，
+        // 课堂用的 1～256 在独立对照实验中填入，方便逐项验算。
         for (int i = 0; i < size; i++) {
             // Keep the numbers small so we don't get truncation error in the sum
             h_idata[i] = (rand() & 0xFF) / (float)RAND_MAX;
@@ -423,11 +477,13 @@ bool runTest(int argc, char **argv)
         int numThreads = 0;
         getNumBlocksAndThreads(size, maxBlocks, maxThreads, numBlocks, numThreads);
 
+        // 只发出一块时，第一轮就是最终结果，不需要 CPU 再合并多份局部和。
         if (numBlocks == 1) {
             cpuFinalThreshold = 1;
         }
 
         // allocate mem for the result on host side
+        // h_odata 需要能容纳全部局部和，留给 CPU 收尾路径使用。默认 64 项，共 256 字节。
         float *h_odata = (float *)malloc(numBlocks * sizeof(float));
 
         printf("%d blocks\n", numBlocks);
@@ -436,14 +492,17 @@ bool runTest(int argc, char **argv)
         float *d_idata = NULL;
         float *d_odata = NULL;
 
+        // d_idata 放原始输入，d_odata 按块数分配。即便最后只回传 4 字节，也要给每个块留出写入位置。
         checkCudaErrors(cudaMalloc((void **)&d_idata, bytes));
         checkCudaErrors(cudaMalloc((void **)&d_odata, numBlocks * sizeof(float)));
 
         // copy data directly to device memory
         checkCudaErrors(cudaMemcpy(d_idata, h_idata, bytes, cudaMemcpyHostToDevice));
+        // 第二次拷贝用输入前几项初始化输出。正常启动时每个块都会覆盖对应槽位，求和不依赖这些初值。
         checkCudaErrors(cudaMemcpy(d_odata, h_idata, numBlocks * sizeof(float), cudaMemcpyHostToDevice));
 
         // warm-up
+        // 两种模式都先用 reduce 预热一轮，生成的局部和稍后会被覆盖。正式计时才按 multipass 选择路径。
         reduce(size, numThreads, numBlocks, d_idata, d_odata);
         int testIterations = 100;
 
@@ -466,6 +525,9 @@ bool runTest(int argc, char **argv)
                                      d_idata,
                                      d_odata);
 
+        // SDK 计时器给出每轮平均毫秒数。有效带宽按原始输入字节数除以耗时估算。
+        // 这里 sizeof(int) 与 sizeof(float) 在本平台同为 4。字节 / 毫秒再除以 10^6 得十进制 GB/s。
+        // 分子没有统计中间数组、原子操作和回传流量，因此这个值不能直接当成显存总线实测带宽。
         float reduceTime = sdkGetAverageTimerValue(&timer);
         printf("Average time: %f ms\n", reduceTime);
         printf("Bandwidth:    %f GB/s\n\n", (size * sizeof(int)) / (reduceTime * 1.0e6));
@@ -476,11 +538,14 @@ bool runTest(int argc, char **argv)
         printf("GPU result = %0.12f\n", gpu_result);
         printf("CPU result = %0.12f\n", cpu_result);
 
+        // GPU 树形相加与 CPU 补偿求和的加法顺序不同，浮点末位可能不同。这里比较绝对误差。
+        // 默认 size 下容差约为 0.01049。小输入做调试时，最好同时核对每块的局部和和最终值。
         double threshold = 1e-8 * size;
         double diff      = abs((double)gpu_result - (double)cpu_result);
         bTestResult      = (diff < threshold);
 
         // cleanup
+        // 计时器交给 SDK 销毁，主机 malloc 配对 free，设备 cudaMalloc 配对 cudaFree。
         sdkDeleteTimer(&timer);
 
         free(h_idata);

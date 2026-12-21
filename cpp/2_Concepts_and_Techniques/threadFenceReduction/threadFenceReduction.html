@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>最后一张票由谁拿到？ · threadFenceReduction</title>
+<style>
+:root {
+  --bg:#f0f5f5; --paper:#fff; --ink:#142f39; --muted:#4c646d; --line:#cddddd; --pale:#f2f6f7;
+  --sea:#006657; --mint:#dcf4eb; --iris:#efedff; --accent:#5140ad; --gold:#854900; --sand:#fff1d8;
+  --mono:"Cascadia Code",Consolas,"Liberation Mono",monospace;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --bg:#0c191e; --paper:#16282f; --ink:#e1eeef; --muted:#b2c8cb; --line:#36515b; --pale:#20353e;
+    --sea:#78e3c3; --mint:#124638; --accent:#c3baff; --iris:#393464; --gold:#ffcd80; --sand:#48331a;
+  }
+}
+* {box-sizing:border-box}
+body {margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 system-ui,"Microsoft YaHei","Noto Sans CJK SC",sans-serif; font-variant-numeric:tabular-nums}
+header {background:var(--paper); border-bottom:1px solid var(--line)}
+header>div, main, footer {max-width:1030px; margin:auto; padding:17px 24px}
+h1,h2,h3,p {margin:0}
+h1 {font-size:clamp(24px,3.6vw,31px); line-height:1.3; margin:4px 0}
+h2 {font-size:18px}
+h3 {font-size:16px}
+a {color:var(--sea); text-underline-offset:3px}
+code, output, .mono, b, .num {font-family:var(--mono)}
+code,output,a {overflow-wrap:anywhere}
+small,footer,.hint {font-size:13px; color:var(--muted)}
+.num {color:var(--sea); font-size:14px; font-weight:700; margin-right:10px}
+.badge {font:700 13px var(--mono); color:var(--sea); letter-spacing:.03em}
+.row,footer {display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px}
+.actions {display:flex; gap:7px; flex-wrap:wrap}
+button {font-family:inherit; line-height:1.3; font-size:14px; font-weight:600; min-height:36px; border-radius:8px; border:1px solid var(--line); background:var(--paper); color:var(--ink); padding:6px 12px; cursor:pointer; touch-action:manipulation}
+button:hover:enabled {border-color:var(--sea); box-shadow:0 0 0 1px var(--sea)}
+button[aria-pressed=true] {color:var(--sea); background:var(--mint); border-color:var(--sea)}
+button.main {background:var(--sea); border-color:transparent; color:var(--paper)}
+button:disabled {cursor:default; color:var(--muted); background:var(--pale); border-color:var(--line)}
+:focus-visible {outline:3px solid var(--accent); outline-offset:3px}
+section,article {border:1px solid var(--line); background:var(--paper); border-radius:13px; padding:15px 18px; min-width:0}
+.slider {display:grid; grid-template-columns:auto 1fr auto; gap:14px; align-items:center; margin:10px 0}
+#rank {margin:0; width:100%; min-width:0; min-height:27px; cursor:pointer; accent-color:var(--sea)}
+#rankValue {font-weight:700; text-align:right; color:var(--sea); font-size:19px; min-width:3ch; white-space:nowrap}
+.cols,.blocks,.warps,.reads,.levels {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px}
+.cols>div,.warps>div,.reads>div,.levels>div {border-radius:8px; padding:9px 12px; background:var(--pale)}
+.cols output,.warps b,.reads b {display:block; font-size:18px; font-weight:700; line-height:1.4}
+.cols div:last-child,.warps div[data-active=true] {background:var(--iris); color:var(--accent)}
+summary {color:var(--sea); font-weight:600; cursor:pointer; width:fit-content; max-width:100%}
+details {margin-top:11px; font-size:14px}
+details p {margin-top:7px}
+.levels {grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; margin:8px 0}
+.levels strong {display:block; font:600 14px/1.55 var(--mono); overflow-wrap:anywhere}
+.phase {margin:15px 0 10px}
+.phase p {margin-top:3px}
+.blocks,.warps {grid-template-columns:repeat(2,minmax(0,1fr))}
+.warps {margin:9px 0; gap:7px}
+.warps small {display:block}
+.warps>div[data-active=true] {box-shadow:inset 0 0 0 1px var(--accent)}
+.write {display:flex; flex-wrap:wrap; align-items:center; gap:7px; border-bottom:1px solid var(--line); padding:1px 0 10px; font-size:14px}
+.write b {font-size:17px}
+.take {margin-top:10px}
+.take code {font-size:14px; color:var(--muted)}
+article[data-ticket="1"] {border-color:var(--sea); box-shadow:inset 0 0 0 1px var(--sea)}
+article[data-ticket="1"] .take code {color:var(--sea); font-weight:bold}
+.counter {margin:9px 0; background:var(--sand); color:var(--gold); padding:11px 16px; border-radius:9px; display:flex; align-items:center; flex-wrap:wrap; gap:8px 18px}
+.counter[data-done=true] {color:var(--sea); background:var(--mint)}
+.counter b {font-size:17px}
+.counter p {flex:1 1 330px; font-size:14px}
+.reads {margin:10px 0}
+.reads b {color:var(--sea)}
+#data {font-size:16px; font-weight:700; color:var(--sea)}
+#result {margin-top:8px; font-size:14px}
+footer {padding-top:0}
+@media (max-width:760px) {
+  header>div,main,footer {padding:13px 15px}
+  footer {padding-top:0}
+  section, article {padding:12px}
+  .cols output,.warps b,.reads b {font-size:16px}
+  .cols>div,.warps>div,.reads>div,.levels>div {padding:7px 9px}
+  .cols {grid-template-columns:1fr}
+  .cols>div {display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:5px}
+  .levels {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media (max-width:635px) {
+  .blocks,.reads {grid-template-columns:1fr}
+  .reads>div {display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:5px}
+  .levels {grid-template-columns:1fr 1fr}
+  button {min-height:40px}
+  .hint,small {font-size:13px}
+}
+</style>
+</head>
+<body>
+<header><div>
+  <div class="row"><span class="badge">02 / threadFenceReduction</span><small>2 个块 × 每块 64 个线程 · 1 次启动</small></div>
+  <h1>最后一张票由谁拿到？</h1>
+  <p>先跟一个线程算出局部和，再让两个块按你选的次序取号。这里用 1～256 方便验算，原程序用随机数。</p>
+</div></header>
+<main>
+  <noscript>请启用浏览器的 JavaScript 以操作这份离线图解。</noscript>
+  <section aria-labelledby="track">
+    <div class="row">
+      <h2 id="track"><span class="num">01</span>每个线程读哪两项？</h2>
+      <div class="actions">
+        <button id="pick0" type="button">块 0 的 T37</button>
+        <button id="pick1" type="button">块 1 的 T37</button>
+      </div>
+    </div>
+    <div class="slider">
+      <label for="rank">全局线程号</label>
+      <input id="rank" type="range" min="0" max="127" value="101">
+      <output id="rankValue" for="rank">101</output>
+    </div>
+    <div class="cols">
+      <div><small id="who"></small><output id="offset" for="rank"></output></div>
+      <div><small>读 g_idata[i] 和 g_idata[i + 64]</small><output id="pair" for="rank"></output></div>
+      <div><small id="position"></small><output id="slot" for="rank"></output></div>
+    </div>
+    <details id="trace">
+      <summary id="traceTitle">展开组内的五轮加法</summary>
+      <p id="stride"></p>
+      <div class="levels" id="levels"></div>
+      <p id="handoff"></p>
+    </details>
+  </section>
+
+  <div class="phase">
+    <div class="row">
+      <h2 id="dispatch"><span class="num">02</span>点击两个块，决定取号次序</h2>
+      <button id="reset" type="button">重新取号</button>
+    </div>
+    <p class="hint">紫色标出所选线程所在的组。图中从两块都已写出局部和的时刻开始，实际运行时每块写完并执行栅栏就可以独立取号。</p>
+  </div>
+  <div class="blocks" aria-labelledby="dispatch">
+    <article id="block0">
+      <div class="row"><h3>块 0</h3><small>输入值 1～128</small></div>
+      <div class="warps">
+        <div><small>Warp 0 · T0～31</small><b id="warp00"></b></div>
+        <div><small>Warp 1 · T32～63</small><b id="warp01"></b></div>
+      </div>
+      <div class="write"><span>T0 写出</span><b id="partial0"></b><small>→ __threadfence()</small></div>
+      <div class="row take">
+        <button type="button" id="take0" class="main">块 0 的 T0 取号</button>
+        <code id="last0"></code>
+      </div>
+    </article>
+    <article id="block1">
+      <div class="row"><h3>块 1</h3><small>输入值 129～256</small></div>
+      <div class="warps">
+        <div><small>Warp 0 · T0～31</small><b id="warp10"></b></div>
+        <div><small>Warp 1 · T32～63</small><b id="warp11"></b></div>
+      </div>
+      <div class="write"><span>T0 写出</span><b id="partial1"></b><small>→ __threadfence()</small></div>
+      <div class="row take">
+        <button type="button" id="take1" class="main">块 1 的 T0 取号</button>
+        <code id="last1"></code>
+      </div>
+    </article>
+  </div>
+  <div class="counter" id="counter" role="status">
+    <b>retirementCount = <output id="count">0</output></b>
+    <p id="explain"></p>
+  </div>
+  <section aria-labelledby="finish">
+    <div class="row">
+      <h2 id="finish"><span class="num">03</span><span id="owner">收尾块再归约一次</span></h2>
+      <output id="data"></output>
+    </div>
+    <div class="reads">
+      <div><small>T0 读 g_odata[0]</small><b id="r0"></b></div>
+      <div><small>T1 读 g_odata[1]</small><b id="r1"></b></div>
+      <div><small>T2～T63 各交出</small><b id="rest"></b></div>
+    </div>
+    <div class="row">
+      <button class="main" id="merge" type="button" disabled>合并并清零</button>
+      <button type="button" id="reverse" disabled>交换取号次序</button>
+    </div>
+    <p id="result" aria-live="polite"></p>
+    <details>
+      <summary>为什么栅栏、原子取号和块同步都出现了？</summary>
+      <p><code>__threadfence()</code> 约束调用线程的设备级访存顺序。这里关注同一 T0 先写局部和、再更新计数器。其他块不用来这里集合。</p>
+      <p><code>atomicInc(&amp;retirementCount, 2)</code> 返回旧值。两次取号分别返回 0、1，计数器变为 2。最后一张票是 <code>gridDim.x - 1</code>。</p>
+      <p><code>cg::sync(cta)</code> 让同一块的线程等本块 T0 写好 <code>amLast</code>，再一起决定是否收尾。另一个块可以先退出。</p>
+      <p>图中演示原算法预期的读写结果。传统 <code>atomicInc</code> 采用 relaxed 语义，前置栅栏本身不能保证读端取得新值。<a href="../../../notes/knowledge.md#设备级栅栏与块内同步">笔记对照了显式 acq_rel 版本和设备指令</a>。</p>
+    </details>
+  </section>
+</main>
+<footer>
+  <a href="threadFenceReduction_kernel.cuh">核函数 · threadFenceReduction_kernel.cuh</a>
+  <a href="threadFenceReduction.cu">主程序 · threadFenceReduction.cu</a>
+  <a href="../reductionMultiBlockCG/reductionMultiBlockCG.html">对照上一例的网格同步</a>
+</footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const put = (id, text) => { $(id).textContent = text; };
+const input = Array.from({length: 256}, (_, i) => i + 1);
+
+// 同时算两组，每轮读取上轮快照。选中线程交出的数会沿着加法树向组首传递。
+function reduceBlock(values) {
+  const rounds = [values];
+  for (let step = 16; step > 0; step >>= 1) {
+    const prev = rounds[rounds.length - 1];
+    rounds.push(prev.map((v, t) => (t % 32 < step) ? v + prev[t + step] : v));
+  }
+  const last = rounds[rounds.length - 1];
+  return {rounds, heads:[last[0], last[32]], sum:last[0] + last[32]};
+}
+const blocks = [0, 1].map(b => {
+  const partials = Array.from({length:64}, (_, t) => {
+    const i = b * 128 + t;
+    return input[i] + input[i + 64];
+  });
+  const block = reduceBlock(partials);
+  block.heads.forEach((v, warp) => put(`warp${b}${warp}`, v));
+  put("partial" + b, `g_odata[${b}] = ${block.sum}`);
+  return block;
+});
+const partial = blocks.map(block => block.sum);
+const finalInputs = Array.from({length:64}, (_, t) => partial[t] ?? 0);
+const total = reduceBlock(finalInputs).sum;
+const rank = $("rank");
+
+function showThread() {
+  const g = Number(rank.value), b = Math.floor(g / 64), t = g % 64;
+  const i = 128 * b + t, warp = Math.floor(t / 32);
+  const {rounds, heads, sum} = blocks[b];
+  put("rankValue", g);
+  put("who", `块 ${b} · T${t} · 组内编号 ${t % 32}`);
+  put("offset", `i = ${b} × 128 + ${t} = ${i}`);
+  put("pair", `[${i}] → ${input[i]}    [${i + 64}] → ${input[i + 64]}`);
+  put("position", `写入本块共享内存 sdata[${t}]`);
+  put("slot", `${input[i]} + ${input[i + 64]} = ${rounds[0][t]}`);
+  put("traceTitle", `五轮加法中，T${t} 交出的 ${rounds[0][t]} 由谁接手？`);
+  put("stride", `初始值为 ${input[i]} + ${input[i + 64]} = ${rounds[0][t]}。下一轮 i = ${i} + 256 = ${i + 256}，已超出输入范围，进入块内归约。`);
+  for (const k of [0,1]) {
+    $("pick" + k).setAttribute("aria-pressed", String(t === 37 && b === k));
+    for (const w of [0,1]) $("warp" + k + w).parentElement.dataset.active = (k === b && w === warp);
+  }
+  let holder = t;
+  const cards = [16,8,4,2,1].map((step, j) => {
+    if (holder % 32 >= step) holder -= step;
+    const card = document.createElement("div");
+    const label = document.createElement("small"), calc = document.createElement("strong");
+    label.textContent = `步长 ${step} · T${holder} 读 T${holder + step}`;
+    calc.textContent = `${rounds[j][holder]} + ${rounds[j][holder + step]} = ${rounds[j + 1][holder]}`;
+    card.append(label, calc);
+    return card;
+  });
+  $("levels").replaceChildren(...cards);
+  put("handoff", `每轮后同组同步，停止相加的线程也参加。T${holder} 留下组和 ${heads[warp]}。全块同步后，T0 合并两个组和，得到 ${heads[0]} + ${heads[1]} = ${sum}。`);
+}
+
+// 数组位置为 atomicInc 返回的旧值，元素为执行这次原子操作的块号。
+const order = [];
+let merged = false;
+function drawTickets() {
+  const ready = order.length === 2;
+  const first = order[0], last = order[1];
+  for (const b of [0,1]) {
+    const ticket = order.indexOf(b);
+    $("block" + b).dataset.ticket = ticket;
+    $("take" + b).disabled = ticket >= 0;
+    put("take" + b, ticket < 0 ? `块 ${b} 的 T0 取号` : `票号 ${ticket} · 计数 ${ticket} → ${ticket + 1}`);
+    put("last" + b, ticket < 0 ? "amLast 待定" : `amLast = ${ticket === 1}`);
+  }
+  put("count", merged ? 0 : order.length);
+  $("counter").dataset.done = ready;
+  $("merge").disabled = !ready || merged;
+  $("reverse").disabled = !ready;
+  $("reset").disabled = order.length === 0;
+  let note = "两个块的 T0 都可以取号。先点击其中一个，它会得到旧值 0。";
+  if (order.length === 1) note = `块 ${first} 拿到票 0，块内同步后可以退出。接着让块 ${1 - first} 取号。`;
+  if (ready) note = `块 ${last} 拿到票 1，满足 1 == 2 − 1。块内同步后，块 ${last} 全部 64 个线程一起收尾。`;
+  if (merged) note = `块 ${last} 的 T0 写回总和，再手动把计数器从 2 清零。下次启动可以重新取号。`;
+  put("explain", note);
+  put("owner", ready ? `块 ${last} 的第二次归约` : "收尾块再归约一次");
+  put("data", `g_odata = [${merged ? total : partial[0]}, ${partial[1]}]`);
+  put("r0", ready ? partial[0] : "待取号");
+  put("r1", ready ? partial[1] : "待取号");
+  put("rest", ready ? 0 : "待取号");
+  put("merge", merged ? "已合并并清零" : "合并并清零");
+  let result = "最后一张票决定由哪个块执行。两个块各有自己的 amLast，共用一个设备计数器。";
+  if (ready) result = `块 ${last} 的 T${first} 从 g_odata[${first}] 读出块 ${first} 写的 ${partial[first]}。T2～T63 没有读到局部和，仍然参加归约。`;
+  if (merged) result = `上面保留合并前的读数。${partial[0]} + ${partial[1]} + 62 × 0 = ${total}。CPU 只拷回第 0 项，共 4 字节。交换顺序后，收尾块改变，总和相同。`;
+  put("result", result);
+}
+for (const b of [0,1]) {
+  $("pick" + b).onclick = () => { rank.value = b * 64 + 37; showThread(); };
+  $("take" + b).onclick = () => { order.push(b); drawTickets(); };
+}
+rank.oninput = showThread;
+$("reset").onclick = () => { order.length = 0; merged = false; drawTickets(); };
+$("merge").onclick = () => { merged = true; drawTickets(); };
+$("reverse").onclick = () => { order.reverse(); merged = false; drawTickets(); };
+showThread();
+drawTickets();
+</script>
+</body>
+</html>

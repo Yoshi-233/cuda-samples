@@ -1387,3 +1387,62 @@ CUDA 13.2、T400 上，原例的两种 GPU 结果均与 CPU 相符。上面的�
 **小输入的边界**　[单元素路径](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L315)只启动一个线程，而 [NVIDIA 的分组要求](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/device-callable-apis.html)规定父组大小必须能被组大小整除，这里每组 32 个线程。另一个问题在[输出初始化](../cpp/2_Concepts_and_Techniques/reductionMultiBlockCG/reductionMultiBlockCG.cu#L461)，当块数大于输入长度时，这次拷贝会读出输入数组范围。每块都会写出自己的局部和，因此可以省去这次拷贝。
 
 [独立修复 PR #486](https://github.com/NVIDIA/cuda-samples/pull/486) 让显式指定的合法线程数生效，小输入也使用完整的线程组，取消了输出初始化拷贝。修复分支上 `--n=256 --threads=64 --maxblocks=2` 可选中 2 个块、每块 64 个线程，输入仍由原例随机生成。学习分支仅添加注释，保留了原始行为。
+
+## 最后一个取号的块怎样收尾
+
+[上一节](#一次启动怎样合并多个块的结果)让全网格到齐，固定由全局线程 0 收尾。本例用普通启动。每块只登记一次，先登记的块可以结束，最后登记的整个块负责合并局部和。
+
+打开同目录的[离线图解](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.html)，选块 1 的 T37，展开五轮加法，再依次让块 1、块 0 取号。合并后交换取号次序，观察哪一项随之改变。可用下面两组实测记录核对。
+
+[runTest](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.cu#L506) 先调用 `reduce` 预热。默认没有传 `--multipass`，计时循环会调用 [CPU 端的 reduceSinglePass](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.cu#L313)。当 n = 256、每块 64 个线程、共 2 块时，[启动封装](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L403) 选择 [reduceSinglePass<64, true>](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L426)，转入[同名的核函数模板](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L203)。
+
+对照输入为 1～256，原例默认生成随机数。[reduceBlocks](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L124) 每块每轮接手连续 128 项，块 1 的 T37 从 1 × 128 + 37 = 165 起步，第二个下标是 165 + 64 = 229，得到 166 + 230 = 396。再加整个网格的步长 256 就退出。块 0 的 T37 读下标 37 和 101，得到 38 + 102 = 140。每块的 T0 [写出一个局部和](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L156)，块 0 求 1～128 得 8256，块 1 求 129～256 得 24640。
+
+块 1 的 T37 在[组内归约](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L89)中用 396 加 T53 的 428 得 824，接着加 T45 的 856 得 1680。步长降至 4 时，T37 的组内编号为 5，已经不再相加。T33 读走这份 1680，算出 3328，下一轮得到 6688，最后由 T32 合并成 13344。块 1 的 T0 再合并两个组，得到 11296 + 13344 = 24640。
+
+[取号代码](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L251)中，`retirementCount` 存在设备上，由所有块共用。`amLast` 在共享内存中，每块各有一份。`atomicInc(&retirementCount, gridDim.x)` 返回旧值。计数从 0 开始，一共取两次，票号依次为 0、1，计数器变为 2。传入的上限是 2，只有旧值大于等于 2 时才会自动回绕，因此收尾后由 [T0 手动清零](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L286)。
+
+| 临时副本中延迟哪个块取号 | 块 0 的票 | 块 1 的票 | 收尾的块 | 最终输出 |
+| --- | ---: | ---: | ---: | --- |
+| 块 0 | 1 | 0 | 0 | [32896, 24640] |
+| 块 1 | 0 | 1 | 1 | [32896, 24640] |
+
+依据是最后一次原子操作的顺序，不能由块号或局部和写入的先后直接推断。各块 T0 写好本块的 `amLast`，经 [cg::sync(cta)](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L260) 后同块线程共同决定是否进入收尾分支。[第二次块内归约](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L263) 的输入为 8256、24640 和 62 个 0。最后一个块的 T0 把 32896 写回第 0 项，主机只[拷回一个 float](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.cu#L327)。
+
+[`__threadfence()`](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L245) 约束调用线程在设备范围内的内存操作顺序。这里关注同一 T0 写局部和与递增计数的先后关系。栅栏本身既不等待其他块到达，也不足以单独保证跨线程可见性。[NVIDIA 对内存栅栏和 atomicInc 的说明](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html)
+
+## 设备级栅栏与块内同步
+
+继续用 1～256、2 块 × 64 线程。假定块 1 的 T0 先取号，块 0 的 T0 取得最后一张票。下表列出 nvcc 13.2.51 为 `reduceSinglePass<64, true>` 生成的部分指令，目标为 T400 的 sm_75。省略了地址计算、谓词和控制流。
+
+| 谁在做什么 | PTX | SASS 中的对应指令 |
+| --- | --- | --- |
+| 块 1 的 T0 [写入 24640](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L157) | `st.global.f32` | `STG.E.SYS` |
+| [设备级内存栅栏](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L245) | `membar.gl` | `MEMBAR.SC.GPU` |
+| 各块的 T0 [原子取号](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L251) | `atom.global.inc.u32` | `ATOMG.E.INC.STRONG.GPU` |
+| 同块线程[等待本块 T0 写好 amLast](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L260) | `barrier.sync 0` | `BAR.SYNC` |
+| 收尾块的 T1 [读取 g_odata[1]](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L272) | `ld.global.f32` | `LDG.E.SYS` |
+
+每个线程都会执行这里的栅栏。对发布块 1 的结果来说，关键是同一个 T0 先写局部和，再登记完成。设备级表示约束跨块观察到的次序，其他块无须在栅栏处集合。原子计数保证每个块取到不同的旧值。块内同步再把本块的决定传给 T1 等线程。三处各有分工。
+
+**顺序和可见性**　两个地址的写入在源程序里有先后，其他线程观察到的次序还取决于同步协议。内存栅栏本身不保证其他线程都能读到新值，也不能从接口名推断所有缓存都被写回显存。[CUDA 内存栅栏示例](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html)给全局输出 `result` 加了 `volatile`，本仓库的 [volatile float *sdata](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L69) 指的是共享内存，[全局输出 g_odata](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L203) 是普通指针。传统 `atomicInc` 是 relaxed 原子操作，单靠它与前置栅栏不能推导出完整的接收端 acquire 语义。[CUDA C++ 对 volatile 的说明](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-support.html)也明确它本身不提供线程间同步。
+
+**临时对照版**　每个块只有 T0 在写完本块结果后，对同一个设备级 `cuda::atomic_ref<unsigned, cuda::thread_scope_device>` 执行 `fetch_add(1, cuda::memory_order_acq_rel)`，替换原来的栅栏和取号。release 发布先前写入，acquire 接收同一计数器上之前的发布。每次读改写接续前一次，最后取号的 T0 再经块同步把结果传给全块。计数器从 0 开始，每块仅登记一次，收尾后由 T0 原子写回 0。该例假设没有其他并发启动共用计数器。对应 PTX 为 `atom.add.acq_rel.gpu.u32`。[NVIDIA 的发布与接收示例](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/advanced-kernel-programming.html)
+
+**CPU 对照**　用 Clang 18.1.3 将普通数据写入、原子标志的 release 存储和 acquire 读取编译到两个目标。AArch64 的标志操作是 `STLR`、`LDAR`，x86-64 都是 `MOV`。单独编译一次顺序一致的线程栅栏，分别得到 `DMB ISH` 和 `MFENCE`。这些是编译输出，未在两种 CPU 上分别做运行时测试。[处理器指令映射](https://www.cl.cam.ac.uk/~pes20/cpp/cpp0xmappings.html)
+
+**另两条路径**　[默认路径](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.cu#L313)由最后取号的块收尾。[--multipass](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.cu#L253) 在同一流里先写局部和，再按阈值决定是否继续启动核函数。默认规模第一轮得到 64 个局部和，阈值为 1 时下一轮用 1 块 × 32 线程合并。加上 [--cpufinal](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.cu#L261) 则直接拷回第一轮局部和交给 CPU。单独使用 `--cpufinal` 不会进入这条分支。
+
+### 访存顺序与缓存位置
+
+在块 1 的 T0 中，先写 `g_odata[1] = 24640`，再用原子操作更新 `retirementCount`。从约束这两次访存的顺序来理解，`__threadfence()` 更接近 Arm 的 DMB。DSB 还要等指定范围内的相关操作达到规定的完成条件，后续指令才能继续执行。[Arm 对 DMB 和 DSB 的说明](https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/memory-access-ordering-part-3---memory-access-ordering-in-the-arm-architecture)
+
+T400 上每个 SM 有自己的 L1，多个 SM 共用片上 L2，显卡上的 GDDR 显存是另一层。两个变量都在全局内存地址空间。仅凭源码不能断定它们分别停在哪一级缓存，也不能把设备级栅栏理解成强制将所有数据写回 GDDR。[NVIDIA 的存储层次说明](https://docs.nvidia.com/cuda/archive/13.4.3/cuda-programming-guide/01-introduction/programming-model.html)
+
+### 线程数和最后一轮的边界
+
+原版[多次启动](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L313)和[单次启动](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L410)的分支最大只到 512。默认长度下传 `--threads=1024` 会跳过核函数启动，程序接着读取已初始化的输出缓冲区。即使看到了计时结果，也要检查归约结果和退出码。[NVIDIA Issue #166](https://github.com/NVIDIA/cuda-samples/issues/166)
+
+小输入还要看[实际分到的线程数](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.cu#L195)。课堂的 2 块 × 64 线程若改用 `--multipass`，第二次启动只剩 2 个数，主机会选 1 个线程。原版固定[每组 32 个线程](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L72)，这时无法分出一组。若输入本身只有 1 项，原版还会因 1 是 2 的幂而[跳过第二项的边界检查](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L144)。
+
+[独立修复 PR #487](https://github.com/NVIDIA/cuda-samples/pull/487) 补齐 1024 线程的启动分支，检查命令行线程数，让组大小适配小块，并在不能成对读取时保留判界。学习分支保留原始实现。上面的 acq_rel 对照实验也没有合入这份修复。

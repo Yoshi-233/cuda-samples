@@ -763,10 +763,33 @@ x = 18 × 32 + 21 = 597，y = 8 + 2 = 10。行 0～7 的和 4784 留在 `stepSum
 
 </details>
 
+## 最后一张票的编号
+
+假设有 4 个块，计数器从 0 开始。各块的 T0 按块 2、0、3、1 的顺序执行 [atomicInc](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L251)。哪个块收尾？最后一次取号后、手动清零前，计数器是多少？
+
+<details>
+<summary>区分块号、返回的旧值和写入的新值</summary>
+
+四张票依次为 0、1、2、3。块 1 取得 3，满足 `ticket == gridDim.x - 1`，此时计数器已写成 4。块 1 的 T0 设置本块的 `amLast`，块同步后由块 1 全体线程参与最终归约。[两个块的实测对照](knowledge.md#最后一个取号的块怎样收尾)
+
+</details>
+
+## 哪一步保证能读到局部和
+
+块 1 的 T0 先写 24640 再取号，块 0 取得最后一张票。块 0 的哪个线程读 24640？把 [__threadfence()](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction_kernel.cuh#L245) 换成一次 `cg::sync(cta)` 可以吗？
+
+<details>
+<summary>分清跨块发布和块内交接</summary>
+
+块 0 的 T1 从 `i = tid = 1` 开始，读取 `g_odata[1]`。块内同步只能让本块线程会合，不能代替块 1 向块 0 发布数据所需的跨块顺序约束。原有的块同步还承担了把 T0 写入的 `amLast` 传给本块线程的任务。[查看原例和显式 acq_rel 对照](knowledge.md#设备级栅栏与块内同步)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
 | --- | --- |
+| `__threadfence()` 和 Arm 的 DMB、DSB 有什么相似之处？能推断两次写入分别停在 L1、L2 吗？ | [访存顺序与缓存位置](knowledge.md#访存顺序与缓存位置) |
 | 同一个线程先后读写 Bank 0 会冲突吗？不同 warp 访问同一个 Bank 会排队吗？ | [按一次请求判断 Bank Conflict](knowledge.md#按一次请求判断-bank-conflict) |
 | 输入是 1、2、3… 吗？为什么 lane 31 写入 32？ | [原例全 1 的输入和块内扫描结果](knowledge.md#从块内的-38-到全局的-294) |
 | Shuffle 和 Redux 各做什么？掩码选中 4 个线程会给其他位置补 0 吗？ | [从 Shuffle 到 Redux](knowledge.md#从-shuffle-到-redux) |
