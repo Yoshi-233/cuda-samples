@@ -30,6 +30,8 @@
 #ifndef _STRUCTS_H_
 #define _STRUCTS_H_
 
+// InputData 同时记录主机和设备端的输入。只有 g_a、g_b_raw 是独立的设备分配。
+// g_b = g_b_raw + 1，调用计数函数时通过偏移 -1 读回补位。生命周期见 main.cu。
 struct InputData
 {
     //! host side representation of diagonal
@@ -46,6 +48,8 @@ struct InputData
     float *g_b_raw;
 };
 
+// 小矩阵以区间槽为下标。槽号由任务产生顺序决定，g_left_count 才是最终的有序下标。
+// processResultSmallMatrix 自己另建临时输出数组，回读时只用 g_left 和 g_left_count。
 struct ResultDataSmall
 {
     //! eigenvalues (host side)
@@ -61,6 +65,7 @@ struct ResultDataSmall
     unsigned int *g_left_count;
 
     // number of eigenvalues bigger than the right interval limit
+    // 这里和左端一样按“小于端点”的个数理解。区间内数量为 right_count - left_count。
     unsigned int *g_right_count;
 
     //! flag if algorithm converged
@@ -75,6 +80,8 @@ struct ResultDataSmall
     unsigned int *zero_ui;
 };
 
+// 大矩阵用全局内存把第一步生成的工作交给两个后续核函数。one 表按单值区间编号，
+// mult 输入表按多值区间编号，mult 输出表则按展开后的结果编号。三者的有效长度不同。
 struct ResultDataLarge
 {
     // number of intervals containing one eigenvalue after the first step
@@ -82,6 +89,7 @@ struct ResultDataLarge
 
     // number of (thread) blocks of intervals containing multiple eigenvalues
     // after the first step
+    // 默认输入此处是 11 个线程块。对应 322 个多值区间，展开后共 2016 个结果。
     unsigned int *g_num_blocks_mult;
 
     //! left interval limits of intervals containing one eigenvalue after the
@@ -94,6 +102,7 @@ struct ResultDataLarge
 
     //! interval indices (position in sorted listed of eigenvalues)
     //! of intervals containing one eigenvalue after the first iteration step
+    // 每项保存右端的累计计数，第 37 小的值记录为 37，CPU 写入下标 36。
     unsigned int *g_pos_one;
 
     //! left interval limits of intervals containing multiple eigenvalues
@@ -114,10 +123,12 @@ struct ResultDataLarge
 
     //! start addresses in g_left_mult etc. of blocks of intervals containing
     //! more than one eigenvalue after the first step
+    // 以块 1 为例，读相邻两个起点得到多值表中 [27,54) 的 27 个输入区间。
     unsigned int *g_blocks_mult;
 
     //! accumulated number of intervals in g_left_mult etc. of blocks of
     //! intervals containing more than one eigenvalue after the first step
+    // 每个块之前已经有多少个多值路径的结果。块 1 的结果范围为 [164,360)，共 196 项。
     unsigned int *g_blocks_mult_sum;
 
     //! eigenvalues that have been generated in the second step from intervals
@@ -126,6 +137,7 @@ struct ResultDataLarge
 
     //! eigenvalue index of intervals that have been generated in the second
     //! processing step
+    // g_pos_mult 和 g_lambda_mult 的下标配对。名次覆盖整个矩阵，包括另一张表中的单值结果。
     unsigned int *g_pos_mult;
 };
 

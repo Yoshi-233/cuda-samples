@@ -57,6 +57,8 @@ namespace cg = cooperative_groups;
 //!               right interval limit
 //! @param  precision  desired precision of eigenvalues
 ////////////////////////////////////////////////////////////////////////////////
+// 第二阶段的单值路径。每个区间只含一个特征值，所以二分后总有且仅有一半需要保留。
+// 不必为第二个孩子分配位置，也不需要用前缀和整理任务。这里的名次从 1 开始。
 __global__ void bisectKernelLarge_OneIntervals(float             *g_d,
                                                float             *g_s,
                                                const unsigned int n,
@@ -68,6 +70,7 @@ __global__ void bisectKernelLarge_OneIntervals(float             *g_d,
 {
     // Handle to thread block group
     cg::thread_block   cta  = cg::this_thread_block();
+    // gtid 定位单值表中的一项。矩阵搬运仍按块内 threadIdx.x 分工，各块都要读完整的输入矩阵。
     const unsigned int gtid = (blockDim.x * blockIdx.x) + threadIdx.x;
 
     __shared__ float s_left_scratch[MAX_THREADS_BLOCK];
@@ -87,6 +90,8 @@ __global__ void bisectKernelLarge_OneIntervals(float             *g_d,
     unsigned int mid_count = 0;
 
     // read data from global memory
+    // 默认文件中原槽 6 压紧后成为单值表第 0 项。线程 0 取到 [-1.80350792,-1.79214549)，
+    // 两端计数为 36、37。只需保存右端计数 37，就知道目标是全局第 37 小的特征值。
     if (gtid < num_intervals) {
         left        = g_left[gtid];
         right       = g_right[gtid];
@@ -106,6 +111,8 @@ __global__ void bisectKernelLarge_OneIntervals(float             *g_d,
     // process until all threads converged to an eigenvalue
     // while( 0 == converged_all_threads) {
     while (true) {
+        // 每轮先假定本块能结束。计数函数中的块同步保证大家完成这一步后才会有人把标志重新置 0。
+        // converged 属于单个线程，converged_all_threads 属于整个线程块。
         atomicExch(&converged_all_threads, 1);
 
         // update midpoint for all active threads
@@ -114,6 +121,8 @@ __global__ void bisectKernelLarge_OneIntervals(float             *g_d,
         }
 
         // find number of eigenvalues that are smaller than midpoint
+        // 此调用在上面的 if 外。32 个单值区间只需 32 个计算线程，另 224 个线程仍要搬运矩阵。
+        // 提前返回会让共享数组缺失相应的数据，也会破坏所有线程按同样次序参加块同步的安排。
         mid_count = computeNumSmallerEigenvalsLarge(
             g_d, g_s, n, mid, gtid, num_intervals, s_left_scratch, s_right_scratch, converged, cta);
 
@@ -122,6 +131,9 @@ __global__ void bisectKernelLarge_OneIntervals(float             *g_d,
         // for all active threads
         if ((gtid < num_intervals) && (0 == converged)) {
             // udpate intervals -- always one child interval survives
+            // 线程 0 首次取 M ≈ -1.79782677。C(M)=37 与 C(R) 相等，右半段有 37-37=0 个值，
+            // 所以令 right=mid。第 3 轮 C(M)=36，左半段为空，改为令 left=mid。
+            // 每次都只有一个区间，右端累计计数始终是 37，循环中无需更新这个名次。
             if (right_count == mid_count) {
                 right = mid;
             }
@@ -133,6 +145,8 @@ __global__ void bisectKernelLarge_OneIntervals(float             *g_d,
             float t0 = right - left;
             float t1 = max(abs(right), abs(left)) * precision;
 
+            // 本路径要求区间宽度严格小于两个容差的较小者。目标在 -1.8 附近时取 1e-5。
+            // 示例里线程 0 经 11 轮达到要求，取最后两个端点的中点作为结果。
             if (t0 < min(precision, t1)) {
                 float lambda = computeMidpoint(left, right);
                 left         = lambda;
@@ -145,6 +159,7 @@ __global__ void bisectKernelLarge_OneIntervals(float             *g_d,
             }
         }
 
+        // 等未收敛线程写完共享标志后再统一检查。已完成的线程也继续参加后续批次的搬运和同步。
         cg::sync(cta);
 
         if (1 == converged_all_threads) {
@@ -160,6 +175,8 @@ __global__ void bisectKernelLarge_OneIntervals(float             *g_d,
     if (gtid < num_intervals) {
         // intervals converged so left and right interval limit are both identical
         // and identical to the eigenvalue
+        // 结果原位覆盖左端点。第 0 项约为 -1.80186284，g_pos[0] 仍是 37。
+        // 主机用 left_one[0] 写入 eigenvals[36]，不会再从 g_right 取一次平均。
         g_left[gtid] = left;
     }
 }

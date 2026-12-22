@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>eigenvalues · 4 个特征值怎样分给线程</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--bg:#f0f4f8;--ink:#162f45;--muted:#465f75;--line:#c5d2df;
+  --blue:#14599e;--sheet:#e4effe;--green:#006249;--in:#d8f4ea;--red:#a3380f;--out:#ffebdc}
+@media(prefers-color-scheme:dark){
+  :root{--paper:#152738;--bg:#0d1926;--ink:#e4f1fe;--muted:#b2c9da;--line:#39546c;
+    --blue:#94c9ff;--sheet:#1b3a59;--green:#87e2c5;--in:#103d34;--red:#ffb892;--out:#542d22}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1060px;margin:auto;padding:24px 20px}
+header,.line,nav,footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+header,.line,footer{justify-content:space-between}
+header,.small,footer,small{font-size:14px;color:var(--muted)}
+a{color:var(--blue);text-underline-offset:4px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,3vw,30px);letter-spacing:.02em;margin:10px 0 2px}
+h2{font-size:18px}
+code,output,.step,.term,.label,.track b,input{font:600 15px/1.6 Consolas,monospace;font-variant-numeric:tabular-nums}
+button,input{color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:8px}
+button{cursor:pointer;font:inherit;font-size:14px;padding:6px 12px}
+button:hover,button:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+button[aria-pressed=true]{color:var(--paper);background:var(--blue);border-color:var(--blue)}
+nav{margin:16px 0;gap:6px}
+label{font-size:15px}
+input{width:84px;padding:4px 6px;margin-right:5px}
+section{border-radius:16px;padding:16px;background:var(--paper);border:1px solid var(--line);margin:12px 0}
+
+main{max-width:990px}
+h2 span{color:var(--blue);font-size:14px;letter-spacing:.06em;margin-right:10px}
+p{margin:5px 0}
+button:disabled{cursor:default;opacity:.45;outline:0}
+#round{accent-color:var(--blue);flex:1;min-width:80px;width:auto;margin:0;padding:0}
+.roundNav{display:flex;align-items:center;gap:12px;margin:18px 0 10px}
+#state{font-weight:700;font-variant-numeric:tabular-nums;color:var(--blue)}
+#slots{margin:9px 0 12px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+#slots button{display:grid;gap:2px;padding:7px 4px}
+#slots small{color:inherit}
+#slots b{font-weight:650}
+#slots [aria-pressed=false]:disabled{border-style:dashed}
+#track{position:relative;margin:25px 4px 0;border-radius:8px;height:60px;display:flex;font-size:15px;font-weight:600}
+.half{display:flex;align-items:center;justify-content:center;width:50%;text-align:center;color:var(--green);background:var(--in);border-radius:7px}
+.half.empty{background:var(--bg);color:var(--muted)}
+.half:last-of-type{margin-left:3px}
+#track::before{content:"";background:var(--ink);width:2px;position:absolute;left:50%;top:-4px;bottom:-4px}
+#track.single::before{display:none}
+.single .half{width:100%;color:var(--blue);background:var(--sheet)}
+.mark{position:absolute;bottom:calc(100% - 4px);transform:translateX(-50%);width:12px;height:12px;outline:2px solid var(--paper);border-radius:50%;background:var(--red)}
+#bounds{display:grid;grid-template-columns:1fr 1fr 1fr;margin:8px 2px}
+#bounds div:nth-child(2){text-align:center}
+#bounds div:last-child{text-align:right}
+#bounds small{display:block}
+#explain,#scan{border-left:3px solid var(--blue);padding:6px 12px;background:var(--sheet);border-radius:0 7px 7px 0}
+#reveal{accent-color:var(--red);width:auto;vertical-align:middle}
+#key{color:var(--red)}
+.panel{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;margin:12px 0}
+table{width:100%;font-variant-numeric:tabular-nums;border-collapse:collapse;text-align:center;font-size:14px}
+th,td{padding:6px 4px;border-bottom:1px solid var(--line)}
+th{font-weight:550;color:var(--muted)}
+tr.hot{background:var(--sheet);color:var(--blue);font-weight:650}
+.diag{background:var(--sheet);color:var(--blue)}
+.side,.neg{background:var(--in);color:var(--green);font-weight:650}
+#matrix{font:14px/1.6 monospace}
+#matrix td{padding:6px 0}
+.math{font:14px/1.7 monospace;white-space:normal;overflow-wrap:anywhere}
+#matrix td.zero{opacity:.65}
+#flow{margin:8px 0 10px}
+#result{margin:8px 0 10px}
+#result td:nth-child(3){font-weight:600}
+details{margin:10px 0;color:var(--muted);font-size:14px}
+summary{cursor:pointer;color:var(--blue)}
+footer{padding:6px 0}
+@media(max-width:710px){
+  main{padding:14px 10px}
+  .panel{grid-template-columns:1fr;gap:16px}
+  section{padding:12px}
+  .roundNav{gap:5px}
+  button{padding:6px 8px}
+  #slots{grid-template-columns:repeat(2,1fr)}
+  #bounds code,#bounds small,#matrix,td,th{font-size:12px}
+  #bounds code{letter-spacing:-.4px}
+  td,th{padding:6px 1px}
+  .half{font-size:14px}
+}
+@media(max-width:355px){#bounds code,#matrix{font-size:11px}#bounds small{font-size:11px}.roundNav{flex-wrap:wrap}#round{min-width:50px}}
+.lessons{display:flex;gap:8px;margin:16px 0}
+.lessons a{padding:6px 12px;border-radius:8px;border:1px solid var(--line);text-decoration:none;font-size:14px}
+.lessons [aria-current]{color:var(--paper);background:var(--blue);border-color:var(--blue)}
+#large code{overflow-wrap:anywhere}
+#large h2{margin-bottom:6px}
+#large p{margin:8px 0}
+#large .roundNav{margin:10px 0}
+#large input[type=range]{flex:1;min-width:52px;width:auto;accent-color:var(--blue);padding:0;margin:0}
+#large output{min-width:48px;font-size:14px}
+#large .tag{color:var(--blue);font-weight:600}
+#large .hint{border-left:3px solid var(--blue);padding:8px 10px;background:var(--sheet);border-radius:0 7px 7px 0}
+#large .resultNote{padding:7px 10px;border-radius:8px;background:var(--in);color:var(--green)}
+#large .panel{gap:12px}
+#large .panel>div{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+#chunkBtns,#blockBtns{display:grid;gap:5px;margin:10px 0}
+#chunkBtns{grid-template-columns:repeat(8,1fr)}
+#blockBtns{grid-template-columns:repeat(11,1fr)}
+#large button{padding:5px 2px;line-height:1.45;font-variant-numeric:tabular-nums}
+#large button small{display:block;color:inherit;font-size:12px}
+#jobBars{display:grid;gap:6px;margin:8px 0}
+.barRow{display:grid;grid-template-columns:72px auto 36px;align-items:center;gap:6px;font-size:14px}
+.barRow div{border-radius:4px;height:14px;background:var(--bg)}
+.barRow span{display:block;height:100%;border-radius:4px;background:var(--blue)}
+.barRow:last-child span{background:var(--green)}
+#large .path{display:flex;align-items:center;gap:6px;margin:9px 0}
+#large .path>div{text-align:center;background:var(--bg);border-radius:8px;flex:1;padding:6px 2px}
+#large .path strong{display:block;font-size:19px;font-variant-numeric:tabular-nums;color:var(--blue)}
+#large .path small{font-size:13px}
+#descendants{margin-top:8px}
+#oneCut,#firstSplit{font-variant-numeric:tabular-nums}
+@media(max-width:710px){
+  .lessons a{font-size:13px;padding:6px 8px}
+  #chunkBtns{grid-template-columns:repeat(4,1fr)}
+  #blockBtns{grid-template-columns:repeat(6,1fr)}
+  #large .path{gap:3px}
+  #large .path small{font-size:12px}
+  #large .panel>div{padding:8px}
+  #large code{font-size:13px}
+}
+#descendants button{padding:3px 8px}
+#descendants tbody tr{cursor:pointer}
+#descendants tbody tr:hover{background:var(--sheet)}
+@media(max-width:450px){#large table{font-size:12px}#descendants button{font-size:12px;padding:3px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <strong>CUDA Samples　/　eigenvalues</strong>
+  <a id="notesLink" href="../../../notes/knowledge.md#二分时一个线程负责什么">回到学习笔记</a>
+</header>
+<nav class="lessons" aria-label="切换示例">
+  <a href="#small">4 阶 · 块内二分</a>
+  <a href="#large">2048 阶 · 三个核函数</a>
+</nav>
+<div id="small">
+<h1>4 个特征值怎样分给线程</h1>
+<p>从一个区间出发。挑一个线程，看它如何数出中点两旁各有几个特征值，下一轮由谁接手。</p>
+<div class="roundNav">
+  <button id="prev" type="button">上一轮</button>
+  <input type="range" id="round" min="1" max="20" value="1" aria-label="二分轮次">
+  <span id="state" aria-live="polite"></span>
+  <button id="next" type="button">下一轮</button>
+</div>
+<nav aria-label="关键轮次">
+  <button data-n="1">第 1 轮 · 一分为二</button>
+  <button data-n="2">第 2 轮 · 看线程 1</button>
+  <button data-n="3">第 3 轮 · 谁写槽 3</button>
+  <button data-n="20">第 20 轮 · 收尾</button>
+</nav>
+<section>
+  <div class="line">
+    <h2><span>01</span>这轮谁在做二分</h2>
+    <label id="key"><input type="checkbox" id="reveal" checked>显示参考值的位置 ●</label>
+  </div>
+  <div id="slots" role="group" aria-label="挑选线程"></div>
+  <p class="small" id="counts"></p>
+  <div id="track"></div>
+  <div id="bounds"></div>
+  <p id="explain" aria-live="polite"></p>
+  <p class="small">每次放大当前区间。圆点来自 LAPACK，只供对照。GPU 用矩阵和区间端点计算中点处的计数。</p>
+</section>
+<section>
+  <h2><span>02</span>怎样算出 mid_count</h2>
+  <div class="panel">
+    <div>
+      <p class="small">蓝色为主对角线，绿色为两侧相同的元素。</p>
+      <table id="matrix" aria-label="对称三对角矩阵"></table>
+      <p class="small">线程 0～3 各搬一对数到共享内存。第 0 行没有左邻，补一个 0，每行都能套用同一句。</p>
+    </div>
+    <div>
+      <p class="small" id="pivotTitle"></p>
+      <div id="pivots"></div>
+      <p id="formula" class="math"></p>
+    </div>
+  </div>
+  <details><summary>为什么只数负号就够了</summary>
+    <p>把矩阵的主对角线都减去 x，原来小于 x 的特征值就变成了负数。本例对移位后的矩阵做对称消元，负主元个数等于负特征值个数。每行的 delta 是一个主元，本身并不等于特征值。</p>
+    <p>这里用记录的浮点输入与中点，以浏览器的双精度算术重算 delta 便于阅读。这组输入的 71 次计数均与 GPU 记录吻合。</p>
+  </details>
+</section>
+<section>
+  <h2><span>03</span>把新任务接到队尾</h2>
+  <p class="small">有两个非空子区间才标 1。第一个保留的区间留在原位，额外的按前缀和分配下标。</p>
+  <div id="flow"></div>
+  <p id="scan"></p>
+</section>
+<section>
+  <h2><span>04</span>最终按名次写回</h2>
+  <p><code>eigenvalues[left_count[i]] = left[i];</code></p>
+  <div id="result"></div>
+  <p class="small">蓝色行展示所选线程最终写出的结果。线程 3 找到了第 2 小的值，所以 CPU 读出槽 3 后写到下标 1。所有下标从 0 开始。</p>
+</section>
+<details><summary>数据来源与复现方法</summary>
+  <p>T400，CUDA 13.2，运行 <code>./eigenvalues -matrix-size=4 -iters-timing=1</code>。在临时副本记录每轮的区间、计数与最终输出，生成的 eigenvalues.dat 与原示例逐字节一致。不同 C 库的 rand() 可能产生不同的输入。</p>
+  <p>自定义尺寸会跳过自检。用相同输入的双精度 LAPACK DSTERF 作参考，四项最大绝对误差约 3.70 × 10⁻⁶。页面保留了原始数据，离线可用。</p>
+</details>
+<footer>
+  <a href="main.cu#L321">估计初始范围</a>
+  <a href="bisect_kernel_small.cuh#L147">循环与同步</a>
+  <a href="bisect_util.cu#L208">逐行计数</a>
+  <a href="bisect_util.cu#L457">追加区间</a>
+  <a href="bisect_small.cu#L195">结果排序</a>
+</footer>
+</div>
+<div id="large" hidden>
+<h1>27 个区间怎样变成 196 个结果</h1>
+<p>2048 阶矩阵先用一个块粗分，再按每个区间含有的特征值个数安排线程。下面的三个核函数按顺序执行。下标从 0 开始。</p>
+<section>
+  <div class="line">
+    <h2><span>01</span>先分出 354 个区间</h2>
+    <a class="small" href="bisect_kernel_large.cuh#L381">第一阶段的退出条件</a>
+  </div>
+  <p>第一轮只有线程 0 在算中点，取 x ≈ 0.01449645。块内 256 个线程一起搬运主对角线和斜对角线，搬 8 批。选一批，看线程 0 的累计值。</p>
+  <div id="chunkBtns" role="group" aria-label="第一轮计数的八批矩阵数据"></div>
+  <p id="batchInfo" class="hint" aria-live="polite"></p>
+  <p class="small">每批开始先等大家读完旧数据，再搬新数据。搬完同步后才可以读整批。每个计数线程都沿用上一批的 delta 和 count。</p>
+  <p>第一次二分后左边有 1049 个值，右边有 999 个值。下面从初始的 1 个区间开始，列出每轮结束后的非空区间数。</p>
+  <p class="tag" id="stepsLarge"></p>
+  <p>354 向上取到 2 的幂是 512，超过块内 256 个线程，粗分到这里结束。分类时线程 0～97 各多读一个区间，按两端计数差分成两组。</p>
+  <div class="panel">
+    <div><b>32 个单值区间</b><br>每个区间只需缩小范围。<br><strong class="tag">1 个块 → 32 个结果</strong></div>
+    <div><b>322 个多值区间</b><br>继续分裂，按最终结果数分组。<br><strong class="tag">11 个块 → 2016 个结果</strong></div>
+  </div>
+</section>
+<section>
+  <div class="line">
+    <h2><span>02</span>单值区间只留一半</h2>
+    <a class="small" href="bisect_kernel_large_onei.cuh#L137">看 right_count 的判断</a>
+  </div>
+  <p>原槽 6 是第一个单值区间，压紧后是单值表的第 0 项。两端计数 36、37，线程 0 要找到第 37 小的值。拖动查看每轮选择。</p>
+  <div class="roundNav">
+    <label for="oneStep">二分轮次</label>
+    <input type="range" id="oneStep" min="1" max="11" value="1">
+    <output for="oneStep" id="oneState"></output>
+  </div>
+  <div id="oneCut"></div>
+  <p class="hint" id="oneWhy" aria-live="polite"></p>
+  <p class="small">经过 11 次二分，线程 0 把 −1.80186284 写回 left_one[0]。CPU 读 pos_one[0] = 37，写入 eigenvals[36]。</p>
+</section>
+<section>
+  <div class="line">
+    <h2><span>03</span>多值区间怎样分给 11 个块</h2>
+    <a class="small" href="bisect_kernel_large_multi.cuh#L127">看输入和输出偏移</a>
+  </div>
+  <p>选择一个块，跟踪它的线程 0。按钮上方是块号，下方是该块最终写出的结果个数。</p>
+  <div id="blockBtns" role="group" aria-label="多值区间的线程块"></div>
+  <div id="jobBars"></div>
+  <p class="small">两条都以 256 为满格。分组要给之后产生的子区间留出位置。</p>
+  <p id="blockInfo"></p>
+  <div id="firstSplit"></div>
+  <p id="handoff" class="hint" aria-live="polite"></p>
+  <p class="small">下表只追踪本块的第一个输入区间。点选一行，查看最终负责该值的线程、GPU 的临时下标和 CPU 的有序下标。</p>
+  <div id="descendants"></div>
+  <div class="path" id="rankPath"></div>
+  <p class="resultNote" id="address" aria-live="polite"></p>
+</section>
+<details><summary>如何得到这些数据</summary>
+  <p>本机 T400、CUDA 13.2，运行 <code>./eigenvalues -iters-timing=1</code>，读取自带的两个 2048 项输入文件。指定 <code>-matrix-size=2048</code> 会切换成另一组随机输入。</p>
+  <p>临时副本记录区间分类、分组边界、计数与结果，和仅从主机端回读的数组逐字节一致。2048 个输出名次没有重复或遗漏，对参考文件的相对 L2 误差约为 2.50 × 10⁻⁶。</p>
+</details>
+<footer>
+  <a href="bisect_large.cu#L150">三个核函数</a>
+  <a href="bisect_util.cu#L256">分批搬运</a>
+  <a href="bisect_kernel_large.cuh#L450">区间分类</a>
+  <a href="bisect_kernel_large.cuh#L935">分组限制</a>
+  <a href="bisect_large.cu#L348">结果合并</a>
+</footer>
+</div>
+</main>
+<script>
+'use strict';
+// 每轮按线程号排列，各项依次为 L、M、R、C(L)、C(M)、C(R)。已收敛的线程不再计算中点。
+const diag = [-0.861844718,0.774545014,-0.198331058,0.341155231].map(Math.fround);
+const off = [0,0.699639976,-0.795751989,-0.774964571].map(Math.fround);
+const ref = [-1.2812027663749288,-0.7963340224507409,0.6224643889730519,1.5105968682745539];
+const slots = [[-1.28119993,0],[0.622465491,2],[1.51060057,3],[-0.796332359,1]];
+const rounds = [
+  [[-1.76905286,0.250444591,2.26994205,0,2,4]],
+  [[-1.76905286,-0.759304166,0.250444591,0,2,2],[0.250444591,1.26019335,2.26994205,2,3,4]],
+  [[-1.76905286,-1.26417851,-0.759304166,0,1,2],[0.250444591,0.75531894,1.26019335,2,3,3],[1.26019335,1.7650677,2.26994205,3,4,4]],
+  [[-1.76905286,-1.51661563,-1.26417851,0,0,1],[0.250444591,0.502881765,0.75531894,2,2,3],[1.26019335,1.51263046,1.7650677,3,4,4],[-1.26417851,-1.0117414,-0.759304166,1,1,2]],
+  [[-1.51661563,-1.39039707,-1.26417851,0,0,1],[0.502881765,0.629100323,0.75531894,2,3,3],[1.26019335,1.38641191,1.51263046,3,3,4],[-1.0117414,-0.885522783,-0.759304166,1,1,2]],
+  [[-1.39039707,-1.32728779,-1.26417851,0,0,1],[0.502881765,0.565991044,0.629100323,2,2,3],[1.38641191,1.44952118,1.51263046,3,3,4],[-0.885522783,-0.822413445,-0.759304166,1,1,2]],
+  [[-1.32728779,-1.29573321,-1.26417851,0,0,1],[0.565991044,0.597545683,0.629100323,2,2,3],[1.44952118,1.48107576,1.51263046,3,3,4],[-0.822413445,-0.790858805,-0.759304166,1,2,2]],
+  [[-1.29573321,-1.27995586,-1.26417851,0,1,1],[0.597545683,0.613322973,0.629100323,2,2,3],[1.48107576,1.49685311,1.51263046,3,3,4],[-0.822413445,-0.806636095,-0.790858805,1,1,2]],
+  [[-1.29573321,-1.28784454,-1.27995586,0,0,1],[0.613322973,0.621211648,0.629100323,2,2,3],[1.49685311,1.50474179,1.51263046,3,3,4],[-0.806636095,-0.79874742,-0.790858805,1,1,2]],
+  [[-1.28784454,-1.28390026,-1.27995586,0,0,1],[0.621211648,0.625155985,0.629100323,2,3,3],[1.50474179,1.50868607,1.51263046,3,3,4],[-0.79874742,-0.794803143,-0.790858805,1,2,2]],
+  [[-1.28390026,-1.28192806,-1.27995586,0,0,1],[0.621211648,0.623183846,0.625155985,2,3,3],[1.50868607,1.51065826,1.51263046,3,4,4],[-0.79874742,-0.796775281,-0.794803143,1,1,2]],
+  [[-1.28192806,-1.28094196,-1.27995586,0,1,1],[0.621211648,0.622197747,0.623183846,2,2,3],[1.50868607,1.50967216,1.51065826,3,3,4],[-0.796775281,-0.795789242,-0.794803143,1,2,2]],
+  [[-1.28192806,-1.28143501,-1.28094196,0,0,1],[0.622197747,0.622690797,0.623183846,2,3,3],[1.50967216,1.51016521,1.51065826,3,3,4],[-0.796775281,-0.796282291,-0.795789242,1,2,2]],
+  [[-1.28143501,-1.28118849,-1.28094196,0,1,1],[0.622197747,0.622444272,0.622690797,2,2,3],[1.51016521,1.51041174,1.51065826,3,3,4],[-0.796775281,-0.796528816,-0.796282291,1,1,2]],
+  [[-1.28143501,-1.28131175,-1.28118849,0,0,1],[0.622444272,0.622567534,0.622690797,2,3,3],[1.51041174,1.510535,1.51065826,3,3,4],[-0.796528816,-0.796405554,-0.796282291,1,1,2]],
+  [[-1.28131175,-1.28125012,-1.28118849,0,0,1],[0.622444272,0.622505903,0.622567534,2,3,3],[1.510535,1.51059663,1.51065826,3,3,4],[-0.796405554,-0.796343923,-0.796282291,1,1,2]],
+  [[-1.28125012,-1.28121924,-1.28118849,0,0,1],[0.622444272,0.622475088,0.622505903,2,3,3],[1.51059663,1.51062751,1.51065826,3,4,4],[-0.796343923,-0.796313107,-0.796282291,1,2,2]],
+  [[-1.28121924,-1.28120387,-1.28118849,0,0,1],[0.622444272,0.62245965,0.622475088,2,2,3],[1.51059663,1.51061201,1.51062751,3,4,4],[-0.796343923,-0.796328545,-0.796313107,1,2,2]],
+  [[-1.28120387,-1.28119612,-1.28118849,0,1,1],[0.62245965,0.622467399,0.622475088,2,3,3],[1.51059663,1.51060438,1.51061201,3,4,4],[-0.796343923,-0.796336234,-0.796328545,1,1,2]],
+  [[-1.28119993,null,-1.28119993,0,null,1],[0.62245965,0.622463524,0.622467399,2,2,3],[1.51060057,null,1.51060057,3,null,4],[-0.796332359,null,-0.796332359,1,null,2]]
+];
+const el = id => document.getElementById(id);
+const fmt = (x,n=6) => x.toFixed(n);
+const all = [0,1,2,3];
+let turn = 1, tid = 0;
+
+function table(head,rows,selected=-1) {
+  return '<table><thead><tr>' + head.map(h=>'<th scope="col">'+h+'</th>').join('') +
+    '</tr></thead><tbody>' + rows.map((row,id) =>
+      '<tr class="'+(id===selected?'hot':'')+'">'+row.map(s=>'<td>'+s+'</td>').join('')+'</tr>'
+    ).join('')+'</tbody></table>';
+}
+
+el('matrix').innerHTML = '<tbody>' + all.map(i=>'<tr>'+all.map(j=>{
+  const distance = Math.abs(i-j);
+  const value = distance===0 ? diag[i] : distance===1 ? off[Math.max(i,j)] : 0;
+  return '<td class="'+(distance===0?'diag':distance===1?'side':'zero')+'">'+
+    (value ? fmt(value,4):'0')+'</td>';
+}).join('')+'</tr>').join('')+'</tbody>';
+
+for (const i of all) {
+  const b = document.createElement('button');
+  b.onclick = () => {tid=i; render();};
+  el('slots').append(b);
+}
+
+function drawRange([l,m,r,a,b,c]) {
+  const solved = m===null;
+  const half = (caption,count) => '<div class="half'+(count===0?' empty':'')+'">'+caption+' · '+count+' 个</div>';
+  const bound = (s,x,n) => '<div><small>'+s+' · 计数 '+n+'</small><code>'+fmt(x,8)+'</code></div>';
+  el('track').classList.toggle('single',solved);
+  el('track').innerHTML = solved
+    ? '<div class="half">端点已合并 · '+fmt(l,8)+'</div>'
+    : half('左半段',b-a)+half('右半段',c-b);
+  el('bounds').innerHTML = solved ? '' : bound('L',l,a)+bound('M',m,b)+bound('R',r,c);
+  if (!solved && el('reveal').checked) {
+    for (let i=a;i<c;i++) {
+      const dot = document.createElement('span');
+      dot.className='mark';
+      dot.title='第 '+(i+1)+' 小的参考值约为 '+fmt(ref[i],9);
+      dot.style.left=100*(ref[i]-l)/(r-l)+'%';
+      el('track').append(dot);
+    }
+  }
+  const action = solved ? '这一项已收敛，线程保存结果并继续参加块内同步。'
+    : '左边有 '+b+' − '+a+' = '+(b-a)+' 个，右边有 '+c+' − '+b+' = '+(c-b)+' 个。'+
+      (a===b?'只保留右半段。':b===c?'只保留左半段。':'两边都保留。');
+  el('explain').textContent='线程 '+tid+'　'+action;
+}
+
+function showPivots([l,x,r,a,b,c]) {
+  if(x===null) {
+    el('pivotTitle').textContent='这轮线程 '+tid+' 已经收敛。';
+    el('pivots').textContent='它的区间只包含一个特征值，直接保留。切到线程 1 可查看最后一次计数。';
+    el('formula').textContent='';
+    return;
+  }
+  el('pivotTitle').textContent='线程 '+tid+' 取 x = '+fmt(x,8)+'，依次扫过 4 行。';
+  let prev=1,total=0;
+  const rows = all.map(k=>{
+    const delta = diag[k] - x - off[k]*off[k]/prev;
+    prev=delta;
+    if(delta<0) total++;
+    return [k,fmt(off[k],4),delta<0 ? '<span class="neg">'+fmt(delta,6)+'</span>':fmt(delta,6),total];
+  });
+  el('pivots').innerHTML=table(['行 k','s[k]','delta','负数累计'],rows);
+  el('formula').textContent='delta = d[k] − x − s[k]² / 上一项 delta，起始值为 1。GPU 记录的 mid_count = '+b+'。';
+}
+
+function showFlow(items) {
+  const flags = items.map(([l,m,r,a,b,c])=>Number(m!==null && a<b && b<c));
+  let earlier=0;
+  const rows = items.map(([l,m,r,a,b,c],i)=>{
+    const second=flags[i]===1;
+    const keep=m===null?'已收敛':a===b?'右半段':'左半段';
+    const dest=second?'右 → '+(items.length+earlier):'—';
+    const row=[i,keep+' → '+i,flags[i],earlier,dest];
+    earlier+=flags[i];
+    return row;
+  });
+  el('flow').innerHTML = table(['线程','原位保留','标记','前面的 1','新增槽'],rows,tid);
+  let msg='';
+  if(earlier>0) {
+    const src=flags.indexOf(1);
+    msg='线程 '+src+' 产生两个区间。已有 '+items.length+' 个槽，它前面有 '+rows[src][3]+
+      ' 个新增任务，所以右半段写到槽 '+items.length+'。下一轮由线程 '+items.length+' 接手。';
+  } else if (turn===rounds.length) {
+    msg='线程 1 也达到精度要求。下次进入循环时，所有线程都确认可以退出，随后写回四组值与名次。';
+  } else {
+    msg='这轮没有额外的子区间，跳过 scan。各线程保留自己的槽，继续缩小范围。';
+  }
+  el('scan').textContent=msg;
+}
+
+function render() {
+  const items=rounds[turn-1];
+  el('round').value=turn;
+  el('state').textContent=turn+' / '+rounds.length;
+  el('prev').disabled=turn===1;
+  el('next').disabled=turn===rounds.length;
+  for(const b of document.querySelectorAll('[data-n]')) {
+    b.setAttribute('aria-pressed',Number(b.dataset.n)===turn);
+  }
+  for(const i of all) {
+    const row=items[i];
+    const b=el('slots').children[i];
+    b.disabled=!row;
+    b.setAttribute('aria-pressed',tid===i);
+    const desc=!row?'尚未分区间':row[1]===null?'已收敛':'含 '+(row[5]-row[3])+' 个特征值';
+    b.innerHTML='<b>线程 '+i+'</b><small>'+desc+'</small>';
+  }
+  const working=items.filter(row=>row[1]!==null).length;
+  el('counts').textContent='1 个 block × 512 个线程　·　'+items.length+' 个区间槽　·　'+working+' 个线程需要计算中点';
+  drawRange(items[tid]);
+  showPivots(items[tid]);
+  showFlow(items);
+  el('result').innerHTML=table(['槽 i','left[i]','目标下标','参考值'],
+    slots.map(([v,k],i)=>[i,fmt(v,8),k,fmt(ref[k],8)]),tid);
+}
+
+function jump(n,autoPick=false) {
+  turn=n;
+  const items=rounds[n-1];
+  if(autoPick || !items[tid]) tid=(turn===2 || turn===rounds.length)?1:0;
+  render();
+}
+el('prev').onclick=()=>jump(turn-1);
+el('next').onclick=()=>jump(turn+1);
+el('round').oninput=e=>jump(Number(e.target.value));
+el('reveal').onchange=render;
+document.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>jump(Number(b.dataset.n),true));
+render();
+
+// 2048 阶默认输入的实测数据。每批依次记录起始行、末尾的 delta、累计负主元数。
+const stepsLarge = [1,2,4,6,12,24,47,92,182,354];
+const batches = [[0,0.404006183,134],[256,-0.941679776,262],[512,-2.34701204,388],[768,-0.690802276,523],[1024,0.162842095,651],[1280,-10.5694103,790],[1536,-1.35400069,920],[1792,-3.37706161,1049]];
+// 单值区间 0 每轮的 L、M、R、C(M)。
+const oneTrace = [
+  [-1.80350792,-1.79782677,-1.79214549,37],
+  [-1.80350792,-1.80066729,-1.79782677,37],
+  [-1.80350792,-1.80208755,-1.80066729,36],
+  [-1.80208755,-1.80137742,-1.80066729,37],
+  [-1.80208755,-1.80173254,-1.80137742,37],
+  [-1.80208755,-1.80191004,-1.80173254,36],
+  [-1.80191004,-1.80182123,-1.80173254,37],
+  [-1.80191004,-1.80186558,-1.80182123,36],
+  [-1.80186558,-1.8018434,-1.80182123,37],
+  [-1.80186558,-1.80185449,-1.8018434,37],
+  [-1.80186558,-1.80186009,-1.80185449,37]
+];
+// 每块在多值区间数组和结果数组中的起点，最后一项为尾后位置。
+const inStart = [0,27,54,85,113,144,173,202,232,262,292,322];
+const outStart = [0,164,360,535,705,916,1093,1276,1454,1655,1837,2016];
+// 只展示每块的首个输入区间。raw 为分类前的槽号，first 记录首轮三个端点及其计数。
+// outputs 各行按最终名次排列，列依次为块内线程号、从 1 开始的名次、特征值。
+const blockExamples = [
+  {"raw":0,"first":[-2.1216588,-2.11597753,-2.11029625,0,0,2],"outputs":[[0,1,-2.11438513],[52,2,-2.11046815]]},
+  {"raw":32,"first":[-0.985405982,-0.979724765,-0.974043489,416,418,423],"outputs":[[0,417,-0.984149337],[86,418,-0.983661175],[27,419,-0.979333639],[69,420,-0.976837039],[141,421,-0.975660801],[124,422,-0.974412441],[168,423,-0.974334717]]},
+  {"raw":64,"first":[-1.57625735,-1.57057619,-1.56489491,104,104,106],"outputs":[[0,105,-1.56863999],[55,106,-1.5652554]]},
+  {"raw":96,"first":[0.764423192,0.770104408,0.775785685,1480,1485,1486],"outputs":[[0,1481,0.764725566],[88,1482,0.766229153],[54,1483,0.767649412],[111,1484,0.76887548],[153,1485,0.769069672],[28,1486,0.773042142]]},
+  {"raw":128,"first":[0.309922159,0.315603435,0.321284682,1214,1218,1220],"outputs":[[0,1215,0.310952723],[169,1216,0.31133002],[59,1217,0.314029157],[121,1218,0.315355152],[31,1219,0.316509157],[81,1220,0.31880331]]},
+  {"raw":160,"first":[0.173571825,0.179253086,0.184934348,1134,1136,1138],"outputs":[[0,1135,0.174476862],[168,1136,0.174628049],[29,1137,0.181872487],[74,1138,0.184828252]]},
+  {"raw":192,"first":[-0.337741911,-0.332060635,-0.326379359,831,834,840],"outputs":[[0,832,-0.334625244],[125,833,-0.333895683],[89,834,-0.333149433],[29,835,-0.330999553],[154,836,-0.330797017],[72,837,-0.329124331],[160,838,-0.328699827],[117,839,-0.32742101],[149,840,-0.326469481]]},
+  {"raw":224,"first":[1.3893621,1.39504337,1.40072465,1889,1892,1895],"outputs":[[0,1890,1.39144278],[57,1891,1.39237475],[138,1892,1.39344001],[30,1893,1.39537072],[73,1894,1.40003121],[152,1895,1.40070796]]},
+  {"raw":256,"first":[1.2530117,1.25869298,1.26437426,1810,1813,1817],"outputs":[[0,1811,1.25490355],[58,1812,1.25705624],[118,1813,1.25846553],[30,1814,1.26055169],[192,1815,1.26062918],[76,1816,1.26243806],[127,1817,1.26412463]]},
+  {"raw":288,"first":[-0.8604182,-0.854736924,-0.849055648,490,493,501],"outputs":[[0,491,-0.858107448],[58,492,-0.856037974],[129,493,-0.854872823],[30,494,-0.854351282],[124,495,-0.853524685],[168,496,-0.853491426],[101,497,-0.852931023],[141,498,-0.852392852],[159,499,-0.851910114],[79,500,-0.851011395],[115,501,-0.850201309]]},
+  {"raw":321,"first":[1.18483663,1.1905179,1.19619918,1768,1772,1774],"outputs":[[0,1769,1.18580747],[90,1770,1.18741655],[60,1771,1.1887815],[111,1772,1.18966913],[30,1773,1.19278693],[76,1774,1.19523942]]}
+];
+
+function pickButtons(container,captions,choose) {
+  captions.forEach((caption,k)=>{
+    const btn=document.createElement('button');
+    btn.innerHTML=caption;
+    btn.onclick=()=>choose(k);
+    el(container).append(btn);
+  });
+}
+function highlight(container,id) {
+  [...el(container).children].forEach((btn,k)=>btn.setAttribute('aria-pressed',k===id));
+}
+function showBatch(k) {
+  highlight('chunkBtns',k);
+  const [first,delta,c]=batches[k];
+  const before=k ? batches[k-1][2] : 0;
+  el('batchInfo').textContent='第 '+first+'～'+(first+255)+' 行。线程 7 搬第 '+(first+7)+
+    ' 行的两个数到共享下标 7。线程 0 顺序读取整批，负数累计 '+before+' + '+(c-before)+
+    ' = '+c+'，本批末尾的 delta ≈ '+fmt(delta)+'。';
+}
+function showOne() {
+  const k=Number(el('oneStep').value);
+  const [l,m,r,c]=oneTrace[k-1];
+  const left=c===37;
+  el('oneState').textContent=k+' / '+oneTrace.length;
+  el('oneCut').innerHTML=table(['左端点','中点','右端点','中点计数'],[[fmt(l,7),fmt(m,7),fmt(r,7),c]]);
+  el('oneWhy').textContent=left ?
+    '中点和右端点的计数都是 37。右半段有 37 − 37 = 0 个值，保留左半段，令 right = mid。':
+    '中点和左端点的计数都是 36。左半段有 36 − 36 = 0 个值，保留右半段，令 left = mid。';
+}
+function showBlock(i) {
+  highlight('blockBtns',i);
+  const first=inStart[i], last=inStart[i+1], base=outStart[i], end=outStart[i+1];
+  const n=last-first;
+  const bar=(label,value)=>'<div class="barRow">'+label+'<div><span style="width:'+
+    (100*value/256)+'%"></span></div><b>'+value+'</b></div>';
+  el('jobBars').innerHTML=bar('初始区间',n)+bar('最终结果',end-base);
+  const {raw,first:split,outputs}=blockExamples[i];
+  const [l,m,r,a,b,c]=split;
+  el('blockInfo').innerHTML='块 '+i+' 读区间下标 <b>['+first+', '+last+')</b>，写临时结果下标 <b>['+
+    base+', '+end+')</b>。原槽 '+raw+' 前面有 '+(raw-first)+' 个单值区间，分类后成为多值表第 '+first+' 项。';
+  el('firstSplit').innerHTML=table(['线程 0','左端点','中点','右端点'],[
+    ['位置',fmt(l,7),fmt(m,7),fmt(r,7)],['计数',a,b,c]]);
+  const splitText = a<b && b<c ? '左半段留在槽 0。右半段写进槽 '+n+'，下一轮由线程 '+n+' 处理。':
+    (a===b?'左半段为空，右半段留在槽 0。':'右半段为空，左半段留在槽 0。');
+  el('handoff').textContent='该区间含 '+(c-a)+' 个值。第一次切分，左边 '+(b-a)+' 个，右边 '+(c-b)+' 个。'+splitText;
+  const rows=outputs.map(([t,p,z])=>['<button aria-label="跟踪第 '+p+' 小的值">第 '+p+' 小</button>',
+    fmt(z,8),t,base+t,p-1]);
+  el('descendants').innerHTML=table(['名次','特征值','线程','GPU 下标','CPU 下标'],rows);
+  const list=el('descendants').querySelectorAll('tbody tr');
+  function follow(j) {
+    const [t,p,value]=outputs[j];
+    list.forEach((row,k)=>{
+      row.classList.toggle('hot',j===k);
+      row.querySelector('button').setAttribute('aria-pressed',j===k);
+    });
+    const box=(label,v)=>'<div><small>'+label+'</small><strong>'+v+'</strong></div>';
+    el('rankPath').innerHTML=[box('多值输入',first),box('最终线程',t),box('临时下标',base+t),box('有序下标',p-1)].join('→');
+    el('address').textContent='块 '+i+' 的线程 '+t+' 写入 '+base+' + '+t+' = '+(base+t)+
+      '。CPU 读到名次 '+p+'，把 '+fmt(value,8)+' 放进 eigenvals['+(p-1)+']。';
+  }
+  list.forEach((row,j)=>row.onclick=()=>follow(j));
+  follow(0);
+}
+pickButtons('chunkBtns',batches.map((v,i)=>'批 '+(i+1)+'<small>累计 '+v[2]+'</small>'),showBatch);
+pickButtons('blockBtns',blockExamples.map((v,i)=>'块 '+i+'<small>'+(outStart[i+1]-outStart[i])+' 个</small>'),showBlock);
+el('stepsLarge').textContent=stepsLarge.join(' → ');
+el('oneStep').oninput=showOne;
+showBatch(1);
+showOne();
+showBlock(1);
+
+function chooseLesson() {
+  const large=location.hash==='#large';
+  el('large').hidden=!large;
+  el('small').hidden=large;
+  for(const link of document.querySelectorAll('.lessons a')) {
+    if(link.hash===(large?'#large':'#small')) link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+  el('notesLink').href='../../../notes/knowledge.md#'+(large?'大矩阵怎样把区间分给多个块':'二分时一个线程负责什么');
+  document.title='eigenvalues · '+(large?'2048 阶矩阵的三个核函数':'4 个特征值怎样分给线程');
+  window.scrollTo(0,0);
+}
+window.addEventListener('hashchange',chooseLesson);
+chooseLesson();
+</script>
+</body>
+</html>

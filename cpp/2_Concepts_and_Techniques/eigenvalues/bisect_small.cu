@@ -42,6 +42,8 @@
 #include "structs.h"
 
 // includes, kernels
+// 先从本文件的 computeEigenvaluesSmallMatrix 看启动参数，再进这里包含的 bisectKernel。
+// 区间的二分、计数和前缀和由 bisect_util.cu 中的设备函数完成。同目录 eigenvalues.html 可逐轮对照。
 #include "bisect_kernel_small.cuh"
 
 // includes, file
@@ -70,10 +72,16 @@ void computeEigenvaluesSmallMatrix(const InputData   &input,
     sdkCreateTimer(&timer);
     sdkStartTimer(&timer);
 
+    // iterations 用于测量完整求解的平均时间。四阶例只启动一次，核函数内部仍做了 20 轮二分。
+    // 计时从主机发起循环之前开始，包含启动与最后等待，输入准备和最终回读在区间外。
     for (unsigned int i = 0; i < iterations; ++i) {
+        // 同一块内的线程能共用一张区间表并做块同步。阶数为 4 也按配置启动 512 个线程。
+        // 第 1 轮只有线程 0 计算中点，线程 0～3 负责搬数据。后面随区间增加，更多线程开始计算。
         dim3 blocks(1, 1, 1);
         dim3 threads(MAX_THREADS_BLOCK_SMALL_MATRIX, 1, 1);
 
+        // 开头三个参数说明矩阵来自哪里、有几行。g_b 已跳过补位，内核搬第 0 行时会向前读一项。
+        // 最后五个参数给出左右端点、两端的累计计数和精度。四阶时约为 -1.769053、2.269942、0、4、1e-5。
         bisectKernel<<<blocks, threads>>>(input.g_a,
                                           input.g_b,
                                           mat_size,
@@ -88,6 +96,7 @@ void computeEigenvaluesSmallMatrix(const InputData   &input,
                                           precision);
     }
 
+    // 主机等之前提交的工作完成再停表，以免只量到 CPU 发出启动请求的时间。
     checkCudaErrors(cudaDeviceSynchronize());
     sdkStopTimer(&timer);
     getLastCudaError("Kernel launch failed");
@@ -103,6 +112,8 @@ void computeEigenvaluesSmallMatrix(const InputData   &input,
 ////////////////////////////////////////////////////////////////////////////////
 void initResultSmallMatrix(ResultDataSmall &result, const unsigned int mat_size)
 {
+    // mat_size 按元素计。下面两个字段是分别给 float 和 unsigned int 数组准备的字节数。
+    // 四阶时每个数组 4 项、16 字节，计数范围 0～4。
     result.mat_size_f  = sizeof(float) * mat_size;
     result.mat_size_ui = sizeof(unsigned int) * mat_size;
 
@@ -119,6 +130,8 @@ void initResultSmallMatrix(ResultDataSmall &result, const unsigned int mat_size)
         result.eigenvalues[i] = 0.0f;
     }
 
+    // 这四个数组按矩阵阶数分配。核函数的整张临时区间表在共享内存中，
+    // 结束时只导出 g_left 和 g_left_count。此路径不靠 g_right 和 g_right_count 返回结果。
     checkCudaErrors(cudaMalloc((void **)&result.g_left, result.mat_size_f));
     checkCudaErrors(cudaMalloc((void **)&result.g_right, result.mat_size_f));
 
@@ -138,6 +151,7 @@ void initResultSmallMatrix(ResultDataSmall &result, const unsigned int mat_size)
 ////////////////////////////////////////////////////////////////////////////////
 void cleanupResultSmallMatrix(ResultDataSmall &result)
 {
+    // 释放初始化时创建的三份主机缓冲和四份显存。输入矩阵的生命周期由 main.cu 负责。
     freePtr(result.eigenvalues);
     freePtr(result.zero_f);
     freePtr(result.zero_ui);
@@ -168,16 +182,21 @@ void processResultSmallMatrix(const InputData       &input,
     float        *left       = (float *)malloc(mat_size_f);
     unsigned int *left_count = (unsigned int *)malloc(mat_size_ui);
 
+    // 收敛后两个端点相同，每槽只需传近似值和左端累计计数。下面的 eigenvalues 是本函数的临时数组。
     checkCudaErrors(cudaMemcpy(left, result.g_left, mat_size_f, cudaMemcpyDeviceToHost));
     checkCudaErrors(cudaMemcpy(left_count, result.g_left_count, mat_size_ui, cudaMemcpyDeviceToHost));
 
     float *eigenvalues = (float *)malloc(mat_size_f);
 
+    // 四阶例按线程槽号读回的 left 约为 [-1.281200, 0.622465, 1.510601, -0.796332]，
+    // left_count 为 [0,2,3,1]。线程 3 最晚接到任务，找到的却是第 2 小的值。
+    // 例如 i=3 时写 eigenvalues[1]。直接使用左端计数，省掉了在 CPU 上重新排序的步骤。
     for (unsigned int i = 0; i < mat_size; ++i) {
         eigenvalues[left_count[i]] = left[i];
     }
 
     // save result in matlab format
+    // 把主对角线、去掉补位的斜对角线和有序结果写入当前目录。此处不与参考值做比较。
     writeTridiagSymMatlab(filename, input.a, input.b + 1, eigenvalues, mat_size);
 
     freePtr(left);

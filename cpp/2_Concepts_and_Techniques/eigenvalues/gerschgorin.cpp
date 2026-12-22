@@ -45,6 +45,9 @@
 //! @param  lg  lower limit of Gerschgorin interval
 //! @param  ug  upper limit of Gerschgorin interval
 ////////////////////////////////////////////////////////////////////////////////
+// Gerschgorin 圆盘定理用于估计搜索范围。实对称矩阵的特征值都在实轴上，
+// 每行用主对角元作中心，其余元素绝对值之和作半径。取最左、最右端即可覆盖所有区间。
+// 这里还未计算具体特征值，后面的二分才逐步缩小范围。
 void computeGerschgorin(float *d, float *s, unsigned int n, float &lg, float &ug)
 {
     lg = FLT_MAX;
@@ -53,6 +56,9 @@ void computeGerschgorin(float *d, float *s, unsigned int n, float &lg, float &ug
     // compute bounds
     for (unsigned int i = 1; i < (n - 1); ++i) {
         // sum over the absolute values of all elements of row i
+        // s 已经是 main.cu 中的 input.b + 1。第 i 行的左邻、右邻在 s[i-1]、s[i]。
+        // 四阶例子的第 2 行给出下界约 -0.198331 - 0.795752 - 0.774965 = -1.769048。
+        // 第 1 行给出上界约 0.774545 + 0.699640 + 0.795752 = 2.269937。
         float sum_abs_ni = fabsf(s[i - 1]) + fabsf(s[i]);
 
         lg = min(lg, d[i] - sum_abs_ni);
@@ -62,6 +68,7 @@ void computeGerschgorin(float *d, float *s, unsigned int n, float &lg, float &ug
     // first and last row, only one superdiagonal element
 
     // first row
+    // 首尾各只有一个邻居，单独处理可避开 s[-1] 和 s[n-1]。这里要求 n 至少为 2。
     lg = min(lg, d[0] - fabsf(s[0]));
     ug = max(ug, d[0] + fabsf(s[0]));
 
@@ -70,6 +77,8 @@ void computeGerschgorin(float *d, float *s, unsigned int n, float &lg, float &ug
     ug = max(ug, d[n - 1] + fabsf(s[n - 2]));
 
     // increase interval to avoid side effects of fp arithmetic
+    // 为后续单精度计数留出余量。每侧大约向外扩 bnorm × (2n+11) × FLT_EPSILON。
+    // 四阶例子两端各扩约 0.000005，最后 lg ≈ -1.769053，ug ≈ 2.269942。
     float bnorm = max(fabsf(ug), fabsf(lg));
 
     // these values depend on the implementation of floating count that is

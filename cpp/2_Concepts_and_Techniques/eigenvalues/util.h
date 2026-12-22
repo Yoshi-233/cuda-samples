@@ -33,6 +33,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 //! Safely free() for pointer
 ////////////////////////////////////////////////////////////////////////////////
+// 接收主机指针的引用，free 后把调用方的指针也置空。设备端的分配由各 cleanup 函数调用 cudaFree。
 template <class T> inline void freePtr(T *&ptr)
 {
     if (NULL != ptr) {
@@ -94,6 +95,7 @@ __host__ __device__
     inline float
     sign_f(const float &val)
 {
+    // computeMidpoint 根据两端是否同号选取求中点的表达式，这里把零归到非负一侧。
     return (val < 0.0f) ? -1.0f : 1.0f;
 }
 
@@ -131,6 +133,8 @@ __host__ __device__
 ///////////////////////////////////////////////////////////////////////////////
 extern "C" inline unsigned int getNumBlocksLinear(const unsigned int num_threads, const unsigned int num_threads_block)
 {
+    // 单值区间一项占一个线程，末尾未装满一块也需要完整启动一块。32 项配 256 线程得到 1 块。
+    // 多值区间会分裂，块数由第一阶段根据每组最终包含的特征值总数另行确定。
     const unsigned int block_rem = ((num_threads % num_threads_block) != 0) ? 1 : 0;
     return (num_threads / num_threads_block) + block_rem;
 }

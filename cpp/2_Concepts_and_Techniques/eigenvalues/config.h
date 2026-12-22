@@ -31,11 +31,16 @@
 #define _CONFIG_H_
 
 // should be power of two
+// 大矩阵的三次启动都用 256 线程/块。分批加载一次最多读 256 行，2048 行需要 8 批。
+// 在多值区间的分组阶段，256 还限制一组最终可展开的特征值总数。
 #define MAX_THREADS_BLOCK 256
 
+// 第一个常量是选择算法的阶数上限，第二个是单块启动的线程数及共享数组的容量。
+// 例如 4 阶矩阵仍启动 512 个线程，第一轮只有线程 0 持有区间，线程 0～3 协作读取矩阵。
 #define MAX_SMALL_MATRIX               512
 #define MAX_THREADS_BLOCK_SMALL_MATRIX 512
 
+// 接近零的端点会让相对容差变得极小。storeInterval 取这个绝对宽度与相对容差的较大者。
 #define MIN_ABS_INTERVAL 5.0e-37
 
 #endif // #ifndef _CONFIG_H_

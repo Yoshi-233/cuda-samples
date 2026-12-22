@@ -510,7 +510,7 @@ cmake --build build/simpleDrvRuntime --parallel 2
 (cd build/simpleDrvRuntime && ./simpleDrvRuntime)
 ```
 
-[sdkFindFilePath](../Common/helper_string.h#L296) 先查当前工作目录。本次在仓库根目录直接运行 `./build/simpleDrvRuntime/simpleDrvRuntime` 时没有找到配套的 fatbin。进入构建目录后，输出中出现 `./vectorAdd_kernel64.fatbin`，最后一行是 `Result = PASS`。[回到自测](questions.md#跨-api-启动向量加法)
+[sdkFindFilePath](../Common/helper_string.h#L298) 先查当前工作目录。本次在仓库根目录直接运行 `./build/simpleDrvRuntime/simpleDrvRuntime` 时没有找到配套的 fatbin。进入构建目录后，输出中出现 `./vectorAdd_kernel64.fatbin`，最后一行是 `Result = PASS`。[回到自测](questions.md#跨-api-启动向量加法)
 
 ## vectorAddDrv 的两种传参方式
 
@@ -654,7 +654,7 @@ checkCudaErrors(simpleFreeMultiDeviceMmap(ptr, mappedBytes));
 
 | 从哪里进入 | 得到什么 | 接下来交给谁 |
 | --- | --- | --- |
-| [CMake 构建主程序](../cpp/0_Introduction/vectorAdd_nvrtc/CMakeLists.txt#L21)和[复制核函数源码](../cpp/0_Introduction/vectorAdd_nvrtc/CMakeLists.txt#L37) | 主机可执行文件和配套的 `vectorAdd_kernel.cu` | 运行时由 [sdkFindFilePath](../Common/helper_string.h#L284) 查找源码，返回路径 `kernel_file`。 |
+| [CMake 构建主程序](../cpp/0_Introduction/vectorAdd_nvrtc/CMakeLists.txt#L21)和[复制核函数源码](../cpp/0_Introduction/vectorAdd_nvrtc/CMakeLists.txt#L37) | 主机可执行文件和配套的 `vectorAdd_kernel.cu` | 运行时由 [sdkFindFilePath](../Common/helper_string.h#L286) 查找源码，返回路径 `kernel_file`。 |
 | [compileFileToCUBIN](../Common/nvrtc_helper.h#L72) | 读入以空字符结尾的源码字符串 `memBlock`。查询选中设备的计算能力，拼出目标架构 | [nvrtcCreateProgram](../Common/nvrtc_helper.h#L197) 接收源码，创建编译对象 `prog`。 |
 | [nvrtcCompileProgram](../Common/nvrtc_helper.h#L201) | `res` 表示成功或失败，编译结果保存在 `prog` 中 | 先取[编译日志](../Common/nvrtc_helper.h#L210)，再检查 `res`。错误时可以看到文件名、行号和具体诊断。 |
 | [nvrtcGetCUBINSize 和 nvrtcGetCUBIN](../Common/nvrtc_helper.h#L231) | 在主机内存中得到 GPU 二进制代码 | 将地址和字节数写回 `main` 的 `cubin`、`cubinSize`。回到 [loadCUBIN 的调用处](../cpp/0_Introduction/vectorAdd_nvrtc/vectorAdd.cpp#L78)。 |
@@ -2078,3 +2078,164 @@ D 的第 0 列全是 1/√8，第 k 列在第 n 行的值为 0.5 × cos((2n+1)k�
 [最终条件](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L717) 要求三组 CPU 和 GPU 重建图的 PSNR 都严格大于 40 dB。这个阈值对应均方根误差小于 2.55 个灰度级。本次 Gold 2 和 short 的均方根误差约 2.28，262144 个像素里仍有 142441 个不同，最大相差 24。这个检查允许局部差异，也不检查读取原始图像的方式是否正确。
 
 原版 CalculateMSE 的 32 位无符号累加器在两张 512×512 的纯色图逐像素相差 128 时恰好回绕为零，导致误报无穷大的 PSNR。独立分支将累加器拓宽到 64 位后为 5.9866 dB，详情见 [NVIDIA PR #493](https://github.com/NVIDIA/cuda-samples/pull/493)。上表的平方误差和都在 32 位范围内，学习分支保留原版便于复核。
+
+## 二分时一个线程负责什么
+
+[eigenvalues 交互图](../cpp/2_Concepts_and_Techniques/eigenvalues/eigenvalues.html) · [小矩阵启动](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_small.cu#L85) · [核函数](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_small.cuh#L59) · [原理说明](../cpp/2_Concepts_and_Techniques/eigenvalues/doc/eigenvalues.pdf)
+
+`eigenvalues` 第 1/2 讲。一个正在做二分的线程负责数轴上的一个区间。给它中点 `x`，它顺序读完整个三对角矩阵，算出小于 `x` 的特征值个数。不同区间的线程能同时做这件事。可以略读数学证明，精读第 2、3 轮产生新区间时的下标和同步。
+
+### 从两条数组还原输入
+
+[runTest](../cpp/2_Concepts_and_Techniques/eigenvalues/main.cu#L292) 默认读取 2048 阶矩阵，精度参数为 0.00001，计时重复 100 次。加 `-matrix-size=4 -iters-timing=1` 后，在 [initInputData](../cpp/2_Concepts_and_Techniques/eigenvalues/main.cu#L98) 用固定种子生成四阶数据，完整求解一次。下面的数值来自本机这次运行，别的 C 库可能生成不同的随机数。下标从 0 开始。
+
+```text
+a = [−0.861845,  0.774545, −0.198331,  0.341155]
+b = [ 0,         0.699640, −0.795752, −0.774965]
+
+     列 0        列 1        列 2        列 3
+行 0 −0.861845    0.699640    0           0
+行 1  0.699640    0.774545   −0.795752    0
+行 2  0          −0.795752   −0.198331   −0.774965
+行 3  0           0          −0.774965    0.341155
+```
+
+对称三对角矩阵只要保存主对角线 `a[i]` 和紧邻的一条斜线。比如 `b[2]` 同时表示位置 (2,1) 和 (1,2)。[设备指针](../cpp/2_Concepts_and_Techniques/eigenvalues/main.cu#L145) 从 `g_b_raw + 1` 开始。核函数加载 `g_s + threadIdx.x - 1` 时，线程 0 读的是整块分配的第 0 项，也就是补好的 0。这样消元循环的第一行也能沿用同一句计算。
+
+CPU 调用 [computeGerschgorin](../cpp/2_Concepts_and_Techniques/eigenvalues/gerschgorin.cpp#L51)，每行以主对角线元素为中心，把这一行左右两个邻居的绝对值相加作为半径。第 2 行给出最低的下界，约为 −0.198331 − 0.795752 − 0.774965 = −1.769048。第 1 行给出最高的上界，约为 0.774545 + 0.699640 + 0.795752 = 2.269937。再向外留出浮点误差余量，得到覆盖四个特征值的范围 [−1.769053, 2.269942]。
+
+### 线程怎样知道左边有几个值
+
+[分支条件](../cpp/2_Concepts_and_Techniques/eigenvalues/main.cu#L327) 和 [config.h](../cpp/2_Concepts_and_Techniques/eigenvalues/config.h#L40) 规定阶数不超过 512 时只启动一个含 512 个线程的块。[线程 0 初始化](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_small.cuh#L133)第一个区间，左、右端点对应的计数分别为 0、4，`num_threads_active = 1`。第一轮只有线程 0 负责二分，线程 0～3 仍一起搬四对输入，全部 512 个线程都要参加块内同步。
+
+第一轮的中点约为 0.250445。矩阵减去 `xI` 后，所有特征值都平移了 −x。小于 x 的那些值恰好变成负值。对本例的移位矩阵做对称消元，数出负主元的个数，就得到小于 x 的特征值个数 `C(x)`。主元本身是消元过程的中间量。[实际循环](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_util.cu#L202)每行都依赖前一行算出的 `delta`。
+
+```cpp
+float delta = 1.0f;
+unsigned int count = 0;
+for (unsigned int k = 0; k < n; ++k) {
+    delta = s_d[k] - x - (s_s[k] * s_s[k]) / delta;
+    count += (delta < 0) ? 1 : 0;
+}
+```
+
+| 线程 0 顺序读的行 | s_d[k] | s_s[k] | 新 delta 约为 | 负数累计 |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | −0.861845 | 0 | −1.112289 | 1 |
+| 1 | 0.774545 | 0.699640 | 0.964180 | 1 |
+| 2 | −0.198331 | −0.795752 | −1.105521 | 2 |
+| 3 | 0.341155 | −0.774965 | 0.633957 | 2 |
+
+表中的主元用本次输入和中点重算，GPU 实际返回 `mid_count = 2`。按左闭右开理解两个子区间，左边有 `C(M) − C(L)` 个，右边有 `C(R) − C(M)` 个。这里是 2 − 0 和 4 − 2。计数是相对整条数轴的累计数，只有相减后才是某个区间内的数量。
+
+[两个共享数组](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_small.cuh#L78)在一轮中换了两次用途。所有负责区间的线程先把自己的边界读到局部变量，再允许线程 0～3 用这两张表[暂存矩阵](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_util.cu#L188)。搬完一起同步，负责计数的线程才能读全四行。返回后还有一次[块内同步](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_small.cuh#L189)，确保最后一个读矩阵的线程也已读完，才能把下一轮边界写回同一片共享内存。
+
+### 新区间为什么交给线程三
+
+| 轮次 | 线程 | 中点 M 约为 | C(L), C(M), C(R) | 左、右各几个 | 写到哪里 |
+| --- | ---: | ---: | --- | --- | --- |
+| 1 | 0 | 0.250445 | 0, 2, 4 | 2, 2 | 左留槽 0，右追加到槽 1 |
+| 2 | 0 | −0.759304 | 0, 2, 2 | 2, 0 | 仅留左半段，写槽 0 |
+| 2 | 1 | 1.260193 | 2, 3, 4 | 1, 1 | 左留槽 1，右追加到槽 2 |
+| 3 | 0 | −1.264179 | 0, 1, 2 | 1, 1 | 左留槽 0，右追加到槽 3 |
+| 3 | 1 | 0.755319 | 2, 3, 3 | 1, 0 | 仅留左半段，写槽 1 |
+| 3 | 2 | 1.765068 | 3, 4, 4 | 1, 0 | 仅留左半段，写槽 2 |
+
+[storeNonEmptyIntervals](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_util.cu#L338) 先把第一个非空子区间写回原槽。如果还有第二个，就标记 1。第 3 轮的标记为 `[1,0,0]`。[偏移一格存标记](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_small.cuh#L106)，再做[前缀和](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_util.cu#L381)，从原数组起点读到的前三项 `[0,1,1]` 分别表示各线程前面已有几个新增任务。只有线程 0 [执行追加](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_util.cu#L457)，下标为 3 + 0 = 3。第 4 轮开始，线程 3 才接手 [−1.264179, −0.759304)。它在最初启动时就存在。
+
+每个区间只剩一个值后，还得继续二分才能确定小数位。[终止条件](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_util.cu#L134)比较区间宽度与容差。足够窄时把两端合并到同一个近似值，保留原来的名次。本例第 19 轮结束已有三个槽收敛。第 20 轮只有线程 1 需要再次计数，下一次循环检查时整个块退出。若端点已经合并但计数差仍大于 1，示例会[拆分名次](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_util.cu#L521)，本例没有走到该分支。
+
+[GPU 写回](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_small.cuh#L294)的槽顺序和 [CPU 放入结果数组](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_small.cu#L195)的顺序不同。
+
+| 槽 i | GPU 的 left[i] | left_count[i] | CPU 写入 |
+| ---: | ---: | ---: | --- |
+| 0 | −1.28119993 | 0 | eigenvalues[0] |
+| 1 | 0.62246549 | 2 | eigenvalues[2] |
+| 2 | 1.51060057 | 3 | eigenvalues[3] |
+| 3 | −0.79633236 | 1 | eigenvalues[1] |
+
+本机在临时目录使用 CUDA 13.2 和 T400 单独构建。配置好 CMake 和 nvcc 后，可从仓库根目录运行下面的命令。[独立构建需指定目标架构](../cmake/DetectCudaArch.cmake#L1)，这里的 75 对应 T400，换卡时按目标设备调整。命令会把输出留在构建目录。
+
+```bash
+cmake -S cpp/2_Concepts_and_Techniques/eigenvalues -B build/eigenvalues -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/eigenvalues --parallel
+(cd build/eigenvalues && ./eigenvalues -matrix-size=4 -iters-timing=1 && cat eigenvalues.dat)
+(cd build/eigenvalues && ./eigenvalues -iters-timing=1)
+```
+
+四阶输入会打印 [skipping self-check](../cpp/2_Concepts_and_Techniques/eigenvalues/main.cu#L345)，`Test Succeeded!` 只说明走完了这条路径。临时副本记录了 20 轮的 71 次有效计数，生成的 `eigenvalues.dat` 与原程序逐字节一致。保留输入和结果的单精度有效数字后，用双精度 LAPACK DSTERF 独立核对，最大绝对误差约 3.70 × 10⁻⁶。第二条运行命令保留默认 2048 阶输入，实际通过了[参考文件的相对 L2 误差检查](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_large.cu#L371)。
+
+## 大矩阵怎样把区间分给多个块
+
+[eigenvalues 第 2/2 讲交互图](../cpp/2_Concepts_and_Techniques/eigenvalues/eigenvalues.html#large) · [主机调度](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_large.cu#L150) · [复现命令](#新区间为什么交给线程三)
+
+默认矩阵是 2048 阶。本次只传 `-iters-timing=1`，保留随示例提供的输入，完整求解一次。显式传入 `-matrix-size=2048` 会让 [getMatrixSize](../cpp/2_Concepts_and_Techniques/eigenvalues/main.cu#L172) 切到随机输入，分组和数值都会变化。下文下标从 0 开始，名次从 1 开始。
+
+| 本次实际执行顺序 | 启动规模 | 工作与结果 |
+| --- | --- | --- |
+| [bisectKernelLarge](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_large.cu#L182) | 1 块 × 256 线程 | 先粗分 9 轮，再把 354 个非空区间分成两张表 |
+| [bisectKernelLarge_OneIntervals](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_large.cu#L228) | 1 块 × 256 线程 | 32 个区间各含一个值，原位缩小，得到 32 个结果 |
+| [bisectKernelLarge_MultIntervals](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_large.cu#L261) | 11 块 × 256 线程 | 322 个区间各含多个值，分组后在各块内继续拆分，共得到 2016 个结果 |
+
+这是两步计算、三次启动。后两个核函数都读第一个核函数写入显存的任务表。代码每次启动后都调用 `cudaDeviceSynchronize()`，主机线程在此等设备完成先前工作，再停止相应的计时器。两条后续路径按顺序运行。CPU 从设备[取回单值区间数](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_large.cu#L211)和[多值组数](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_large.cu#L251)决定两个网格的大小，区间本身仍在显存，前后两次启动不能直接共享上一块的共享内存。
+
+### 每次计数怎样读完两千多行
+
+[computeNumSmallerEigenvalsLarge](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_util.cu#L256) 把 2048 行分为 8 批。所有线程协作搬数据，每个负责计数的线程用自己的中点顺序扫过整批。第一轮线程 0 取 `x ≈ 0.01449645`，其余线程也在搬数据。线程 7 先把第 7 行的一对数写到共享下标 7，第二批把第 263 行的一对数写到同一位置。
+
+| 全局行号 | 线程 0 的累计负主元数 | 本批末尾的 delta 约为 |
+| --- | ---: | ---: |
+| 0～255 | 134 | 0.404006 |
+| 256～511 | 262 | −0.941680 |
+| 512～767 | 388 | −2.347012 |
+| 768～1023 | 523 | −0.690802 |
+| 1024～1279 | 651 | 0.162842 |
+| 1280～1535 | 790 | −10.569410 |
+| 1536～1791 | 920 | −1.354001 |
+| 1792～2047 | 1049 | −3.377062 |
+
+`delta` 和 `count` 初始化在外层循环之前，后续各批接着上一批算。循环开头的块同步保护上一批的读取，防止快线程提前覆盖共享数组。搬完后的块同步确保所有新数据可读。第一轮中点左侧有 1049 个特征值，右侧有 2048 − 1049 = 999 个。
+
+[粗分的退出判断](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_large.cuh#L381)使用 `ceilPow2(num_threads_active)`。本次区间数从 1 依次变为 2、4、6、12、24、47、92、182、354。182 向上取到 2 的幂是 256，还能再分一轮。354 向上取到 512，超过块大小，转到分类。此时有 354 个区间，块内仍是 256 个线程。[第二个下标](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_large.cuh#L409)取 `tid + 256`，线程 0～97 分别兼顾槽 256～353。
+
+### 单值区间只需比较一次计数
+
+[按两端计数差分类](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_large.cuh#L450)后，用前缀和把单值区间和多值区间分别紧凑存储。原槽 6 是第一个只含一个值的区间，成为单值表的第 0 项。左右端点约为 −1.803508、−1.792145，计数是 36、37。右端点计数 37 标识第 37 小的值，保存在 [g_pos_one](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_large.cuh#L634)。
+
+[单值核函数](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_large_onei.cuh#L137)里，线程 0 第一次取中点 −1.797827，得到 `mid_count = 37`。右半段含 37 − 37 = 0 个值，故执行 `right = mid`。若计数为 36，就执行 `left = mid`。每轮恰好保留一个子区间，无须为新任务做 scan。11 轮后，线程 0 把 −1.80186284 [写回原位置](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_large_onei.cuh#L180)。线程 32～255 没有负责的区间，仍参与搬运和块同步。
+
+### 从输入下标到临时下标再到名次
+
+[分组时](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_large.cuh#L933)按每个区间包含的特征值个数合并相邻子树。若合并后会超过 256，就把两个子树分开。一个最终值占用一个槽，需要给分裂出的任务留位置。每块最多 256 个结果，不要求恰好填满。默认数据得到 11 组，这个数字由第一阶段计算得出。
+
+[多值核函数加载](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_large_multi.cuh#L127)用两张前缀表。第一张按输入区间个数累计，第二张按输出特征值个数累计。读下标和输出下标均采用左闭右开的范围。
+
+| 块 | blocks_mult 给出的输入 | 初始区间数量 | blocks_mult_sum 对应的输出 | 结果数量 |
+| --- | --- | ---: | --- | ---: |
+| 0 | [0, 27) | 27 | [0, 164) | 164 |
+| 1 | [27, 54) | 27 | [164, 360) | 196 |
+| 2 | [54, 85) | 31 | [360, 535) | 175 |
+| … | … | … | … | … |
+| 10 | [292, 322) | 30 | [1837, 2016) | 179 |
+
+跟踪块 1 的线程 0。分类前的槽 32 前面有 5 个单值区间，因此它对应多值表的下标 32 − 5 = 27。块内线程 0 将它读进共享槽 0。这个区间为 [−0.985406, −0.974043)，两端计数 416 和 423，内含第 417～423 小的 7 个值。
+
+第一次取中点 −0.979725，计数 418。左半段有 2 个，右半段有 5 个。左半段保留在槽 0，右半段按[前缀和分配](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_large_multi.cuh#L240)写到共享槽 27，下一轮交给本块线程 27。这里全局输入下标 27 和共享槽 27 恰好相同，前者由上一块有 27 个输入决定，后者由本块起初有 27 个输入、线程 0 前面零个新增任务决定。
+
+最终 [GPU 的临时输出下标](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_large_multi.cuh#L285)为 `164 + tid`。[CPU 按名次还原](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_large.cu#L348)，下面列出这个原始区间里的前三个结果。
+
+| 名次 | 最后负责的线程 | GPU 临时下标 | CPU 数组下标 | 近似值 |
+| ---: | ---: | ---: | ---: | ---: |
+| 417 | 0 | 164 | 416 | −0.98414934 |
+| 418 | 86 | 250 | 417 | −0.98366117 |
+| 419 | 27 | 191 | 418 | −0.97933364 |
+
+小矩阵记录 `left_count`，直接用作从 0 开始的下标。大矩阵两条路径都保存单个结果的右端计数，名次从 1 开始，所以 CPU 要减去 1。两种方式在每个槽只对应一个值时等价。
+
+本次原例通过 [reference.dat 检查](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_large.cu#L387)。临时副本仅回读各阶段数组，另一次加入设备端记录，所有回读数组逐字节一致。验证了 354 个初始分组区间和全部 2048 个结果的名次，对参考文件重算[相对 L2 误差](../Common/helper_image.h#L801)约为 2.50 × 10⁻⁶，低于示例阈值 1.50 × 10⁻⁵。用相同输入的双精度 LAPACK DSTERF 独立对照，最大绝对误差约 5.61 × 10⁻⁶。以上数字来自这次默认输入，交互图展示每块首个多值区间的全部去向。
+
+### 输出文件名由谁管理
+
+[main.cu](../cpp/2_Concepts_and_Techniques/eigenvalues/main.cu#L256) 默认使用字符串常量 `eigenvalues.dat`。如果传了 `-filename-result=four.dat`，[getCmdLineArgumentString](../Common/helper_string.h#L262) 把指针指向命令行原字符串中的 `four.dat`，它的有效期覆盖整个求解过程。接收指针不意味着接管这段存储的释放责任。
+
+学习分支保留了上游原版。这里复制字符串时少留了结尾空字符的位置，随后还会对借用的指针调用 `free`。本机原版在正常指定文件名时异常退出，复习时省略这一选项即可。独立的 [NVIDIA PR #494](https://github.com/NVIDIA/cuda-samples/pull/494) 直接借用只读文件名。小矩阵、大矩阵的输出函数都只在返回前用它打开文件，无须额外复制或释放。

@@ -30,6 +30,8 @@
 #ifndef _BISECT_SMALL_CUH_
 #define _BISECT_SMALL_CUH_
 
+// 主机端的四个入口在 bisect_small.cu 实现。按 init → compute → process → cleanup 读。
+// 同一次完整求解只需启动一个线程块，所有二分轮次均在 bisect_kernel_small.cuh 内完成。
 extern "C"
 {
 

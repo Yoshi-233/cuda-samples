@@ -257,6 +257,8 @@ inline bool getCmdLineArgumentString(const int argc, const char **argv,
       int length = static_cast<int>(strlen(string_ref));
 
       if (!STRNCASECMP(string_argv, string_ref, length)) {
+        // 按 -name=value 的格式跳过选项名和等号，返回指向 argv 原字符串内部的地址。
+        // 例如 -filename-result=four.dat 得到 four.dat，调用方借用这段存储，不应对返回地址调用 free。
         *string_retval = &string_argv[length + 1];
         bFound = true;
         continue;

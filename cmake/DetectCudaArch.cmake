@@ -1,4 +1,6 @@
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    # 直接以单个示例目录为源码根时，顶层 CMakeLists.txt 没有机会设置默认架构。
+    # 此检查早于该示例的 project()，因此需要在配置命令中给出按设备选择的目标架构。
     message(FATAL_ERROR
         "CMAKE_CUDA_ARCHITECTURES is not set.\n"
         "For standalone sample builds, specify a target architecture explicitly:\n"

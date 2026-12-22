@@ -802,6 +802,8 @@ inline bool sdkCompareL2fe(const float *reference, const float *data,
                            const unsigned int len, const float epsilon) {
   assert(epsilon >= 0);
 
+  // 这里按整个向量的 L2 范数判断误差。len 是元素数，reference 和 data 是主机上的数组。
+  // 例如 eigenvalues 默认比较 2048 个特征值，传入的 epsilon 为 1.5e-5。
   float error = 0;
   float ref = 0;
 
@@ -813,6 +815,7 @@ inline bool sdkCompareL2fe(const float *reference, const float *data,
 
   float normRef = sqrtf(ref);
 
+  // ref 是参考向量的平方和。参考值整体过小时，相对误差的分母不可靠，函数直接返回失败。
   if (fabs(ref) < 1e-7) {
 #ifdef _DEBUG
     std::cerr << "ERROR, reference l2-norm is 0\n";
@@ -820,6 +823,7 @@ inline bool sdkCompareL2fe(const float *reference, const float *data,
     return false;
   }
 
+  // 先分别开方，再计算 ||reference-data||₂ / ||reference||₂。只有比 epsilon 严格小时才通过。
   float normError = sqrtf(error);
   error = normError / normRef;
   bool result = error < epsilon;

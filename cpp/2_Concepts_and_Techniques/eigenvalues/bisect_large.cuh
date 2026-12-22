@@ -32,6 +32,8 @@
 
 #include "structs.h"
 
+// 主机调度见 bisect_large.cu。init 分配两张区间表，compute 连续启动三次，
+// process 在 CPU 上按全局名次合并并决定是否自检，最后 cleanup 释放结果显存。
 extern "C"
 {
 

@@ -38,6 +38,7 @@
 //! @param  lg  lower limit of Gerschgorin interval
 //! @param  ug  upper limit of Gerschgorin interval
 ////////////////////////////////////////////////////////////////////////////////
+// 传入主对角线 d[0..n-1] 与未带补位的斜线 s[0..n-2]，通过引用写回全局下界 lg、上界 ug。
 extern "C" void computeGerschgorin(float *d, float *s, unsigned int n, float &lg, float &ug);
 
 #endif // #ifndef _GERSCHGORIN_H_

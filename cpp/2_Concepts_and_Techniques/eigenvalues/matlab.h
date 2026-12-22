@@ -106,6 +106,8 @@ template <class T, class S> void writeMatrixMatlab(T &file, const char *mat_name
 //! @param  vec  matrix to write to the file
 //! @param  vec_len  length of the vector
 ////////////////////////////////////////////////////////////////////////////////
+// 本例调用这个一维向量模板三次。vec_len 按元素计，流按默认格式输出十进制文本，
+// 显示位数可能少于 float 的有效位数。精确比较需要直接读回计算结果，避免再次舍入。
 template <class T, class S> void writeVectorMatlab(T &file, const char *vec_name, S *&vec, const unsigned int vec_len)
 {
     file << vec_name << " = [";

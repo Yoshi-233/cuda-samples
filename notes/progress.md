@@ -6,9 +6,9 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-22 · 第 2 章 dct8x8，80%，第 3/3 次。** 已讲完 [CPU Gold 1](knowledge.md#从灰度到余弦系数)、[两种浮点 GPU 实现](knowledge.md#两种线程分工怎样算出同一个系数)、[CUDA short](knowledge.md#定点变换中的三次同步) 和 [PSNR 校验](knowledge.md#怎样读最后的测试结果)。最后跟踪共享下标 586 的跨 warp 交接和 [测试条件](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L717)。[第三讲交互图](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.html#short) · [自测](questions.md#谁把整数系数搬回显存)。主程序、CPU 对照、四个内核头文件、图像读写、公共头和构建规则均已添加中文注释。
+**2026-12-22 · 第 2 章 eigenvalues，55%，第 2/2 次。** 已讲[小矩阵的区间计数](knowledge.md#二分时一个线程负责什么)和[大矩阵的三个核函数](knowledge.md#大矩阵怎样把区间分给多个块)。最后跟踪块 1 的线程 0 从多值表下标 27 读入、写到临时下标 164，CPU 在 [processResultDataLargeMatrix](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_large.cu#L349) 放进有序下标 416。[2048 阶交互图](../cpp/2_Concepts_and_Techniques/eigenvalues/eigenvalues.html#large) · [下标自测](questions.md#为什么读入和写出的位置不同)。两种尺寸均已实测，主机调度、分块、计数、回读、辅助函数和构建规则已添加中文注释。自定义输出文件名的修复单独见 [NVIDIA PR #494](https://github.com/NVIDIA/cuda-samples/pull/494)。
 
-**下次继续**　按索引看 [eigenvalues](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_small.cu)。先沿 [main.cu](../cpp/2_Concepts_and_Techniques/eigenvalues/main.cu#L284) 的区间估计和 [小矩阵分支](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_kernel_small.cuh#L56) 看一个区间如何分给多个线程，再看大矩阵路径。已有傅里叶与线性代数基础，公式从简，侧重直觉和线程读写。
+**下次继续**　按索引下一例是 [imageDenoising](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm_kernel.cuh#L31)，先用一个像素对比邻域和图像小块的相似度，再看 [cuda_NLM](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm_kernel.cuh#L94) 如何调起核函数。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -72,6 +72,7 @@
 | 已讲两次、运行并加注释 | [convolutionSeparable](knowledge.md#带权卷积为什么分两遍) 从横向 8 个输出、左右邻域，跟到[纵向 17 项乘加](knowledge.md#纵向卷积怎样接住横向结果)，比较三种共享内存布局。[交互图](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.html#column) · [自测](questions.md#多一格后哪两个线程仍然冲突) |
 | 已讲解、运行并加注释 | [convolutionTexture](knowledge.md#纹理卷积的两次读取) 从同一个 texSrc 读取原图与中间图，比较偏移、取样坐标和边界寻址。[交互图](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.html) · [自测](questions.md#同一个纹理能直接读到线性输出吗) |
 | 已讲三次、运行并加注释 | [dct8x8](knowledge.md#从灰度到余弦系数) 从 CPU Gold 1 到 [两种 GPU 线程分工](knowledge.md#两种线程分工怎样算出同一个系数)、[定点数与同步](knowledge.md#定点变换中的三次同步) 和 [PSNR](knowledge.md#怎样读最后的测试结果)。[交互图](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.html) · [自测](questions.md#谁把整数系数搬回显存) |
+| 已讲两次、运行并加注释 | [eigenvalues](knowledge.md#二分时一个线程负责什么) 跟踪单块二分和[多块分组](knowledge.md#大矩阵怎样把区间分给多个块)，对照输入、临时输出和有序下标。[4 阶图](../cpp/2_Concepts_and_Techniques/eigenvalues/eigenvalues.html#small) · [2048 阶图](../cpp/2_Concepts_and_Techniques/eigenvalues/eigenvalues.html#large) · [自测](questions.md#为什么读入和写出的位置不同) |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -112,6 +113,8 @@
 | dct8x8 原例及输入对照 | T400、CUDA 13.2，512×512，Test passed。Gold 1 对 CUDA 1、Gold 2 对 CUDA 2、Gold 2 对 CUDA short 分别为 62.845787、66.982300、40.958466 dB。五张重建图与仓库参考 BMP 逐字节相同。独立检查发现原版 BMP 像素起点偏早 84 字节，临时副本按文件头定位后灰度全对，已有 [PR #377](https://github.com/NVIDIA/cuda-samples/pull/377)。交互图用原版数据核对四个图块和三种模式。 |
 | dct8x8 两个浮点版本 | T400 上的临时测试按相同方式计时，正向核函数单次约 154.43 和 30.85 微秒。临时副本回读两版的第一遍结果，最终系数与各自原核函数逐项一致。第二讲交互图核对 4 个图块的中间值、正变换和量化值。另测 [CUDA 2 的共享行跨度](knowledge.md#多放一列怎样改变访问位置)。 |
 | dct8x8 定点版与误差检查 | T400、CUDA 13.2，定点正逆变换各阶段在四个图块上与交互图一致，最终 BMP 与原例逐字节相同。独立 CUDA Event 对照每批 32 份原输入，预热 8 批、计时 21 批，交替先后取每批平均的中位数，CUDA 2 约 31.87 微秒，short 约 23.30 微秒。只计正变换，原地运算每次都使用新输入。[上游修复 PR #493](https://github.com/NVIDIA/cuda-samples/pull/493) 的独立构建通过 18 组误差测试，原例五张输出与八个 PSNR 数字保持一致。 |
+| eigenvalues 的两种输入 | T400、CUDA 13.2，计时参数设为 1。4×4 跳过自检，临时副本复核 20 轮共 71 次计数，四项结果对 LAPACK 的最大绝对误差约 3.70 × 10⁻⁶。默认 2048×2048 通过参考文件校验，复核 354 个区间和全部结果名次，对 LAPACK 的最大绝对误差约 5.61 × 10⁻⁶。[命令](knowledge.md#新区间为什么交给线程三) · [多块结果核对](knowledge.md#从输入下标到临时下标再到名次) |
+| [上游修复 PR #494](https://github.com/NVIDIA/cuda-samples/pull/494) 的独立构建 | 原版用 -filename-result=four.dat 指定输出文件时异常退出。单独修复文件名的使用方式后，4 阶和 1024 阶的默认输出、自定义文件名和带空格的路径均与原例相应尺寸的默认输出逐字节一致。2048 阶默认输入通过参考校验。[文件名的归属](knowledge.md#输出文件名由谁管理) |
 | [上游修复 PR #492](https://github.com/NVIDIA/cuda-samples/pull/492) 的独立构建 | 两个半径各验证 1、2、3 轮。原版多轮在本机输出全黑，修复后六张图均与连续执行单轮的结果逐字节相同。另用 128×64 输入预填临时数组，分别检查两种封装连续调用两次的结果。浮点封装用独立的单通道纹理验证，额外试用 initTexture(..., false) 在本机创建归一化读取纹理时报错，未包含在本次修复中。 |
 | [上游修复 PR #491](https://github.com/NVIDIA/cuda-samples/pull/491) 的独立构建 | T400 上修复版两个示例都通过。临时程序在同一进程内连续调用第二个函数 3 次，原版创建 6 个事件、销毁 0 个，修复版创建和销毁各 6 个。两版校验了每次调用的输出和 60 次流同步后的池属性。Clang 18 分别针对 x86-64 Linux 和 Windows MSVC 目标检查了常量宽度，Windows 只做编译期检查。[修复说明](knowledge.md#释放阈值的宽度和计时事件的清理) |
 | [上游修复 PR #490](https://github.com/NVIDIA/cuda-samples/pull/490) 的独立构建 | [指数计数](knowledge.md#长度检查为何漏掉计数错误)单测覆盖 65553 个输入，修复前有 32783 个不符，修复后全部通过。T400 上运行修复版双调排序，原例 15 种长度全部通过。独立程序对两种排序分别测试 2～8192 的 13 种二次幂长度、升降序、互异键和重复键，共 104 组，每组 16384 项，核对顺序、分组、原下标排列和键值对应关系。 |

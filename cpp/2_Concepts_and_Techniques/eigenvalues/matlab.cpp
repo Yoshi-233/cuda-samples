@@ -55,15 +55,19 @@ namespace {
 ///////////////////////////////////////////////////////////////////////////////
 void writeTridiagSymMatlab(const char *filename, float *d, float *s, float *eigenvals, const unsigned int n)
 {
+    // 小矩阵和自定义的大矩阵都可到达这里。filename 是相对于进程当前工作目录的路径或绝对路径。
+    // 以文本输出模式打开同名文件会覆盖已有内容，写完三行向量后在本函数中关闭。
     std::ofstream file(filename, std::ios::out);
 
     // write diagonal entries
     writeVectorMatlab(file, "d", d, n);
 
     // write superdiagonal entries
+    // 调用方传 s = input.b + 1，四阶时跳过开头的补零，只写 3 个斜对角元。
     writeVectorMatlab(file, "s", s, n - 1);
 
     // write eigenvalues
+    // CPU 已把两个路径的输出按名次放好。四阶例输出约为 [-1.2812 -0.796332 0.622465 1.5106]。
     writeVectorMatlab(file, "eigvals", eigenvals, n);
 
     file.close();
