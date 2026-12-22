@@ -1670,3 +1670,34 @@ T400 原例运行通过。为区分“收到同一个句柄”和“当前确实
 寄存器编号取决于这次编译。[CPU 对照函数](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.cu#L97) 依赖每块 256 恰好是 32 的倍数。每个块从自己的第一个 warp 开始分组。对本例的一维配置，通用对照为 `(elemID % blockDim.x) % 32`。临时程序改用每块 250 个线程后，块 1 的第一个线程写 `d_ptr[250] = 0`，原 CPU 公式却得到 26。下标 263 的块内编号也从 7 变为 13。两种配置都复用了原核函数。打开[线程编号交互图](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.html)，在每块 250 个线程时选 249，观察末尾 6 个空位。再切回 256，选择 999，末尾 24 个线程已经启动但跳过写入。
 
 内联 PTX 可以读取特殊寄存器，也能调用目标架构支持的指令。约束 `h`、`r`、`l` 分别要求 16、32、64 位整数寄存器，`f` 和 `d` 对应 32、64 位浮点寄存器。[SASS 指令说明](https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html)
+
+## 用设备函数指针组合图像滤波
+
+[initializeData](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L339) 把 `teapot512.pgm` 上传到纹理，调用 [setupFunctionTables](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L460) 读取并排列 [GPU 里的函数指针变量](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L178)。`cudaMemcpyFromSymbol` 将存放在符号中的指针值复制到主机，`cudaMemcpyToSymbol` 将排好的表写回设备。CPU 可以保存和传递这些设备地址，实际调用发生在 GPU 上。[CUDA 符号拷贝](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html) · [设备函数](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/intro-to-cuda-cpp.html)
+
+| 阶段 | 实际如何选择 | 0 | 1 |
+| --- | --- | --- | --- |
+| 3×3 邻域滤波 | 主机传 `blockOperation`，GPU [按编号查设备表](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L388) | [ComputeSobel](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L100) | [ComputeBox](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L136) |
+| 单像素后处理 | 主机在 [sobelFilter](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L511) 查主机表，将设备函数指针传给核函数，GPU [判空后调用](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L393) | [Threshold](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L155)，严格大于 150 才输出 255 | 空指针，保留滤波结果 |
+
+这里的 block 表示像素邻域。头文件里的[两组枚举名称](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.h#L58)和用途容易混淆，按填表和调用处判断。虽然两个表都写回了设备，这条路径直接使用传入的点操作指针。[键盘回调](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L251) 用 I 显示原图，T、S 选择纹理或共享内存路径，B 切换邻域运算，P 切换阈值。[显示回调](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L159) 把映射出的 PBO 地址传给 CUDA，解除映射后再更新 OpenGL 纹理。
+
+坐标从 0 开始，`fScale = 1`。[SobelTex](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L374) 每块处理一行。块 66 的线程 7 先计算列 7，再计算列 391，输出下标为 66 × 512 + 391 = 34183。以下为输入图中第 65～67 行、第 390～392 列的实际灰度值。
+
+```text
+ 5   5   6
+55  54  55
+56  55  55
+```
+
+左右加权列和均为 171，水平差为 0。上、下加权行和分别为 21 和 221，垂直差为 −200。Sobel 取两个绝对值之和，得到 200。均值滤波把九项相加得到 346，整除 9 得 38。启用阈值后两者分别变成 255 和 0。
+
+[共享内存版](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L525) 每块 16×4 个线程，每个 `uchar4` 存四个连续灰度像素。块 (1, 16) 的线程 (1, 2) 在 `ib = 17` 时写第 66 行第 388～391 列，391 对应 [out.w](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L315)。[交互图](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.html)可切换这四列和滤波函数。
+
+四个相邻的 3×3 窗口总共用到 3 行、6 列。第一次从共享内存读 9 个值，接下来每右移一列，保留上个窗口的两列，只换掉最左侧三个值。共读 9 + 3 × 3 = 18 个灰度值。[传参顺序](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L302)随覆盖的变量改变，以保证传给函数的九个值始终按行从左到右排列。
+
+### 为什么每帧都要重新取得映射指针
+
+[注册 PBO](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L401) 得到可反复使用的资源句柄。`display` 先映射这个资源，再通过 [cudaGraphicsResourceGetMappedPointer](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L176) 的两个输出参数取得本次设备地址和可用字节数。512×512 的灰度输出需要 262144 字节。CPU 保存这个地址供核函数写入，无需把输出先拷回主机。
+
+同一默认流里，映射保证先前提交的 GL 操作完成后 CUDA 才开始写。[解除映射](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L185)保证该流先前的工作完成后，GL 才从 PBO [更新显示纹理](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L194)。此后 CUDA 不能继续使用旧地址，下次映射得到的值可能变化。窗口关闭时先注销资源，再由 GL 删除缓冲。与之对照，[无窗口测试](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L469) 自己分配显存，回读后自行调用 `cudaFree`。[CUDA 图形互操作的映射与同步约定](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__INTEROP.html)

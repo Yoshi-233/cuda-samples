@@ -886,6 +886,26 @@ GPU 1 已获得 GPU 0 默认池的访问权限，能否省略 `cudaStreamWaitEve
 
 </details>
 
+## 两个滤波函数分别在哪里选择
+
+在茶壶图像素 (391, 66) 上，亮度为 1，先按 T，再按 P，最后按 B。每一步得到多少？传给核函数的编号和函数指针分别发生了什么变化？
+
+<details>
+<summary>从初始 blockOp = 0、pointOp = 1 出发</summary>
+
+T 进入纹理模式，GPU 用编号 0 选择 Sobel，空的后处理指针使结果保留为 200。P 让主机选中阈值函数的设备指针，200 变为 255。B 把邻域编号改为 1，GPU 改用均值滤波，38 经过同一个阈值函数后变为 0。[试按这三个键](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.html) · [两条选择路径](knowledge.md#用设备函数指针组合图像滤波)
+
+</details>
+
+上一帧已经拿到了 `data`，下一帧能否跳过映射直接把这个地址传给 `sobelFilter`？关闭窗口时该由谁释放缓冲？
+
+<details>
+<summary>区分 PBO、注册句柄和本次映射的地址</summary>
+
+可以保留 PBO 和注册句柄。解除映射后不能再用旧指针，下一帧要重新映射并取地址。结束时由 CUDA 注销资源，GL 删除 PBO。只有无窗口测试中自行分配的 `d_result` 需要调用 `cudaFree`。[复习一帧的映射顺序](knowledge.md#为什么每帧都要重新取得映射指针)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
