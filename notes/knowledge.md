@@ -1887,3 +1887,39 @@ K[8−j]   9  14   2   2  15  11  10   7   15  14   6  14   9  10   4   0   11
 [原例计时](../cpp/2_Concepts_and_Techniques/convolutionSeparable/main.cpp#L137) 先预热一次，再对同一输入做 16 次完整的行、列卷积。计时开始和结束时都等 GPU 完成，报告平均每轮的时间。输入上传、最后的回读和 [CPU 校验](../cpp/2_Concepts_and_Techniques/convolutionSeparable/main.cpp#L174) 在计时区间外。输出中的 Workgroup = 0 来自打印调用的常数参数。此次相对 L2 误差为 0，程序的失败条件是误差大于 1e-6。
 
 另用临时副本只改共享数组的第二维，在 T400 上预热后用 CUDA 事件单独测列卷积。用同一份中间图，轮换三种布局的测试顺序，各测 24 组，每组连续提交 6 次，取单次平均耗时的中位数。80、81、82 依次约为 4.73、1.54、1.28 ms，每种布局的 9,437,184 项结果都与 [CPU 列卷积](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable_gold.cpp#L73) 完全一致。用到的 bank 数和冲突路数来自地址推算，耗时来自此次设备实测，两者不能直接按倍数换算。源码保留原例的 81。
+
+## 纹理卷积的两次读取
+
+[convolutionTexture 的主程序](../cpp/2_Concepts_and_Techniques/convolutionTexture/main.cpp#L70) 仍然先横向再纵向，各取 [17 项](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture_common.h#L39)。和[共享内存版本](#一个线程怎样算八个输出)相比，本例的每个有效线程只写一个输出，直接用 tex2D 取邻居。相邻窗口的输入可以由纹理缓存复用，核函数中省掉了手工装载 Halo 和块内屏障。权重仍在 [c_Kernel](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L69) 中。
+
+本例图像为 3072×1536，随机种子 2009。上一例为 3072×3072，种子 200。以下数字取自本次运行。同一个位置恰好都以 13 开始，邻居、系数和边界规则却有差别。两个示例的原始计时无法直接用来判断哪种读取方式更快。
+
+### 同一个纹理对象为什么读到不同的值
+
+[创建资源](../cpp/2_Concepts_and_Techniques/convolutionTexture/main.cpp#L105) 时，a_Src 是 GPU 上的二维 CUDA 数组，d_Output 是可以通过下标写入的线性显存，两者各 18 MiB。[texSrc](../cpp/2_Concepts_and_Techniques/convolutionTexture/main.cpp#L138) 保存对数组的引用和采样规则。创建对象后，main 才将原图从 CPU 复制给 a_Src。行、列两个启动封装虽然接收 a_Src，实际传给 GPU 作输入的是 texSrc。
+
+| 主机执行到哪一步 | a_Src 中 (782,132) 的值 | d_Output[406286] |
+| --- | --- | --- |
+| [上传原图](../cpp/2_Concepts_and_Techniques/convolutionTexture/main.cpp#L159) 后 | 原始值 13 | 尚未写入 |
+| [行卷积](../cpp/2_Concepts_and_Techniques/convolutionTexture/main.cpp#L170) 后 | 仍为 13 | 428 + 13×10 + 306 = 864 |
+| [设备内复制](../cpp/2_Concepts_and_Techniques/convolutionTexture/main.cpp#L199) 后 | 中间值 864 | 仍为 864 |
+| [列卷积](../cpp/2_Concepts_and_Techniques/convolutionTexture/main.cpp#L214) 后 | 仍为 864 | 69520 + 864×10 + 63694 = 141854 |
+
+行卷积输出位于 d_Output，列卷积仍用绑定到 a_Src 的 texSrc。缺少中间的复制会让第二遍再读原图。复制完成后直接复用原句柄即可。在[交互图](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.html)切换三个阶段，观察箭头和内容的变化。程序为了分段计时，行和列各重复 10 次，中间只复制一次。
+
+### 坐标中心与边界
+
+[线程布局](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L181) 为 block (16,12)、grid (192,128)。两次启动都用块 (48,11) 的线程 (14,0) 处理 (782,132)，下标为 132×3072+782=406286。[IMAD 宏](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L51) 在此处的小整数范围内可按 a×b+c 理解。
+
+[采样配置](../cpp/2_Concepts_and_Techniques/convolutionTexture/main.cpp#L130) 使用非归一化坐标、线性过滤、按元素类型返回 float。按 [CUDA 线性过滤公式](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-c-programming-guide/index.html#linear-filtering)，坐标先减 0.5 再计算相邻纹素的权重。因此 [ix、iy 各加 0.5](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L138) 后恰好在纹素中心。原图实测 (782.5,132.5) 取 13，(782,132) 取 (6+5+2+13)/4 = 6.5。沿行或列移动整数个单位仍在中心，卷积的 17 个权重由程序显式相乘。
+
+输出越界由[线程提前返回](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L143)处理。合法输出的邻居越界则由纹理寻址处理。根据 [cudaCreateTextureObject 说明](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TEXTURE__OBJECT.html)，非归一化坐标下 Wrap 和 Mirror 按 Clamp 处理。这里用 [CPU 实现](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture_gold.cpp#L62) 和实际采样交叉验证。
+
+- 算第 132 行、第 3 列，最左邻居的列号为 3−8=−5。采样坐标 (−4.5,132.5) 取 4，与第 0 列相同。若回绕，会取第 3067 列的 1。
+- 第 −5～−1 列均使用第 0 列的 4，贡献 4×(4+5+3+0+12)=96。图内各项共 640，合计 736，GPU 与 CPU 一致。若补零则为 640，若回绕则为 786。
+
+### 模板参数与循环偏移
+
+先读 [普通循环](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L166) 的 k = −8～8，列坐标为 x+k，权重为 K[8−k]。默认 [UNROLL_INNER=1](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L55) 选择 [convolutionRow 模板](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L98)。令 i=8−k，得到同一组配对。i 由 16 递减到 0，采样偏移 8−i 由 −8 递增到 8，特化的 i=−1 直接返回 0。这里的 i 在编译期确定。[列模板](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L107) 只把偏移方向从 x 换到 y。两种写法对浮点加法的分组可以不同，本次小整数输入下的结果完全一致。
+
+维护时留意两点。CUDA 13.2 对两处 [cudaMemcpyToArray](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY__DEPRECATED.html) 给出弃用警告，二维数据可改用 cudaMemcpy2DToArray，行宽以字节传入。[原例收尾](../cpp/2_Concepts_and_Techniques/convolutionTexture/main.cpp#L256) 未显式销毁 texSrc，也未释放 h_OutputCPU。若复用代码，先等采样结束，在 cudaFreeArray 前调用 cudaDestroyTextureObject，并对 h_OutputCPU 调用 free。

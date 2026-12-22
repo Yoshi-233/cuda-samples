@@ -6,9 +6,9 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-22 · 第 2 章 convolutionSeparable，90%，第 2/2 次。** 从 [横向卷积](knowledge.md#一个线程怎样算八个输出) 接到 [纵向卷积](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L207)，跟完 (782, 132) 的 13 → 1158 → 170873，回到 [main 计时与校验](../cpp/2_Concepts_and_Techniques/convolutionSeparable/main.cpp#L137)。用 warp 2 的 32 个地址推算[共享内存填充](knowledge.md#多出一格怎样改变访问的存储体)，在 T400 单测列卷积的 80、81、82 三种布局。[行卷积图](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.html#row) · [列卷积与 bank 图](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.html#column) · [自测](questions.md#多一格后哪两个线程仍然冲突)。主程序、核函数、公共头、CPU 对照和构建规则均已加中文注释。例子保留原始的 `[16][81]`。
+**2026-12-22 · 第 2 章 convolutionTexture，65%，第 1/1 次。** 上一例 convolutionSeparable 的注释和两讲交互图已提交。本例对照 [行核函数](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L120) 和 [中间复制](../cpp/2_Concepts_and_Techniques/convolutionTexture/main.cpp#L199)，跟踪 (782,132) 的 13 → 864 → 141854，说明相同纹理句柄读到不同内容的原因。从普通循环对照模板展开，并用 (3,132) 验证 Wrap 配合非归一化坐标时的实际边界行为。[复习笔记](knowledge.md#纹理卷积的两次读取) · [交互图](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.html) · [自测](questions.md#同一个纹理能直接读到线性输出吗)。两种计算路径已验证。主程序、GPU 核函数、公共头、CPU 对照和构建规则均已添加中文注释。
 
-**下次继续**　看 [convolutionTexture.cu](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L81) 的 convolutionRowsKernel，对比同样的 17 项乘加如何换成纹理读取，以及这次是谁处理边界。
+**下次继续**　看 [dct8x8.cu](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu)，先说清楚一块 8×8 图像怎样变成频率系数，再分次比较实现。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -70,6 +70,7 @@
 | 已讨论、加注释，自动测试通过 | [FunctionPointers](knowledge.md#用设备函数指针组合图像滤波) 对照 GPU 端按编号查表和 CPU 端选取设备函数指针，跟踪同一像素的四种结果。[交互图](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.html) · [自测](questions.md#两个滤波函数分别在哪里选择) |
 | 已讲两次、运行并加注释 | [boxFilter](knowledge.md#滑动窗口怎样复用上一个和) 从半径 2 的五项滑动和推到[真实图像的两次读写](knowledge.md#茶壶图中的两个线程)和合并访存。[交互图](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter.html) · [自测](questions.md#为什么要多减一格) |
 | 已讲两次、运行并加注释 | [convolutionSeparable](knowledge.md#带权卷积为什么分两遍) 从横向 8 个输出、左右邻域，跟到[纵向 17 项乘加](knowledge.md#纵向卷积怎样接住横向结果)，比较三种共享内存布局。[交互图](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.html#column) · [自测](questions.md#多一格后哪两个线程仍然冲突) |
+| 已讲解、运行并加注释 | [convolutionTexture](knowledge.md#纹理卷积的两次读取) 从同一个 texSrc 读取原图与中间图，比较偏移、取样坐标和边界寻址。[交互图](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.html) · [自测](questions.md#同一个纹理能直接读到线性输出吗) |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -106,6 +107,7 @@
 | 临时目录运行 boxFilter 的 RGBA 路径 | CUDA 13.2，Release，原例半径 14 和 22 的单轮结果逐字节匹配参考图。没有启动 GL 窗口。临时程序链接原核函数，半径 14 时 (782, 132) 的下标为 135950。横向块 2 的线程 4 和纵向块 12 的线程 14 得到的 RGB 依次为 (134, 127, 93)、(105, 100, 73)，原图为 (135, 126, 90)。另用同一纹理对象对比整数采样和加半个像素的采样。浏览器在 1000 和 375 像素宽度分别核对了交互图中 3 条访存指令的 96 个地址。添加注释后只核对差异和链接，未重新编译或运行。 |
 | 原例 convolutionSeparable 与临时回读程序 | T400、CUDA 13.2、Release。原例运行 16 次计时迭代，最终相对 L2 误差为 0，输出 Test passed。临时程序链接原例的 GPU 和 CPU 实现，分别对照横向中间图和最终输出，每张 9,437,184 项均相等。浏览器中第 132 行的 3072 个横向结果全部吻合。 |
 | 列卷积的布局对照实验 | 三种布局各对照 9,437,184 项，全都和 CPU 相等。两次独立测试的列卷积中位数均约 4.7、1.54、1.28 ms，依次对应第二维 80、81、82。[测试方法与 SASS](knowledge.md#从源码核对到指令和计时)。浏览器对照 8 个输出、136 个乘积和三种布局下的 13,056 个线程访问，另查窄屏显示。加注释后只检查原有代码、差异与链接，未重新编译。 |
+| convolutionTexture 原例及临时对照 | T400、CUDA 13.2，3072×1536，原例相对 L2 误差为 0，Test passed。默认模板和临时副本的普通循环分别回读横向与纵向结果，每遍均有 4,718,592 项与 CPU 完全一致。实测含半像素坐标、边缘和复制前后的纹理值。交互图核对了两种采样位置、三个数据传递阶段及三种边界策略。加注释后只核对差异和链接，未重新编译。 |
 | [上游修复 PR #492](https://github.com/NVIDIA/cuda-samples/pull/492) 的独立构建 | 两个半径各验证 1、2、3 轮。原版多轮在本机输出全黑，修复后六张图均与连续执行单轮的结果逐字节相同。另用 128×64 输入预填临时数组，分别检查两种封装连续调用两次的结果。浮点封装用独立的单通道纹理验证，额外试用 initTexture(..., false) 在本机创建归一化读取纹理时报错，未包含在本次修复中。 |
 | [上游修复 PR #491](https://github.com/NVIDIA/cuda-samples/pull/491) 的独立构建 | T400 上修复版两个示例都通过。临时程序在同一进程内连续调用第二个函数 3 次，原版创建 6 个事件、销毁 0 个，修复版创建和销毁各 6 个。两版校验了每次调用的输出和 60 次流同步后的池属性。Clang 18 分别针对 x86-64 Linux 和 Windows MSVC 目标检查了常量宽度，Windows 只做编译期检查。[修复说明](knowledge.md#释放阈值的宽度和计时事件的清理) |
 | [上游修复 PR #490](https://github.com/NVIDIA/cuda-samples/pull/490) 的独立构建 | [指数计数](knowledge.md#长度检查为何漏掉计数错误)单测覆盖 65553 个输入，修复前有 32783 个不符，修复后全部通过。T400 上运行修复版双调排序，原例 15 种长度全部通过。独立程序对两种排序分别测试 2～8192 的 13 种二次幂长度、升降序、互异键和重复键，共 104 组，每组 16384 项，核对顺序、分组、原下标排列和键值对应关系。 |

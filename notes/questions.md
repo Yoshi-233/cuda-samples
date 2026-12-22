@@ -986,6 +986,26 @@ T 进入纹理模式，GPU 用编号 0 选择 Sobel，空的后处理指针使�
 
 </details>
 
+## 同一个纹理能直接读到线性输出吗
+
+在 [交互图](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.html) 里停在行卷积刚结束的时刻。此时 (782,132) 的横向结果是 864。只等行核函数执行结束，能否让列核函数通过 texSrc 读到 864？
+
+<details>
+<summary>先看纹理对象绑定的存储</summary>
+
+还需要把 d_Output 复制到 a_Src。GPU 已经写完 d_Output，但 texSrc 仍从 a_Src 读出 13。等待可以保证顺序，无法把一块存储的内容移动到另一块存储。[两次读取与中间复制](knowledge.md#同一个纹理对象为什么读到不同的值)
+
+</details>
+
+输出列号为 3 时，第一项对应模板参数 i = 16。它的采样坐标、实际列号和权重各是多少？
+
+<details>
+<summary>把模板参数还原成输入偏移</summary>
+
+偏移 8−16=−8，采样横坐标 3.5−8=−4.5。这里非归一化坐标下的 Wrap 按 Clamp 处理，读到第 0 列的 4，系数 K[16] 为 4，贡献 16。[坐标中心与边界](knowledge.md#坐标中心与边界)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

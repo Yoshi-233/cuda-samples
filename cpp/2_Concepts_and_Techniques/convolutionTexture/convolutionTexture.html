@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>convolutionTexture · 同一个纹理对象，两次不同的读取</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--bg:#f0f4f8;--ink:#162f45;--muted:#465f75;--line:#c5d2df;
+  --blue:#14599e;--sheet:#e4effe;--green:#006249;--in:#d8f4ea;--red:#a3380f;--out:#ffebdc}
+@media(prefers-color-scheme:dark){
+  :root{--paper:#152738;--bg:#0d1926;--ink:#e4f1fe;--muted:#b2c9da;--line:#39546c;
+    --blue:#94c9ff;--sheet:#1b3a59;--green:#87e2c5;--in:#103d34;--red:#ffb892;--out:#542d22}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1060px;margin:auto;padding:24px 20px}
+header,.line,nav,footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+header,.line,footer{justify-content:space-between}
+header,.small,footer,small{font-size:14px;color:var(--muted)}
+a{color:var(--blue);text-underline-offset:4px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,3vw,30px);letter-spacing:.02em;margin:10px 0 2px}
+h2{font-size:18px}
+code,output,.step,.term,.label,.track b,input{font:600 15px/1.6 Consolas,monospace;font-variant-numeric:tabular-nums}
+button,input{color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:8px}
+button{cursor:pointer;font:inherit;font-size:14px;padding:6px 12px}
+button:hover,button:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+button[aria-pressed=true]{color:var(--paper);background:var(--blue);border-color:var(--blue)}
+nav{margin:16px 0;gap:6px}
+label{font-size:15px}
+input{width:84px;padding:4px 6px;margin-right:5px}
+section{border-radius:16px;padding:16px;background:var(--paper);border:1px solid var(--line);margin:12px 0}
+h2 b{color:var(--blue);margin-right:8px;font-size:14px}
+nav{gap:6px;margin:12px 0}
+section p{margin-top:6px}
+.flow,.positions,.edge,.panes{display:grid;gap:12px;align-items:center}
+.flow{grid-template-columns:1fr auto 1fr}
+.flow div,.info{background:var(--sheet);color:var(--blue);border-radius:10px;padding:10px;text-align:center}
+.flow div.out{background:var(--in);color:var(--green)}
+.flow output{display:block;font-size:24px}
+.flow b{color:var(--muted);font-size:28px}
+.panes{grid-template-columns: minmax(0,37fr) minmax(0,63fr);align-items:stretch}
+.panes section{margin:0}
+.positions{grid-template-columns:1fr 1fr;gap:4px;position:relative}
+.positions div{position:relative;padding:25px 0;text-align:center;border-radius:7px;background:var(--bg)}
+.positions div.on{background:var(--in);color:var(--green)}
+.positions code{display:block;font-size:20px}
+.positions small{position:absolute;left:0;right:0;top:4px;font:13px Consolas,monospace}
+#dot{position:absolute;top:75%;left:75%;transform:translate(-50%,-50%);border:2px solid var(--red);
+  width:39px;height:39px;border-radius:50%;pointer-events:none}
+#dot.cross{top:50%;left:50%;width:18px;height:18px;background:var(--red);border:2px solid var(--paper)}
+.info{display:block;margin:12px 0 0}
+.edge{grid-template-columns:4em repeat(6,minmax(0,1fr));gap:4px;text-align:center;font:600 14px/1.5 Consolas,monospace}
+.edge span{padding:4px 1px;background:var(--bg);border-radius:5px}
+.edge span.head{background:transparent;font:400 14px system-ui;color:var(--muted);text-align:left}
+.edge span.mark{background:var(--out);color:var(--red)}
+footer{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+@media(max-width:840px){.panes{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:530px){
+  main{padding:12px 9px}
+  body{font-size:15px}
+  section{padding:12px 10px}
+  h2{font-size:17px}
+  button{padding:6px 8px}
+  .flow{gap:4px}
+  .flow div{padding:8px 2px}
+  .flow b,.flow output{font-size:20px}
+  .flow code{font-size:14px}
+  .edge{font-size:clamp(10px,3.2vw,14px);gap:2px;grid-template-columns:44px repeat(6,minmax(0,1fr))}
+  .edge span.head{font-size:13px}
+  .info{font-size:14px}
+}
+</style>
+</head>
+<body>
+<main>
+<header><b>CUDA Samples　/　convolutionTexture</b><a href="convolutionTexture.cu">打开核函数</a></header>
+<h1>同一个 texSrc，为什么值变了？</h1>
+<p>固定在第 782 列、第 132 行。点下面的步骤，观察两个设备缓冲区在每一步完成后的内容。</p>
+<section>
+<div class="line"><h2><b>01</b>行卷积、设备内复制、列卷积</h2><code>block (48,11)　thread (14,0)</code></div>
+<nav aria-label="选择执行阶段">
+<button data-stage="0">① 行卷积后</button><button data-stage="1">② 复制后</button><button data-stage="2">③ 列卷积后</button>
+</nav>
+<div aria-live="polite">
+<div class="flow">
+<div><code>texSrc → a_Src</code><output id="source"></output><small id="kind"></small></div>
+<b id="arrow" aria-hidden="true"></b>
+<div class="out"><code>d_Output</code><output id="dest"></output><small>线性显存 [406286]</small></div>
+</div>
+<p id="story"></p>
+<output id="equation" class="info"></output>
+</div>
+</section>
+<div class="panes">
+<section>
+<h2><b>02</b>取原图中的一个纹素</h2>
+<p class="small">线性过滤已开启。红色标出采样位置，绿色格子参与插值。</p>
+<nav aria-label="选择原图采样位置">
+<button data-center="1">中心 +0.5</button><button data-center="0">整数坐标</button>
+</nav>
+<div class="positions">
+<div><small>(781,131)</small><code>6</code></div>
+<div><small>(782,131)</small><code>5</code></div>
+<div><small>(781,132)</small><code>2</code></div>
+<div><small>(782,132)</small><code>13</code></div>
+<i id="dot" aria-hidden="true"></i>
+</div>
+<output id="sample" class="info" aria-live="polite"></output>
+<p id="how"></p>
+</section>
+<section>
+<h2><b>03</b>移到左边缘，算第 3 列</h2>
+<p class="small">仍在第 132 行。17 项中前 5 项越界，橙色是这些位置。下面并列显示前 6 项，剩余 11 项合计 588。</p>
+<nav aria-label="对照越界策略">
+<button data-mode="clamp">夹紧 · 原例</button><button data-mode="wrap">回绕</button><button data-mode="zero">补零</button>
+</nav>
+<div id="grid" class="edge"></div>
+<output id="total" class="info" aria-live="polite"></output>
+<p id="rule"></p>
+</section>
+</div>
+<footer><span>数据来自 T400 上的示例与采样实测。回绕和补零由本页用同一组输入推算。</span>
+<a href="main.cpp">主程序</a><a href="../../../notes/knowledge.md#纹理卷积的两次读取">复习笔记</a></footer>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+function bind(name,initial,render) {
+  const buttons = [...document.querySelectorAll("[data-"+name+"]")];
+  function choose(v) {
+    for (const b of buttons) b.setAttribute("aria-pressed",b.dataset[name] === v);
+    render(v);
+  }
+  for (const b of buttons) b.onclick = () => choose(b.dataset[name]);
+  choose(initial);
+}
+const stages = [
+  ["13","→","864","原始图像",
+    "行核函数通过 texSrc 读原图。中心值为 13，权重为 10，另加左右各 8 项。结果写到 d_Output。",
+    "428 + 13 × 10 + 306 = 864"],
+  ["864","←","864","横向中间图",
+    "设备内把整张中间图从 d_Output 复制到 a_Src。texSrc 仍引用同一个数组，原图内容已被覆盖。",
+    "3072 × 1536 × 4 B = 18 MiB"],
+  ["864","→","141854","横向中间图",
+    "列核函数通过同一个 texSrc 读中间图。中心值变为 864，上下各读 8 行，最终结果覆盖 d_Output。",
+    "69520 + 864 × 10 + 63694 = 141854"]
+];
+bind("stage","0",v => {
+  ["source","arrow","dest","kind","story","equation"].forEach((id,i) => { $(id).textContent = stages[v][i]; });
+});
+bind("center","1",v => {
+  const center = v === "1";
+  document.querySelectorAll(".positions div").forEach((cell,i) => cell.classList.toggle("on",!center || i === 3));
+  $("dot").classList.toggle("cross",!center);
+  $("sample").textContent = center ? "(782.5, 132.5) → 13" : "(782, 132) → 6.5";
+  $("how").textContent = center ? "落在右下格的中心，取这一格的值。沿 x 加整数偏移，仍在各格中心。"
+    : "落在四格交点，四个值各占四分之一。计算 (6 + 5 + 2 + 13) / 4 得到 6.5。";
+});
+// 第 132 行左端的 12 个像素、右端的 5 个像素和 K[0..16]，足够对照 x=3 窗口的三种边界策略。
+const left = [4,2,5,12,0,9,3,0,4,15,11,0], right = [1,2,4,5,10];
+const kernel = [11,5,14,5,5,3,9,9,10,13,14,13,12,0,3,5,4];
+bind("mode","clamp",mode => {
+  const items = kernel.map((_,n) => {
+    const k=n-8, col=3+k, weight=kernel[8-k];
+    const target = col >= 0 ? col : mode==="zero" ? null : mode==="wrap" ? 3072+col : 0;
+    const pixel = target === null ? 0 : target < 12 ? left[target] : right[target-3067];
+    return [k,col,target??"—",pixel,weight,pixel*weight];
+  });
+  const grid=$("grid");
+  grid.replaceChildren();
+  ["偏移 k","请求列","实读列","输入","权重","乘积"].forEach((title,r) => {
+    const name=document.createElement("span");
+    name.className="head";
+    name.textContent=title;
+    grid.append(name);
+    items.slice(0,6).forEach((a,n) => {
+      const s=document.createElement("span");
+      if(n<5)s.className="mark";
+      s.textContent=a[r];
+      grid.append(s);
+    });
+  });
+  const sum = a => a.reduce((t,v)=>t+v[5],0);
+  $("total").textContent = "前 6 项 "+sum(items.slice(0,6))+" ＋ 其余 "+sum(items.slice(6))+" = "+sum(items);
+  $("rule").textContent = {
+    clamp:"原例使用非归一化坐标，Wrap 会按 Clamp 处理。前五项和第六项都读第 0 列，值都是 4。",
+    wrap:"假设真正回绕，负列号会接到右边缘。第 −5 列对应 3067 列，取 1。原例的坐标设置不支持这种回绕。",
+    zero:"假设像上一例一样补零，前五项没有贡献。这一行使用本例的输入与权重，便于单独比较边界策略。"
+  }[mode];
+});
+</script>
+</body>
+</html>
