@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>从 8 项到 2048 项 · sortingNetworks</title>
+<style>
+:root {
+  --bg:#f0f5f5; --paper:#fff; --ink:#142f39; --muted:#4c646d; --line:#cddddd; --pale:#f2f6f7;
+  --sea:#006657; --mint:#dcf4eb; --iris:#efedff; --accent:#5140ad; --gold:#854900; --sand:#fff1d8;
+  --mono:"Cascadia Code",Consolas,"Liberation Mono",monospace;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --bg:#0c191e; --paper:#16282f; --ink:#e1eeef; --muted:#b2c8cb; --line:#36515b; --pale:#20353e;
+    --sea:#78e3c3; --mint:#124638; --accent:#c3baff; --iris:#393464; --gold:#ffcd80; --sand:#48331a;
+  }
+}
+* {box-sizing:border-box}
+body {margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 system-ui,"Microsoft YaHei","Noto Sans CJK SC",sans-serif; font-variant-numeric:tabular-nums}
+header {background:var(--paper); border-bottom:1px solid var(--line)}
+header>div, main, footer {max-width:1030px; margin:auto; padding:17px 24px}
+h1,h2,h3,p {margin:0}
+h1 {font-size:clamp(24px,3.6vw,31px); line-height:1.3; margin:4px 0}
+h2 {font-size:18px}
+h3 {font-size:16px}
+a {color:var(--sea); text-underline-offset:3px}
+code, output, .mono, b, .num {font-family:var(--mono)}
+code,output,a {overflow-wrap:anywhere}
+small,footer,.hint {font-size:13px; color:var(--muted)}
+.num {color:var(--sea); font-size:14px; font-weight:700; margin-right:10px}
+.badge {font:700 13px var(--mono); color:var(--sea); letter-spacing:.03em}
+.row,footer {display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px}
+.actions {display:flex; gap:7px; flex-wrap:wrap}
+button {font-family:inherit; line-height:1.3; font-size:14px; font-weight:600; min-height:36px; border-radius:8px; border:1px solid var(--line); background:var(--paper); color:var(--ink); padding:6px 12px; cursor:pointer; touch-action:manipulation}
+button:hover:enabled {border-color:var(--sea); box-shadow:0 0 0 1px var(--sea)}
+button[aria-pressed=true] {color:var(--sea); background:var(--mint); border-color:var(--sea)}
+
+button:disabled {cursor:default; color:var(--muted); background:var(--pale); border-color:var(--line)}
+:focus-visible {outline:3px solid var(--accent); outline-offset:3px}
+
+main {display:grid; gap:12px}
+button {min-height:39px}
+section {border:1px solid var(--line); background:var(--paper); border-radius:13px; padding:14px 18px; min-width:0}
+#steps,.keyRow,.threadRow {display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); margin:12px 0; gap:7px}
+#steps button {font:600 14px/1.5 var(--mono); padding:7px 2px}
+#steps small {display:block; font:12px/1.4 system-ui,sans-serif}
+#steps button[aria-pressed=true] small {color:inherit}
+#steps button[aria-pressed=true] {box-shadow:inset 0 -3px var(--sea)}
+.keyRow {grid-template-columns:repeat(8,minmax(0,1fr)); margin:0; gap:0}
+.item {margin:0 3px; padding:6px 1px; text-align:center; background:var(--pale); border-radius:8px; border:1px solid var(--line); line-height:1.35}
+.item strong {font:700 23px/1.3 var(--mono); display:block}
+.item span {font:13px/1.25 var(--mono); display:block}
+.item[data-active=true] {border-color:var(--sea); background:var(--mint); color:var(--sea)}
+.item[data-focus=true] {border-color:var(--accent); background:var(--iris); color:var(--accent)}
+.item[data-active=true] small,.item[data-focus=true] small {color:inherit}
+svg {display:block; width:100%; height:80px}
+path {stroke:var(--muted); stroke-width:1.5; fill:none; opacity:.38; vector-effect:non-scaling-stroke}
+path.live {stroke:var(--sea); opacity:1; stroke-width:3}
+path.focus {stroke:var(--accent); opacity:1; stroke-width:4}
+.threadRow {grid-template-columns:repeat(4,minmax(0,1fr)); margin:9px 0 13px}
+.threadRow button {line-height:1.6; font-size:14px; padding:5px 3px}
+.threadRow b {display:block; font-size:16px}
+.threadRow span {display:block; font-weight:500}
+.threadRow button[aria-pressed=true] {background:var(--iris); color:var(--accent); border-color:var(--accent)}
+#state {font:600 16px/1.5 var(--mono); color:var(--sea)}
+#formula {font:600 15px/1.6 var(--mono); color:var(--accent); display:block}
+#story {margin:4px 0}
+#commentary {font-size:14px; padding:9px 12px; background:var(--pale); border-radius:8px}
+#insight {color:var(--muted); margin-top:8px; font-size:14px}
+#next {background:var(--sea);color:var(--paper);border-color:transparent}
+#next:disabled {background:var(--pale); color:var(--muted)}
+.caption {margin:7px 0; font-size:13px; color:var(--muted)}
+#trail {display:block; color:var(--accent); font:600 15px/1.5 var(--mono)}
+label {font-size:14px; display:flex; align-items:center; gap:5px; cursor:pointer}
+input {width:18px; height:18px; accent-color:var(--accent)}
+#strides {display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:5px;margin:10px 0}
+#strides button {padding:5px 1px;font:600 14px var(--mono)}
+#strides button:first-child {border-bottom:3px solid var(--gold)}
+#merge p {margin:7px 0}
+.track {display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px}
+.track>div {text-align:center;padding:10px 3px;background:var(--pale);border-radius:8px}
+.track strong {display:block;color:var(--accent);font:700 19px/1.6 var(--mono)}
+#hop {color:var(--accent);font-size:24px}
+#launch {color:var(--sea);font-weight:600}
+.split {display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:10px 0}
+.split>div {padding:9px 12px;border-radius:9px;color:var(--sea);background:var(--mint)}
+.split>div[data-cross=true] {background:var(--sand);color:var(--gold)}
+.split output {display:block;font-weight:600}
+details {border-top:1px solid var(--line);padding-top:9px;margin-top:12px}
+summary {cursor:pointer;color:var(--sea);font-weight:600}
+.odd {display:grid;grid-template-columns:auto 1fr;gap:7px 12px;margin-top:8px;align-items:center}
+.odd code {font-size:14px}
+.odd .keyRow {gap:3px}
+.odd b {text-align:center;padding:5px 0;border-radius:5px;color:var(--sea);background:var(--mint)}
+.odd b:nth-child(even) {color:var(--accent);background:var(--iris)}
+footer {padding-top:0}
+@media(max-width:740px){
+  header>div,main,footer {padding:12px}
+  footer {padding-top:0}
+  section {padding:12px}
+  #steps {grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px}
+  #strides {grid-template-columns:repeat(6,minmax(0,1fr))}
+  .split {grid-template-columns:1fr}
+  .item {margin:0 1px}
+  .item strong {font-size:20px}
+  .item small,.item span {font-size:11px}
+  .threadRow {grid-template-columns:1fr 1fr}
+  svg {height:65px}
+  #trail,#formula {font-size:14px}
+}
+@media(max-width:420px){
+  main,header>div,footer {padding:9px}
+  main {grid-template-columns:minmax(0,1fr)}
+  section {padding:10px 8px}
+  .item {border-radius:6px}
+  .actions {gap:5px}
+  .actions button {padding:5px 10px}
+}
+</style>
+</head>
+<body>
+<header><div>
+  <div class="row"><span class="badge">02 / sortingNetworks</span><small>降序 · DIR = 0</small></div>
+  <h1>四个线程怎样排好八个数？</h1>
+  <p>紫线跟踪选中的键，绿线跟踪它的比较对象。大数字是 Key，下面的 V 是跟着键一起移动的原下标。</p>
+  <a class="hint" href="#merge">接着看 2048 项的跨块合并 ↓</a>
+</div></header>
+<main>
+  <noscript>请在浏览器中启用 JavaScript 以逐轮查看比较和交换。</noscript>
+  <section aria-label="六轮比较的输入和输出">
+    <div class="row">
+      <h2><span class="num">01</span><span id="round"></span></h2>
+      <div class="actions"><button id="reset">重置</button><button id="prev">上一轮</button><button id="next">下一轮</button></div>
+    </div>
+    <div id="steps" role="group" aria-label="选择比较轮次"></div>
+    <div class="row"><output id="state"></output><label><input id="follow" type="checkbox" checked>跟随键 8</label></div>
+    <div class="row caption"><span>比较前 · i 为本块共享内存下标</span><span>两条彩线交叉表示这对键交换</span></div>
+    <div id="before" class="keyRow"></div>
+    <svg id="paths" viewBox="0 0 800 100" aria-hidden="true" preserveAspectRatio="none"></svg>
+    <div id="after" class="keyRow"></div>
+    <div class="row caption"><span>比较后 · V 和键一起移动</span><output id="trail"></output></div>
+    <p id="insight"></p>
+  </section>
+  <section aria-labelledby="which">
+    <div class="row">
+      <h2 id="which"><span class="num">02</span>本轮各线程比较哪两个位置？</h2>
+      <small>点击线程，逐轮跟踪它负责的下标</small>
+    </div>
+    <div class="threadRow" id="threads" role="group" aria-label="选择线程"></div>
+    <div id="commentary" aria-live="polite">
+      <output id="formula"></output>
+      <p id="story"></p>
+      <p id="dir"></p>
+    </div>
+    <p class="caption">这里展示一个块里第一组 8 个数的比较。实验实际使用 512 个线程处理 128 组。原例从每组 64 项开始测试。</p>
+  </section>
+  <section id="merge" aria-labelledby="longTitle">
+    <div class="row">
+      <h2 id="longTitle"><span class="num">03</span>2048 项中，最大值怎么移到下标 0？</h2>
+      <div class="actions"><button id="earlier">上一步</button><button id="later">下一步</button></div>
+    </div>
+    <p>输入为 1 到 2048。第一次启动 <code>bitonicSortShared1</code>，两个块各排 1024 项，得到 <code>1024 … 1 | 1025 … 2048</code>。现在跟着键 2048 看接下来 11 轮合并。</p>
+    <div class="row"><small>选一个 stride，观察比较前后的下标</small><span id="launch"></span></div>
+    <div id="strides" role="group" aria-label="合并的比较步长"></div>
+    <div aria-live="polite">
+      <div class="track">
+        <div>比较前<strong id="fromIndex"></strong><small>Key 2048 · V2047</small></div>
+        <span id="hop" aria-hidden="true">→</span>
+        <div>比较后<strong id="toIndex"></strong><small>Key 2048 · V2047</small></div>
+      </div>
+      <p id="who"></p>
+      <p class="hint" id="scope"></p>
+    </div>
+    <h3>同一步长下，哪种排序还要跨过中线？</h3>
+    <p>换个观察对象，固定看全局编号为 512 的线程。中线在下标 1023 和 1024 之间，下方显示它在两种算法中各自比较的全局下标。</p>
+    <div class="split" aria-live="polite">
+      <div><h3>双调合并</h3><output id="bitPair"></output></div>
+      <div><h3>奇偶归并</h3><output id="oddPair"></output></div>
+    </div>
+    <p id="reason"></p>
+    <details>
+      <summary>回看上面 8 个数，奇偶归并怎样合并两段降序数据？</summary>
+      <p>绿色标记偶数下标，紫色标记奇数下标。先看步长 2 的结果，分颜色读，两组都已降序。</p>
+      <div class="odd" id="oddRows"></div>
+      <p>最后只比较 (1, 2)、(3, 4)、(5, 6)。注意 (3, 4) 横跨了两个四项段的分界。</p>
+    </details>
+  </section>
+</main>
+<footer>
+  <a href="bitonicSort.cu">bitonicSort.cu</a><a href="sortingNetworks_common.cuh">Comparator</a>
+  <a href="oddEvenMergeSort.cu">oddEvenMergeSort.cu</a><a href="sortingNetworks_validate.cpp">主机校验</a>
+  <a href="main.cpp">main.cpp</a><a href="../radixSortThrust/radixSortThrust.html">回顾键值对排序</a>
+</footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const put = (id,s) => { $(id).textContent=s; };
+const input=[3,7,4,2,6,8,5,1], dir=0;
+const rounds=[];
+let before=input.map((key,val)=>({key,val}));
+for (let size=2; size<=8; size<<=1) {
+  for (let stride=size>>1; stride>0; stride>>=1) {
+    const after=before.slice(), pairs=[];
+    for (let t=0; t<4; ++t) {
+      const a=2*t-(t & (stride-1)), b=a+stride;
+      const ascending=size===8 ? dir : dir ^ Number((t & (size/2))!==0);
+      const swap=Number(before[a].key>before[b].key)===ascending;
+      if (swap) [after[a],after[b]]=[before[b],before[a]];
+      pairs.push({a,b,ascending,swap});
+    }
+    rounds.push({size,stride,pairs,before,after});
+    before=after;
+  }
+}
+const summary=[
+  "先把相邻的两项一组，依次排成降、升、降、升。每四项就有了两段方向相反的有序数据。",
+  "前四项准备降序，后四项准备升序。先隔两个位置比较，四项内部还要再比一轮。",
+  "前半段 7 4 3 2 递减，后半段 1 5 6 8 递增。拼起来得到一个先降后升的双调序列。",
+  "最后一次合并统一使用 dir = 0。跨半段比较后，较大的四个数 7 5 6 8 都落在左半段。",
+  "两个半段各自继续隔两项比较。现在每个相邻二元组都已经分到了正确的两项，内部顺序还要再排。",
+  "相邻项再做一次降序比较。全块同步后各线程把结果写回，全局内存第 0 项得到键 8 和它的原下标 5。"
+];
+let page=0, tid=2;
+function makeButtons(parent,n,fn) {
+  return Array.from({length:n},(_,i)=>{
+    const el=document.createElement("button");
+    el.onclick=()=>fn(i);
+    $(parent).append(el);
+    return el;
+  });
+}
+const tabs=makeButtons("steps",rounds.length,i=>{page=i;draw();});
+tabs.forEach((el,i)=>{
+  el.innerHTML=`<small>第 ${i+1} 轮 · ${rounds[i].size} 项</small>stride ${rounds[i].stride}`;
+});
+const lanes=makeButtons("threads",4,t=>{tid=t;$("follow").checked=false;draw();});
+function draw(){
+  const r=rounds[page], {size,stride,pairs,before,after}=r;
+  const following=$("follow").checked;
+  if(following)tid=pairs.findIndex(p=>before[p.a].key===8||before[p.b].key===8);
+  const {a,b,swap,ascending}=pairs[tid];
+  const key=following?8:before[a].key;
+  const src=before.findIndex(x=>x.key===key), dst=after.findIndex(x=>x.key===key);
+  put("round",`第 ${page+1} / 6 轮`);
+  put("state",`size = ${size}　stride = ${stride}`);
+  $("prev").disabled=page===0;
+  $("next").disabled=page===5;
+  tabs.forEach((el,i)=>el.setAttribute("aria-pressed",String(page===i)));
+  lanes.forEach((el,t)=>{
+    const p=pairs[t];
+    el.setAttribute("aria-pressed",String(t===tid));
+    el.innerHTML=`<b>T${t} · (${p.a}, ${p.b})</b><span>${before[p.a].key} 和 ${before[p.b].key} · ${p.ascending?"升序":"降序"} · ${p.swap?"交换":"保留"}</span>`;
+  });
+  for (const row of ["before","after"]){
+    $(row).replaceChildren(...r[row].map((x,i)=>{
+      const cell=document.createElement("div");
+      cell.className="item";
+      cell.dataset.active=(i===a||i===b);
+      cell.dataset.focus=x.key===key;
+      cell.innerHTML=`<small>i=${i}</small><strong>${x.key}</strong><span>V${x.val}</span>`;
+      return cell;
+    }));
+  }
+  $("paths").replaceChildren();
+  const weight=i=>i===src?2:(i===a||i===b)?1:0;
+  const order=before.map((_,i)=>i).sort((x,y)=>weight(x)-weight(y));
+  for (const i of order) {
+    const to=after.indexOf(before[i]);
+    const path=document.createElementNS("http://www.w3.org/2000/svg","path");
+    const x=50+100*i,y=50+100*to;
+    path.setAttribute("d",`M${x},0 C${x},50 ${y},50 ${y},100`);
+    if(weight(i))path.classList.add(i===src?"focus":"live");
+    $("paths").append(path);
+  }
+  put("trail",`T${tid} · 键 ${key} · 下标 ${src} → ${dst}`);
+  put("insight",summary[page]);
+  put("formula",`pos = 2 × ${tid} − (${tid} & ${stride-1}) = ${a}，pos + stride = ${b}`);
+  put("story",`T${tid} 读到 (${before[a].key}, ${before[b].key})，本轮要求${ascending?"升序":"降序"}，所以${swap?"交换两个键值对":"保持原位"}。这两个位置现在是 (${after[a].key}, ${after[b].key})。`);
+  put("dir",size===8 ? "最后合并整组 8 项，所有比较直接使用 dir = 0，较大的键放在左边。" :
+    `ddd = 0 ^ ((${tid} & ${size/2}) != 0) = ${ascending}。${ascending?"翻转方向，较小的键放左边。":"沿用降序，较大的键放左边。"}`);
+}
+$("prev").onclick=()=>{if(page>0)--page;draw();};
+$("next").onclick=()=>{if(page<5)++page;draw();};
+$("reset").onclick=()=>{page=0;$("follow").checked=true;draw();};
+$("follow").onchange=draw;
+draw();
+
+// 单独跟踪输入 1…2048 中的最大值。下标用全局编号，方便对照两次启动。
+let step=0;
+const choices=makeButtons("strides",11,i=>{step=i;drawMerge();});
+choices.forEach((el,i)=>{el.textContent=1024>>i;});
+function drawPair(id,a,b) {
+  const cross=a<1024&&b>=1024;
+  $(id).parentElement.dataset.cross=cross;
+  put(id,"("+a+", "+b+") · "+(cross?"跨过中线":"同在右半段"));
+}
+function drawMerge() {
+  const stride=1024>>step, first=step===0;
+  choices.forEach((el,i)=>el.setAttribute("aria-pressed",String(step===i)));
+  $("earlier").disabled=first;
+  $("later").disabled=stride===1;
+  put("launch",first?"第 2 次启动 · bitonicMergeGlobal":"第 3 次启动 · bitonicMergeShared");
+  const left=stride-1, right=2*stride-1;
+  put("fromIndex","["+right+"]");
+  put("toIndex","["+left+"]");
+  const worker=first?"Block 3 的 T255":"Block 0 的 T"+left;
+  const other=first?1:2048-stride;
+  put("who",worker+" 比较下标 "+left+" 和 "+right+"，读到 "+other+" 和 2048。降序时较大的键放在左边，原下标 2047 跟着一起走。");
+  put("scope",first?"这一轮在全局内存中跨段交换。较大的 1024 项都进入左边，左半段仍是升序。":
+      "第三次启动中第 "+step+" / 10 轮。"+(stride===1?"全块同步后把结果写回全局内存。":"下一轮先做块内同步，继续使用这份共享内存。"));
+  // 线程 512 的步长为 1024 时，两套算法都比较 (512,1536)。
+  const pos=2*512-(512 & (stride-1));
+  drawPair("bitPair",pos,pos+stride);
+  drawPair("oddPair",first?pos:pos-stride,first?pos+stride:pos);
+  put("reason",first?"两种算法都需要跨段比较。选 512，看下一轮的分工怎样变化。":
+    "双调合并的剩余配对都在各自的半段内。奇偶归并还要比较 ("+(1024-stride)+", 1024)，所以源码保留了每轮一次的全局内存合并。");
+}
+$("earlier").onclick=()=>{if(step>0)--step;drawMerge();};
+$("later").onclick=()=>{if(step<10)++step;drawMerge();};
+drawMerge();
+
+const odd=input.slice();
+for(let size=2;size<=8;size*=2) {
+  for(let s=size/2;s>=1;s/=2) {
+    const first=s===size/2;
+    for(let t=0;t<4;t++) {
+      if(!first && (t & (size/2-1))<s)continue;
+      const pos=2*t-(t & (s-1)), a=first?pos:pos-s, b=a+s;
+      if(odd[a]<odd[b])[odd[a],odd[b]]=[odd[b],odd[a]];
+    }
+    if(size===8 || (size===4 && s===1)) {
+      const label=document.createElement("code"), row=document.createElement("div");
+      label.textContent=size===4?"两段有序":"stride "+s;
+      row.className="keyRow";
+      for(const value of odd){
+        const cell=document.createElement("b");
+        cell.textContent=value;
+        row.append(cell);
+      }
+      $("oddRows").append(label,row);
+    }
+  }
+}
+</script>
+</body>
+</html>

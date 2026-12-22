@@ -1451,7 +1451,7 @@ T400 上每个 SM 有自己的 L1，多个 SM 共用片上 L2，显卡上的 GDD
 
 用浏览器打开同目录的[离线交互图](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.html)，先选输出位置 2，看看它连到上排的哪一项。再切换“相同键交换”和“模拟重复下标”，比较两次结果中两个 1 各自对应的粒子。
 
-[radixSortThrust](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L282) 默认用无符号整数做键，`-float` 改用浮点键。默认还给每个键配一个值，[thrust::sequence](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L165) 把它们初始化为从 0 开始的原下标。值的含义由调用者决定。
+[radixSortThrust](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L286) 默认用无符号整数做键，`-float` 改用浮点键。默认还给每个键配一个值，[thrust::sequence](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L165) 把它们初始化为从 0 开始的原下标。值的含义由调用者决定。
 
 原程序用随机数。临时副本固定 6 个输入，T400 的键值对模式得到下表。按列看，每个键和它的原下标一起移动。
 
@@ -1462,9 +1462,9 @@ T400 上每个 SM 有自己的 L1，多个 SM 共用片上 L2，显卡上的 GDD
 | 输出键 | 0 | 1 | 1 | 2 | 3 | 3 |
 | 输出值 | 5 | 1 | 4 | 3 | 0 | 2 |
 
-[sort_by_key](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L222) 按键升序排列，同时重排值。键的起点和尾后位置已经确定长度，值只需给起点。输出值 `h_values[2] = 4` 表示新位置 2 的键来自原位置 4。传 `-keysonly` 则调用 [sort](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L220)，只留下有序键。两个 1 来源不同，若要求它们保留原先的相对次序，使用 [stable_sort_by_key](https://github.com/NVIDIA/cccl/blob/v3.2.0/thrust/thrust/sort.h)。
+[sort_by_key](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L226) 按键升序排列，同时重排值。键的起点和尾后位置已经确定长度，值只需给起点。输出值 `h_values[2] = 4` 表示新位置 2 的键来自原位置 4。传 `-keysonly` 则调用 [sort](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L224)，只留下有序键。两个 1 来源不同，若要求它们保留原先的相对次序，使用 [stable_sort_by_key](https://github.com/NVIDIA/cccl/blob/v3.2.0/thrust/thrust/sort.h)。
 
-每轮在[开始计时前](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L180)从主机恢复输入。当前 CUDA 13.2 的 [Thrust CUDA 实现](https://github.com/NVIDIA/cccl/blob/v3.2.0/thrust/thrust/system/cuda/detail/sort.h) 对本例的数值键和默认比较方式选用 CUB 的基数排序。`-keybits` 在样例中只参与参数检查和打印，没有传到排序调用。最后的 [is_sorted](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L259) 只检查键有序。若要校验原下标，还要确认它们构成 0 到 n−1 的排列，且每项满足 `h_keysSorted[j] == h_keys[h_values[j]]`。
+每轮在[开始计时前](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L180)从主机恢复输入。当前 CUDA 13.2 的 [Thrust CUDA 实现](https://github.com/NVIDIA/cccl/blob/v3.2.0/thrust/thrust/system/cuda/detail/sort.h) 对本例的数值键和默认比较方式选用 CUB 的基数排序。`-keybits` 在样例中只参与参数检查和打印，没有传到排序调用。最后的 [is_sorted](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L263) 只检查键有序。若要校验原下标，还要确认它们构成 0 到 n−1 的排列，且每项满足 `h_keysSorted[j] == h_keys[h_values[j]]`。
 
 在粒子系统中，[calcHashD](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L158) 写出网格编号和粒子原下标，[sortParticles](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L225) 按网格编号排序。代入上表，[后续重排核函数](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L226)的全局线程 2 读取 `gridParticleIndex[2] = 4`，把 `oldPos[4]` 和 `oldVel[4]` 分别写到 `sortedPos[2]` 和 `sortedVel[2]`。相同网格的粒子因此连续存放。
 
@@ -1472,4 +1472,80 @@ T400 上每个 SM 有自己的 L1，多个 SM 共用片上 L2，显卡上的 GDD
 
 **为什么只验有序会漏错**　把输出下标的第 2 项从 4 改成 1，数组变为 `[5, 1, 1, 3, 0, 2]`。键仍然有序，两个位置查到的原键也都是 1，但 P1 用了两次，P4 丢失。临时副本复现了原版仍打印 `Test passed`。[独立修复 PR #488](https://github.com/NVIDIA/cuda-samples/pull/488) 在计时结束后检查下标范围、重复和键值对应关系，并让校验失败反映到进程退出码。学习分支保留原始逻辑。
 
-**基数排序怎样用到直方图和前缀和**　[四个数的算例](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L211)每轮只看一位。输入 `[3, 1, 2, 0]` 按低位分桶，两桶计数为 `[2, 2]`，排他前缀和为 `[0, 2]`，所以两桶分别从位置 0 和 2 开始写。保持桶内次序得到 `[2, 0, 3, 1]`。第二轮按高位稳定分桶，得到 `[0, 1, 2, 3]`。这个推演只说明分桶原理，实际实现可以每轮处理多位。
+**基数排序怎样用到直方图和前缀和**　[四个数的算例](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L215)每轮只看一位。输入 `[3, 1, 2, 0]` 按低位分桶，两桶计数为 `[2, 2]`，排他前缀和为 `[0, 2]`，所以两桶分别从位置 0 和 2 开始写。保持桶内次序得到 `[2, 0, 3, 1]`。第二轮按高位稳定分桶，得到 `[0, 1, 2, 3]`。这个推演只说明分桶原理，实际实现可以每轮处理多位。
+
+## 双调排序中八项怎样合并
+
+[当前目标](../cpp/2_Concepts_and_Techniques/sortingNetworks/CMakeLists.txt#L22)编译了双调排序，`oddEvenMergeSort.cu` 是另一个实现。[main](../cpp/2_Concepts_and_Techniques/sortingNetworks/main.cpp#L127) 固定总数 1048576，每次改变独立排序的数组长度。首轮长度为 64，总共 16384 组。[短数组分支](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L352)用 1024 个块，每块 512 个线程把 1024 个键值对装入共享内存，块内独立排 16 组。两份 uint 数组共用 8 KiB。
+
+[离线交互图](../cpp/2_Concepts_and_Techniques/sortingNetworks/sortingNetworks.html)采用独立实验的 8 项输入，每块装满 128 组。块 0 的 T2 在[加载时](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L66)取 2 和 514。[比较时](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L98)重新计算下标，第一组用 T0～T3 各管一对。给定长度和方向，每轮配对都预先确定，数据只影响是否交换。[Comparator](../cpp/2_Concepts_and_Techniques/sortingNetworks/sortingNetworks_common.cuh#L60) 在 `dir = 0` 时把较大键放左边，在 `dir = 1` 时把较小键放左边。值始终跟着自己的键移动。
+
+输入键为 `3 7 4 2 6 8 5 1`，值为原下标 `0 1 2 3 4 5 6 7`。每轮开始前的块同步保护前一轮写入。例如 T3 第一轮将键 1 写到位置 6，T2 第二轮要从这个位置读取。下表来自临时副本的逐轮记录。
+
+| 轮次 | 合并长度 | 步长 | 本轮结束后的键 | 键 8 的去向 |
+| ---: | ---: | ---: | --- | --- |
+| 1 | 2 | 1 | `7 3 2 4 8 6 1 5` | T2 把 8 从 5 移到 4 |
+| 2 | 4 | 2 | `7 4 2 3 1 5 8 6` | T2 把 8 从 4 移到 6 |
+| 3 | 4 | 1 | `7 4 3 2 1 5 6 8` | T3 把 8 从 6 移到 7 |
+| 4 | 8 | 4 | `7 5 6 8 1 4 3 2` | T3 把 8 从 7 移到 3 |
+| 5 | 8 | 2 | `7 8 6 5 3 4 1 2` | T1 把 8 从 3 移到 1 |
+| 6 | 8 | 1 | `8 7 6 5 4 3 2 1` | T0 把 8 从 1 移到 0 |
+
+第三轮结束时左半段递减，右半段递增。这样的双调序列可以先隔半段配对，让较大的四个数全部进入左侧，再各自递归合并。[原例推荐的双调合并图解](https://hwlang.de/algorithmen/sortieren/bitonic/bitonicen.htm)给出了这个性质的证明。[最后合并](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L116)直接用 `dir`，不再切换方向。输出的原下标依次为 `5 1 4 6 2 0 3 7`。
+
+相等键在降序比较时也可能交换，因为 `(keyA > keyB) == 0` 成立。[主机校验](../cpp/2_Concepts_and_Techniques/sortingNetworks/sortingNetworks_validate.cpp#L131)单独报告相等键是否维持原来的相对次序，因此键值匹配通过时仍可显示 `NOT stable`。
+
+## 从全局内存合并切回共享内存
+
+能不能让一个块在共享内存中做完剩下的比较，要看它需要的数据是否都在自己负责的那一段里。[双调排序长数组分支](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L374)把每段定为 1024 项。[交互图第 03 节](../cpp/2_Concepts_and_Techniques/sortingNetworks/sortingNetworks.html#merge)可以切换 11 个步长。
+
+[原例](../cpp/2_Concepts_and_Techniques/sortingNetworks/main.cpp#L127)在 `arrayLength = 2048` 时一次处理 `1048576 / 2048 = 512` 个独立数组。下面是单独在 T400 上跟踪的一组，`batchSize = 1`，输入键从 1 到 2048，值从 0 到 2047，按降序排。竖线在下标 1023 和 1024 之间。
+
+| 启动的核函数 | 块数 × 每块线程数 | 这一阶段结束后的键 |
+| --- | --- | --- |
+| [bitonicSortShared1](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L179) | 2 × 512 | `1024 … 1  ｜ 1025 … 2048` |
+| [bitonicMergeGlobal](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L213) | 4 × 256 | `1025 … 2048 ｜ 1024 … 1` |
+| [bitonicMergeShared](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L293) | 2 × 512 | `2048 … 1025 ｜ 1024 … 1` |
+
+1. 第一阶段用 `blockIdx.x & 1` 让偶数块降序、奇数块升序。两个块都把自己的结果写回全局内存。三次启动在同一条流里依次执行，下一次启动的块从全局内存重新取数。块内的 `cg::sync(cta)` 只管当前块。
+2. 第二阶段的 `stride = 1024`。块 3 的 T255 算出全局编号 `g = 3 × 256 + 255 = 1023`，`pos = 2 × 1023 - (1023 & 1023) = 1023`。下标 1023 和 2047 上的两对数据是 `(1, 0)`、`(2048, 2047)`。交换后大的一对在 1023。此时前后两段已经分到各自该有的键，前半段还要调整次序。每一对位置在这一轮只由一个线程读写，所以目标数组也可以用作这一轮的输入。
+3. 第三阶段从 `stride = 512` 开始。块 0 的 T511 比较下标 511、1023，读到 1536、2048，将 2048 放在 511。下一轮 T255 要读取 511，先用块同步等上一轮写完。键 2048 从原下标开始走过 `2047 → 1023 → 511 → 255 → 127 → 63 → 31 → 15 → 7 → 3 → 1 → 0`，值始终为 2047。核函数内的循环做完了 512 到 1 的十轮，所以主机端[直接 break](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L389)，退出当前合并长度的步长循环。
+
+### 奇偶归并为什么一直跨段
+
+[奇偶归并](../cpp/2_Concepts_and_Techniques/sortingNetworks/oddEvenMergeSort.cu#L86)的奇偶指下标。仍以 `3 7 4 2 6 8 5 1` 为例，两个四项段都先排成降序。取临时副本中块 0 的第一组，最后三轮如下。
+
+| 步长 | 实际比较的下标 | 结果 |
+| ---: | --- | --- |
+| 准备好两段 | 各自降序 | `7 4 3 2 ｜ 8 6 5 1` |
+| 4 | (0,4) (1,5) (2,6) (3,7) | `8 6 5 2 ｜ 7 4 3 1` |
+| 2 | (2,4) (3,5) | `8 6 7 4 ｜ 5 2 3 1` |
+| 1 | (1,2) (3,4) (5,6) | `8 7 6 5 ｜ 4 3 2 1` |
+
+步长 2 结束后，偶数下标依次是 `8 7 5 3`，奇数下标依次是 `6 4 2 1`。两组内部各自有序，交错的位置还要比较。例如 T2 在 `size = 8` 时保存 `offset = 2 & 3 = 2`。步长为 2 时 `pos = 4`，比较 (2,4)。步长为 1 时仍有 `pos = 4`，比较 (3,4)。未满足 `offset >= stride` 的线程跳过比较，仍要参与块同步。
+
+放大到 2048 项，看看[全局编号 512](../cpp/2_Concepts_and_Techniques/sortingNetworks/oddEvenMergeSort.cu#L137)。当步长小于 1024 时，`offset = 512`，`pos = 1024`，比较 `(1024 - stride, 1024)`。哪怕步长只剩 1，仍有 (1023,1024) 跨过中线。这份[奇偶归并实现](../cpp/2_Concepts_and_Techniques/sortingNetworks/oddEvenMergeSort.cu#L217)预排一次，再分 11 次启动合并。双调排序在相同长度下总共启动 3 次。这是由循环推算的启动次数，耗时还要另测。
+
+### 结果校验看什么
+
+[validateSortedKeys](../cpp/2_Concepts_and_Techniques/sortingNetworks/sortingNetworks_validate.cpp#L65) 对每个数组检查键的范围、各个键出现的次数和顺序。[validateValues](../cpp/2_Concepts_and_Techniques/sortingNetworks/sortingNetworks_validate.cpp#L140) 检查 `resKey[j] == srcKey[resVal[j]]`。原下标是整批的全局下标，所以切换数组时只移动两个结果指针，源数组基址保持不变。例如本次第一项满足 `2048 == srcKey[2047]`。相等键的原下标逆序会触发 `NOT stable`，函数仍只返回 `correctFlag`。[main](../cpp/2_Concepts_and_Techniques/sortingNetworks/main.cpp#L172) 汇总键的校验与对应关系的校验。
+
+键值对应也有局限。输入 `[5,3,5,8]`，若降序结果的键为 `[8,5,5,3]`、原下标为 `[3,0,0,1]`，两个 5 都能回查到正确的键，但下标 0 被用两次，下标 2 丢失。严格检查时要先确认下标属于当前组，再确认每个原下标恰好出现一次。
+
+## 实际排序怎么选
+
+先确定哪些数据应该一起排。举例用同样的 1048576 项，整体排序需要从头到尾有序。若业务规定每 32 项独立排序，则有 32768 个独立数组，每块可以装 32 组。这时要保住组的边界。
+
+| 需求 | 可以先试的做法 | 关键原因 |
+| --- | --- | --- |
+| 整批整数键或浮点键，按普通升序排列并保留原下标 | [thrust::sort_by_key](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L226) | 本例的 Thrust CUDA 后端选择 CUB 基数排序，值随键重排。 |
+| 通过自定义比较器决定次序 | 传入所需的比较器 | 此版本对不符合基数排序条件的类型组合走归并排序分支。 |
+| 大量独立、定长的小数组 | 评估[双调排序](../cpp/2_Concepts_and_Techniques/sortingNetworks/main.cpp#L58) | 每轮配对预先确定，多个短数组可以放在同一块的共享内存中，内部完成多轮比较后才写回。 |
+
+[Thrust 3.2 的 CUDA 后端](https://github.com/NVIDIA/cccl/blob/v3.2.0/thrust/thrust/system/cuda/detail/sort.h#L283)在 `can_use_primitive_sort` 中检查键和比较器的类型。即使自定义比较器内部只写了 `a < b`，它的类型也可能与库识别的 `less` 不同。[调用处的注释](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L210)解释了这种区别。接口没有承诺固定的底层算法，比较性能时应固定相同的分组要求和输入规模。
+
+### 长度检查为何漏掉计数错误
+
+[factorRadix2](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L321) 要把非零长度拆成 `奇数 × 2^指数`。以 2048 为例，右移 11 次得到 1，函数应返回 1 并写回 11。[原例](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L328)写成 `*log2L++`，后缀递增先结合，相当于 `*(log2L++)`，指针移动而计数仍为 0。调用者只传入一个局部整数的地址，多次递增还会使指针运算越界。
+
+[双调入口](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L344)和[奇偶归并入口](../cpp/2_Concepts_and_Techniques/sortingNetworks/oddEvenMergeSort.cu#L201)只检查返回的余因子，所以排序测试可能全部通过。[独立修复 PR #490](https://github.com/NVIDIA/cuda-samples/pull/490) 用 `(*log2L)++` 增加所指整数。对照测试专门传入 33 个整数的缓冲区使原实现的指针移动保持在数组内，同时核对返回值和第一个整数。学习分支保留原代码。

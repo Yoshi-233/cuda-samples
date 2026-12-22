@@ -207,6 +207,10 @@ template <typename T, bool floatKeys> bool testSort(int argc, char **argv)
          * 为什么文件名里有 RadixSort？在本机 CUDA 13.2 的 Thrust 3.2 中，这两种数值键配上默认比较器，
          * CUDA 后端的 smart_sort 会选 CUB 的 DeviceRadixSort，分别用 SortKeys 和 SortPairs。
          * 可以沿 Toolkit 的 include/cccl/thrust/system/cuda/detail/sort.h 继续读。换类型或比较器可能换算法。
+         * 具体看 can_use_primitive_sort 对键类型和比较器类型的判断。若传入自定义比较对象，
+         * 即使内部写的仍是 a < b，只要类型不在它识别的范围内，这个版本也会走归并排序分支。
+         * 对照 ../sortingNetworks/bitonicSort.cu，那里明确指定双调网络，把很多定长短数组分开排。
+         * 这里一次 sort_by_key 对整个迭代器范围排序，库无法自行推断哪些位置是业务上的分组边界。
          *
          * 回忆 histogram 和 scan。用另一个 4 项算例，每轮只取一个二进制位，先看低位，再看高位。
          *   原始顺序         3  1  2  0    二进制 11 01 10 00

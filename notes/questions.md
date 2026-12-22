@@ -796,10 +796,35 @@ x = 18 × 32 + 21 = 597，y = 8 + 2 = 10。行 0～7 的和 4784 留在 `stepSum
 
 </details>
 
+## 双调排序中线程负责哪两个位置
+
+块 0 的 T2 从全局内存加载了哪两项？当 `arrayLength = 8` 时，同一线程在 `stride = 1、2、4` 各比较哪两个共享内存下标？为什么改变步长前需要全块同步？
+
+<details>
+<summary>把加载时的下标和比较时的下标分开计算</summary>
+
+T2 先搬下标 2、514。比较时用 `pos = 4 - (2 & (stride - 1))`，三种步长分别对应 (4, 5)、(4, 6)、(2, 6)。例如第一轮 T3 写入位置 6，第二轮 T2 读取这个位置，需要等上一轮写完。[回看六轮结果](knowledge.md#双调排序中八项怎样合并)
+
+</details>
+
+## 步长只剩一时还会跨段吗
+
+降序排 2048 项，分界在下标 1023 和 1024 之间。把步长缩到 1，看全局编号 512 的线程。[双调合并](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L272)和[奇偶归并](../cpp/2_Concepts_and_Techniques/sortingNetworks/oddEvenMergeSort.cu#L137)各自比较哪一对？为什么前者能把最后十轮合在一次启动里？
+
+<details>
+<summary>先试着画出中线，再核对下标</summary>
+
+双调合并每块 512 个线程，全局编号 512 是块 1 的 T0。共享内存下标 (0,1) 加上块起点 1024，得到 (1024,1025)。步长从 512 降到 1 的所有配对都在各自的 1024 项内，块内同步就够了。
+
+奇偶归并的全局合并每块 256 个线程，编号 512 是块 2 的 T0。此时 `offset = 512`，`pos = 1024`，比较 `pos - 1` 和 `pos`，正好是 (1023,1024)。[切换步长看边界](../cpp/2_Concepts_and_Techniques/sortingNetworks/sortingNetworks.html#merge) · [回看 8 项的 (3,4)](knowledge.md#奇偶归并为什么一直跨段)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
 | --- | --- |
+| 实际 CUDA 排序常用双调吗？一个大数组和很多组短数组分别怎么选？ | [基数排序、归并排序与双调排序的适用场景](knowledge.md#实际排序怎么选) |
 | `__threadfence()` 和 Arm 的 DMB、DSB 有什么相似之处？能推断两次写入分别停在 L1、L2 吗？ | [访存顺序与缓存位置](knowledge.md#访存顺序与缓存位置) |
 | 同一个线程先后读写 Bank 0 会冲突吗？不同 warp 访问同一个 Bank 会排队吗？ | [按一次请求判断 Bank Conflict](knowledge.md#按一次请求判断-bank-conflict) |
 | 输入是 1、2、3… 吗？为什么 lane 31 写入 32？ | [原例全 1 的输入和块内扫描结果](knowledge.md#从块内的-38-到全局的-294) |
