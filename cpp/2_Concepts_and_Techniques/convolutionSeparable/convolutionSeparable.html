@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>convolutionSeparable · 两次卷积与共享内存布局</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--bg:#f0f4f8;--ink:#162f45;--muted:#465f75;--line:#c5d2df;
+  --blue:#14599e;--sheet:#e4effe;--green:#006249;--in:#d8f4ea;--red:#a3380f;--out:#ffebdc}
+@media(prefers-color-scheme:dark){
+  :root{--paper:#152738;--bg:#0d1926;--ink:#e4f1fe;--muted:#b2c9da;--line:#39546c;
+    --blue:#94c9ff;--sheet:#1b3a59;--green:#87e2c5;--in:#103d34;--red:#ffb892;--out:#542d22}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1060px;margin:auto;padding:24px 20px}
+header,.line,nav,footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+header,.line,footer{justify-content:space-between}
+header,.small,footer,small{font-size:14px;color:var(--muted)}
+a{color:var(--blue);text-underline-offset:4px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,3vw,30px);letter-spacing:.02em;margin:10px 0 2px}
+h2{font-size:18px}
+code,output,.step,.term,.label,.track b,input{font:600 15px/1.6 Consolas,monospace;font-variant-numeric:tabular-nums}
+button,input{color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:8px}
+button{cursor:pointer;font:inherit;font-size:14px;padding:6px 12px}
+button:hover,button:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+button[aria-pressed=true]{color:var(--paper);background:var(--blue);border-color:var(--blue)}
+nav{margin:16px 0;gap:6px}
+label{font-size:15px}
+input{width:84px;padding:4px 6px;margin-right:5px}
+section{border-radius:16px;padding:16px;background:var(--paper);border:1px solid var(--line);margin:12px 0}
+.n{font-size:14px;color:var(--blue);margin-right:10px}
+.steps,.terms,.track{display:grid;gap:4px;margin:12px 0}
+.steps{grid-template-columns:repeat(8,minmax(0,1fr))}
+.step{padding:4px 0}
+.step span,.term span,.label span{display:block}
+.step span:first-child{font-size:13px;font-weight:400}
+.step span:last-child{font-size:17px}
+.track{position:relative;grid-template-columns:repeat(10,minmax(0,1fr));gap:0;padding-bottom:9px}
+.track b{font-size:14px;font-weight:500;background:var(--sheet);color:var(--blue);padding:6px 0;text-align:center;border-right:1px solid var(--paper)}
+.track .halo,.pad{background:var(--out);color:var(--red)}
+.track b:first-child{border-radius:7px 0 0 7px}
+.track b:last-of-type{border-radius:0 7px 7px 0;border:0}
+#window{position:absolute;bottom:0;width:10.625%;height:6px;border-radius:4px;background:var(--green)}
+#pointer{position:absolute;height:12px;width:3px;bottom:-3px;background:var(--ink)}
+.terms{grid-template-columns:64px repeat(17,minmax(0,1fr))}
+.term,.label{border-radius:6px;font-size:14px;text-align:center;padding:3px 0}
+.term span:first-child,.label{color:var(--muted)}
+.term span:nth-child(3){font-weight:400}
+.term span:last-child{border-top:1px solid var(--line);margin:3px 0 0;padding-top:3px}
+.term.center{background:var(--in);color:var(--green);border-color:var(--green)}
+.term[aria-pressed=true] span:first-child{color:var(--paper)}
+.term[aria-pressed=true]{background:var(--blue);color:var(--paper);border-color:var(--blue)}
+.label{text-align:left;font-weight:400;border:1px solid transparent}
+.label span:last-child{padding-top:7px}
+.label.second{display:none}
+.trace{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.trace div{padding:10px 12px;border-radius:9px;background:var(--bg)}
+.trace code{display:block;overflow-wrap:anywhere}
+.sum{margin-top:12px;padding:10px 12px;background:var(--in);color:var(--green);border-radius:9px}
+.sum output{font-size:17px}
+footer{margin:14px 0 0}
+@media(max-width:820px){
+  .terms{grid-template-columns:56px repeat(9,minmax(0,1fr))}
+  .label.second{display:block}
+  .track b{font-size:12px}
+}
+@media(max-width:600px){
+  main{padding:12px 9px}
+  body{font-size:15px}
+  section{padding:12px 10px}
+  h2{font-size:17px}
+  .trace{grid-template-columns:1fr}
+  .steps{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .track b{font-size:11px}
+  .terms{gap:2px;grid-template-columns:45px repeat(9,minmax(0,1fr))}
+  .term,.label{font-size:clamp(10px,3.2vw,14px)}
+  .sum output,code{font-size:14px}
+  button{padding:6px 8px}
+}
+.modes{display:flex;gap:6px;margin:14px 0}
+#row,#column{scroll-margin-top:160px}
+.modes a{flex:1;text-align:center;background:var(--paper);font-weight:600;text-decoration:none;
+  border:1px solid var(--line);border-radius:10px;padding:8px 4px;font-size:15px}
+.modes a[aria-current=page]{background:var(--blue);color:var(--paper);border-color:var(--blue)}
+.panels{display:grid;grid-template-columns:minmax(0,43fr) minmax(0,57fr);gap:12px}
+.panels section{margin:0}
+.vHead,.vTerm{display:grid;grid-template-columns:1fr 1fr 1.2fr 1fr 1.3fr;text-align:right;align-items:center}
+.vHead{padding:0 10px 5px;margin-top:10px;font-size:13px}
+.vTerm{width:100%;border-radius:6px;font:600 14px/1.45 Consolas,monospace;padding:4px 9px;
+  border-color:transparent;margin-bottom:1px}
+.vTerm:nth-child(odd){background:var(--bg)}
+.vTerm.center:not([aria-pressed=true]){background:var(--in);color:var(--green)}
+.vTerm[aria-pressed=true]{background:var(--blue);color:var(--paper)}
+.vData{border-radius:10px;background:var(--bg);padding:10px 12px;margin:10px 0;font-size:15px}
+.vData code{display:block;overflow-wrap:anywhere;color:var(--blue);margin:3px 0}
+#vParts{color:var(--green)}
+#vSummary{font-size:15px}
+.strides{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:9px 0}
+.strides button,#focusPixel{padding:6px 3px;font-size:14px}
+#lanes{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px;margin:10px 0}
+.lane{font:600 16px/1.4 Consolas,monospace;border-radius:6px;padding:2px 0;
+  color:var(--green);background:var(--in);border-color:transparent}
+.lane:nth-child(n+17):nth-child(-n+24){margin-top:5px}
+.lane span{display:block}
+.lane span:first-child{font-size:12px;font-weight:400}
+.lane.clash{background:var(--out);color:var(--red)}
+.lane.clash span:last-child::after{content:"*";color:var(--red)}
+.lane[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--blue);border-color:var(--blue);color:var(--blue);background:var(--sheet)}
+@media(max-width:840px){
+  .panels{grid-template-columns:minmax(0,1fr)}
+  .modes a{font-size:13px}
+}
+@media(max-width:400px){
+  .vTerm{font-size:13px}
+  .lane{font-size:14px}
+  #lanes{gap:3px}
+  .strides button{font-size:13px}
+}
+</style>
+</head>
+<body>
+<main>
+<header><b>CUDA Samples　/　convolutionSeparable</b><a href="convolutionSeparable.cu">打开 CUDA 源码</a></header>
+<nav class="modes" aria-label="切换卷积方向">
+<a href="#row">横向卷积 · 第 132 行</a>
+<a href="#column">纵向卷积 · 第 782 列</a>
+</nav>
+<div id="row">
+<h1>一个线程算哪八个点？</h1>
+<p>固定在第 132 行，选一个输出列 x。外层 i 选输出，内层 j 选这个输出要用的邻居。下标从 0 开始。</p>
+<nav aria-label="选择输出列">
+<label>输出列 x　<input id="x" type="number" min="0" max="3071" step="1" value="782"></label>
+<button data-x="3">左边界 3</button><button data-x="771">借左侧 771</button>
+<button data-x="782">课堂例子 782</button><button data-x="894">借右侧 894</button>
+<button data-x="3070">右边界 3070</button>
+</nav>
+<section>
+<div class="line"><h2><span class="n">01</span>同一线程的 8 个输出</h2><code id="owner"></code></div>
+<div class="steps" id="steps" role="group" aria-label="选择外层循环 i"></div>
+<p id="explain"></p>
+</section>
+<section>
+<div class="line"><h2><span class="n">02</span>共享内存里的 160 个位置</h2><code id="range"></code></div>
+<p class="small">下面每格标出一组 16 个输入的起始列。橙色是左右额外搬入的两组，蓝色对应本块的输出区。</p>
+<div class="track" id="track" aria-hidden="true"><div id="window"></div><div id="pointer"></div></div>
+<p id="where"></p>
+</section>
+<section>
+<div class="line"><h2><span class="n">03</span>点击一项，看哪个线程搬了它</h2><code id="span"></code></div>
+<p class="small">输入从左向右读，权重按 c_Kernel[8 − j] 从后往前取。浅绿色标记中心，蓝色标记当前项，橙色表示图外补零。</p>
+<div id="terms" class="terms" role="group" aria-label="选择内层循环 j"></div>
+<div aria-live="polite" aria-atomic="true">
+<div class="trace">
+<div><small id="writer"></small><code id="load"></code></div>
+<div><small id="reader"></small><code id="multiply"></code></div>
+</div>
+<div class="line sum"><span id="parts"></span><output id="result"></output></div>
+</div>
+</section>
+<footer><span>输入与权重来自本次示例运行。横向卷积把结果写到 d_Buffer，接着沿列取数。</span>
+<a href="../../../notes/knowledge.md#一个线程怎样算八个输出">复习笔记</a></footer>
+</div>
+<div id="column" hidden>
+<h1>共享内存多一格，冲突少多少？</h1>
+<p>沿中间图第 782 列向下算。先看块 (48, 2) 中的线程 (14, 4) 怎么读 17 个数，再看它所在的 warp 如何执行其中一次读取。</p>
+<section>
+<div class="line"><h2><span class="n">01</span>每轮下移 8 行，选一个输出行 y</h2><code>baseY = 124　pitch = 3072</code></div>
+<div id="vSteps" class="steps" role="group" aria-label="纵向循环 i"></div>
+<div class="line"><span id="vRange"></span><code id="vCenter"></code></div>
+</section>
+<div class="panels">
+<section>
+<h2><span class="n">02</span>选一项，看数据从哪来</h2>
+<div class="vHead small" aria-hidden="true"><span>偏移 j</span><span>行 y</span><span>中间值</span><span>权重</span><span>乘积</span></div>
+<div id="vTerms" role="group" aria-label="纵向卷积的 17 项乘加"></div>
+<div class="sum" aria-live="polite">
+<p class="small" id="vParts"></p><output id="vResult"></output>
+</div>
+</section>
+<section>
+<h2><span class="n">03</span>一条指令，32 个线程</h2>
+<div class="vData">
+<p id="vWriter"></p><code id="vAddress"></code>
+<p id="vReader"></p>
+</div>
+<div class="line"><b>共享内存第二维</b><code id="vIndex"></code></div>
+<div class="strides" role="group" aria-label="选择共享内存第二维">
+<button data-stride="80">80　不补</button>
+<button data-stride="81">81　原例</button>
+<button data-stride="82">82　实验</button>
+</div>
+<p class="small">每格上方是 lane，下方是 bank。前 16 格属于 ty = 4，后 16 格属于 ty = 5。橙色星号标出冲突，蓝框标出选中的线程。</p>
+<div id="lanes" role="group" aria-label="按 lane 选择线程"></div>
+<div class="line"><strong id="vSummary"></strong><button id="focusPixel">定位线程 (14, 4)</button></div>
+<div class="vData" aria-live="polite">
+<p id="vLane"></p><code id="vFormula"></code><p id="vPeers"></p>
+</div>
+<p class="small">按每个线程读取一个 float 推算，以数组起点为 bank 0。换布局只改变地址间隔，17 个乘积不变。</p>
+</section>
+</div>
+<footer><span>中间值来自原例在 T400 上的回读。80 与 82 是对照实验，原程序使用 81。</span>
+<a href="../../../notes/knowledge.md#多出一格怎样改变访问的存储体">复习笔记</a></footer>
+</div>
+</main>
+<script>
+"use strict";
+// 记录 main.cpp 按 srand(200) 顺序生成的权重和输入。每个十六进制字符表示一项 0～15 的输入。
+// 只保存 y=132 这一行，换一套 C 标准库时 rand() 的序列可能不同。
+const weights = [11,0,4,10,9,14,6,14,15,7,10,11,15,2,2,14,9];
+const row = Array.from(
+  "0d3e59378c5c925fa5f38a0b5e9938f4532ac514270b96a3b97337e8682901d5400151578622cc575ca9491a1331516916a680e06022d89243b8cd2d06e575f8" +
+  "b9e39c4fd61aeac3e8ba5e8546bbba3731adeecb5e538166921e0944fffb922c3c91b6c0413c3a3cc4bcdf0cef7719346d6132174437e63aae67d64b5b2656bb" +
+  "31c63dd710e072a1019e7d9d8c3d2e85f4b318a3893fbd1bea96733ff6d15564a17b92e1b116f21dcb33e62ddfe2546f5eae09fba019227eda1b148e3608a67f" +
+  "42d4bdf5d0f036e000c144f7bf05675a92f4feadf9d2fb2fbe1f307e0736e808bfcae67df4fe01eb0fb3f21f9457d6f85c232a02ef0e1ea1d54d75c0927687ed" +
+  "3115b17918826234771ecde5f5c7ca5fb6567c0848abadf140f0dd6d224fc9e8f3e70ef46af07e1ce0ccd2904df17d9617d16d5c75de3ea2f7ec97ce4bfb982a" +
+  "ffb5c0235f29dcbc399d05b41a0a22411f7ef91583e509232b020b6156b78f9ae08e9931d16da80c31e4c452b19302df25dbf0cc139bb97fa5379894928a5597" +
+  "b63a6f672f2e89d3e0a783c254ca9524b5e144873a5c32f1298ac4c188c2de68359791edb39e58f7182dcee57a748ddb263c8193522aa12b948626b912e9fb52" +
+  "18e997de9f930beaf601cbbdd97c4ce54cfd3cccb5fb0d5f35000bdd44a808e45d289e5434f32525a25be38272b8b9c06e8fcd3f222474927fd525798213be31" +
+  "cb09938b6bfdf8f67cb9233a54d1202fb38460fcbeab791e6d880b25ff62f91ac9f29ef5d9042128ea0e52451a7038bf1a2a81f5af9c1c5f65ec8219c8a005f1" +
+  "f1b72bdca69b2eb9395bb657ef7e47f38aab5770e0b0e692feda422219050f89a34fabf8cb9a12c11ab5cd8e78378c02f419012ccb6dd3eeda497c7e4b6c76e6" +
+  "b0fb117dcdaa098d3c7a8e9d9f90586086b9726400e096ec357b308df2d4a452a0b13153133ba17d6e8ae17d342d87f27a4ab9dcd1772f49dc3cda90ebd72c9a" +
+  "6d4172e435b54fe2b1e9b79a37153afa84bf6939fee3dd58e31abb4e2535f3f77b6d496374741cd00eab9e9b3c12f0a6b030a931ea6f73f7192b7b6a77d787d3" +
+  "7131a7381988c7fd1188cf3460be782e9504c3cec468c65d7e54d883832fb4e59e96154daa560a3888c514997b92f77850e66230d86d295b110259cc45f3c6c1" +
+  "7a7ddada2374cdfde0049c0e1f1d6ded85a5f7f1a6563532536ef6c06edcbb93038fa704e6a1bd3019e00b169e24ab8ae0a88ac6067b3bb44a5456ae4c2e7a95" +
+  "b3d3d99ef093b570fc442f27b453fe8a16dff6df6622b92a66e850f155443ce52b4211177393cbd22cb7ca81fc53938becdfde74107ec50e1b5d6ef5a48380f6" +
+  "cc69bdecd5a9ab7b6d9cb825ca94b8b7411fefcb465f1ca89344b6a813ccb73f84f63b28177331bd5f106b87e539c695b8be3d644d78f25426482df022ae8333" +
+  "bf2ec8216a95ce9e4d66a57c71b04e3fd5daefb494962246fbda046851890b8d157f423e6c48e8fd3c740ec5f4eff6d0b4ff72dde16ca5ad1111fd6f14e1ab15" +
+  "014732423aedf8b0ac19a78bb7c52ea2ff921e448328bd859af317fdeb219d38cdbdbf1323be043ae2dfacc88f91cda8a5554687a45a8846b255e2d6178d425e" +
+  "7a3b0b2af75709dbb30a5d064838a86129d25fd472c7b927c211f174aac42364c37124696201b2884994b185b49e7f242955dbe3df591d167aa2b277605e0722" +
+  "177e362057964acb56d0847f5cd54f756f3955aac301edc33a3cebb3788b700df47491e64e72b35fd9bc46fbe8758727b9b5a9bf721357230df43ef1666ee859" +
+  "20ec99b1bd41464433861778ed6c5c57c446df79cba01e441ca241a2e1e3d3b97ff5e6eb18b26067c090142f50324ebbdb0b1e63625c2c3ecdfe11d62086e31b" +
+  "e2700d37f83147014ff50cb2d38b6a75ce5cb83b07c5ec62b57c12ee57ab110df59add5e4232e94aeb6fd4e2b8dc9e98332108f4a268ba295882d648e157fef3" +
+  "1241a3545bc05f9a71c480d622e10d42f839b9d04a0a9940b1531293475459642aed3be75e1e86f374686fca71eca50cfea2a89f6bee1d1817077c1edfa84a43" +
+  "9e536f2da0bbdd3e435b069d635aeae783af2cccd77a4a99ee4e5ebb115fb3637029de6a6d4a8d36c8416fc7017b5dfce15b0b5699017473cb42a09b1066e52c",
+  ch => parseInt(ch,16)
+);
+const W = 3072, Y = 132;
+const $ = id => document.getElementById(id);
+const signed = n => n > 0 ? "+" + n : String(n);
+let x = 782, j = 8;
+
+// 根据输出坐标反推 block、线程和外层循环 i。s 是中心在共享内存这一行的下标。
+function trace(column) {
+  const bx = Math.floor(column / 128), tx = column % 16;
+  const i = 1 + Math.floor(column % 128 / 16);
+  const start = bx * 128 - 16, baseX = start + tx, s = tx + i * 16;
+  const parts = [0,0,0], products = [];
+  let sum = 0;
+  for (let offset = -8; offset <= 8; offset++) {
+    const slot = s + offset, src = start + slot, k = 8 - offset;
+    const valid = src >= 0 && src < W;
+    const pixel = valid ? row[src] : 0;
+    const weight = weights[k], value = pixel * weight;
+    parts[Math.sign(offset) + 1] += value;
+    sum += value;
+    products.push({slot,src,k,valid,pixel,weight,value,sum});
+  }
+  return {bx,tx,i,start,baseX,s,parts,products,sum};
+}
+
+function createButton(parent,cls,count,action) {
+  const b = document.createElement("button");
+  b.className = cls;
+  for (let n = 0; n < count; n++) b.append(document.createElement("span"));
+  b.onclick = action;
+  $(parent).append(b);
+  return b;
+}
+
+function label(second) {
+  const names = document.createElement("div");
+  names.className = second ? "label second" : "label";
+  for (const str of ["偏移 j","输入","索引 k","权重","乘积"]) {
+    const name = document.createElement("span");
+    name.textContent = str;
+    names.append(name);
+  }
+  $("terms").append(names);
+}
+
+const steps = Array.from({length:8},(_,n) =>
+  createButton("steps","step",2,() => select(trace(x).baseX + (n + 1) * 16))
+);
+const groups = Array.from({length:10},(_,n) => {
+  const b = document.createElement("b");
+  if (n === 0 || n === 9) b.className = "halo";
+  $("track").insertBefore(b,$("window"));
+  return b;
+});
+const terms = Array.from({length:17},(_,n) => {
+  if (n === 0 || n === 9) label(n === 9);
+  return createButton("terms","term",5,() => { j = n - 8; render(); });
+});
+
+function render() {
+  const {bx,tx,i,start,baseX,s,parts,products,sum} = trace(x);
+  const p = products[j + 8];
+  document.querySelectorAll("[data-x]").forEach(b => b.setAttribute("aria-pressed",+b.dataset.x === x));
+  $("owner").textContent = `block (${bx},33)　thread (${tx},0)`;
+  steps.forEach((b,n) => {
+    const col = baseX + (n + 1) * 16;
+    b.setAttribute("aria-pressed",i === n + 1);
+    b.children[0].textContent = "i = " + (n + 1);
+    b.children[1].textContent = col;
+    b.setAttribute("aria-label",`i 等于 ${n+1}，输出列 ${col}`);
+  });
+  $("explain").textContent = `baseX = ${start} + ${tx} = ${baseX}。选中 i = ${i}，这个线程写入第 ${baseX} + ${i} × 16 = ${x} 列。切换 i 时，线程编号保持不变。`;
+  $("range").textContent = `本块写 x = ${start+16}～${start+143}`;
+  groups.forEach((b,n) => { b.textContent = start + 16*n; });
+  $("window").style.left = (s-8)/160*100 + "%";
+  $("pointer").style.left = "calc(" + (p.slot+0.5)/160*100 + "% - 1.5px)";
+  const left = Math.max(0,8-x), right = Math.max(0,x+9-W);
+  const edge = left || right ? `图外的 ${left || right} 项填 0。`
+    : s < 24 ? `左侧有 ${24-s} 项取自左边额外的一组。`
+    : s > 135 ? `右侧有 ${s-135} 项取自右边额外的一组。` : "这次用到的 17 项都在蓝色区域。";
+  $("where").textContent = `绿线是 s_Data[0][${s-8}…${s+8}]，短竖线指向正在看的第 ${p.slot} 格。${edge}`;
+  $("span").textContent = `x + j = ${x-8}～${x+8}`;
+  terms.forEach((b,n) => {
+    const a = products[n];
+    b.classList.toggle("center",n === 8);
+    b.classList.toggle("pad",!a.valid);
+    b.setAttribute("aria-pressed",n === j + 8);
+    [signed(n-8),a.pixel,a.k,a.weight,a.value].forEach((v,r) => { b.children[r].textContent = v; });
+    b.setAttribute("aria-label",`偏移 ${signed(n-8)}，列 ${a.src}，${a.valid ? "输入" : "补零"} ${a.pixel}，乘权重 K[${a.k}] = ${a.weight}，积为 ${a.value}`);
+  });
+  $("writer").textContent = `线程 (${p.slot % 16},0) 在加载阶段 i = ${Math.floor(p.slot/16)} 时${p.valid ? "搬入第 " + p.src + " 列" : "检查到第 " + p.src + " 列越界"}`;
+  const source = p.valid ? `d_Input[${Y*W+p.src}] = ${p.pixel}` : "0（跳过全局内存读取）";
+  $("load").textContent = `s_Data[0][${p.slot}] ← ${source}`;
+  $("reader").textContent = `块内同步后，线程 (${tx},0) 在 i = ${i}、j = ${signed(j)} 时读取`;
+  $("multiply").textContent = `${p.pixel} × c_Kernel[${p.k}] = ${p.value}，累计 ${p.sum}`;
+  $("parts").textContent = `左 8 项 ${parts[0]} ＋ 中心 ${parts[1]} ＋ 右 8 项 ${parts[2]}`;
+  $("result").textContent = `d_Buffer[${Y*W+x}] = ${sum}`;
+}
+function select(column) {
+  if (Number.isInteger(column) && column >= 0 && column < W) x = column;
+  $("x").value = x;
+  render();
+}
+$("x").onchange = () => select($("x").valueAsNumber);
+$("x").onkeydown = e => { if (e.key === "Enter") select($("x").valueAsNumber); };
+document.querySelectorAll("[data-x]").forEach(b => {
+  b.onclick = () => { j = +b.dataset.x < 782 ? -8 : 8; select(+b.dataset.x); };
+});
+select(x);
+
+// 固定 x=782。第 120～199 行依次是上方 8 行、本块输出对应的 64 行、下方 8 行。
+// 这 80 项来自横向卷积 d_Buffer 的回读。填充只占地址，不属于卷积窗口。
+const columnValues = [
+  882,948,973,1215,1160,967,1194,1068,1190,1461,
+  1326,906,1158,912,1461,978,1087,1183,1237,1403,
+  881,1339,1198,1308,894,1391,1006,920,1193,1269,
+  1327,1313,1230,1005,764,1229,793,1060,1032,992,
+  878,1004,1195,1242,1341,1143,982,1109,1216,884,
+  1090,1206,891,973,1212,1186,859,1475,1314,825,
+  1043,1516,1176,537,1180,1239,1235,831,972,961,
+  952,1299,904,1214,1307,894,954,1043,798,1379
+];
+let vi = 1, vj = 0, stride = 81, focusLane = 0;
+const vSteps = Array.from({length:8},(_,n) => {
+  const b = createButton("vSteps","step",2,() => { vi = n+1; renderColumn(); });
+  b.children[0].textContent = "i = " + (n+1);
+  b.children[1].textContent = 124 + (n+1)*8;
+  return b;
+});
+const vTerms = Array.from({length:17},(_,n) =>
+  createButton("vTerms","vTerm",5,() => { vj = n-8; renderColumn(); })
+);
+const lanes = Array.from({length:32},(_,lane) =>
+  createButton("lanes","lane",2,() => { focusLane = lane; renderBanks(); })
+);
+document.querySelectorAll("[data-stride]").forEach(b => {
+  b.onclick = () => { stride = Number(b.dataset.stride); renderBanks(); };
+});
+$("focusPixel").onclick = () => { focusLane = 14; renderBanks(); };
+
+function renderColumn() {
+  const s = 4 + vi*8, y = 120+s, selected = s+vj;
+  vSteps.forEach((b,n) => b.setAttribute("aria-pressed",vi === n+1));
+  $("vRange").textContent = `写第 ${y} 行，读第 ${y-8}～${y+8} 行。中心的横向结果为 ${columnValues[s]}。`;
+  $("vCenter").textContent = `中心 s_Data[14][${s}]`;
+  const parts = [0,0,0];
+  vTerms.forEach((b,n) => {
+    const offset = n-8, pixel = columnValues[s+offset], weight = weights[8-offset];
+    const product = pixel*weight;
+    parts[Math.sign(offset)+1] += product;
+    b.classList.toggle("center",n === 8);
+    b.setAttribute("aria-pressed",offset === vj);
+    b.setAttribute("aria-label",`偏移 ${signed(offset)}，行 ${y+offset}，中间值 ${pixel} 乘权重 ${weight} 得 ${product}`);
+    [signed(offset),y+offset,pixel,weight,product].forEach((v,r) => { b.children[r].textContent = v; });
+  });
+  $("vParts").textContent = `上 ${parts[0]} ＋ 中心 ${parts[1]} ＋ 下 ${parts[2]}`;
+  $("vResult").textContent = `d_Output[${y*W+782}] = ${parts[0]+parts[1]+parts[2]}`;
+  $("vWriter").textContent = `线程 (14, ${selected%8}) 在加载阶段 i = ${Math.floor(selected/8)} 时搬入第 ${y+vj} 行。`;
+  $("vAddress").textContent = `s_Data[14][${selected}] ← d_Buffer[${(y+vj)*W+782}] = ${columnValues[selected]}`;
+  $("vReader").textContent = `同步后，线程 (14, 4) 在 i = ${vi}、j = ${signed(vj)} 时用它乘 K[${8-vj}]。`;
+  renderBanks();
+}
+
+// 块内的线性线程编号为 16*ty+tx。目标线程的编号为 78，所在 warp 从 64 开始。
+function renderBanks() {
+  document.querySelectorAll("[data-stride]").forEach(b => b.setAttribute("aria-pressed",stride === Number(b.dataset.stride)));
+  $("vIndex").textContent = `s_Data[16][${stride}]`;
+  const banks = Array.from({length:32},() => []);
+  const accesses = lanes.map((_,lane) => {
+    const tx = lane%16, ty = 4 + Math.floor(lane/16);
+    const slot = ty+vi*8+vj, word = tx*stride+slot, bank = word%32;
+    banks[bank].push(lane);
+    return {tx,ty,slot,word,bank};
+  });
+  lanes.forEach((b,n) => {
+    const {tx,ty,bank} = accesses[n];
+    const clash = banks[bank].length > 1;
+    b.children[0].textContent = "L"+n;
+    b.children[1].textContent = bank;
+    b.setAttribute("aria-pressed",n === focusLane);
+    b.classList.toggle("clash",clash);
+    b.setAttribute("aria-label",`lane ${n}，线程 (${tx},${ty})，bank ${bank}，${clash ? "有冲突" : "无冲突"}`);
+  });
+  const used = banks.filter(a => a.length).length, degree = Math.max(...banks.map(a => a.length));
+  const {tx,ty,slot,word,bank} = accesses[focusLane];
+  const peers = banks[bank].filter(n => n !== focusLane);
+  $("vSummary").textContent = `${used} / 32 个 bank · ${degree === 1 ? "无冲突" : "最大 "+degree+" 路冲突"}`;
+  $("vLane").textContent = `lane ${focusLane} 是线程 (${tx}, ${ty})，读 s_Data[${tx}][${slot}]。`;
+  $("vFormula").textContent = `${tx} × ${stride} + ${slot} = ${word}，${word} % 32 = ${bank}`;
+  $("vPeers").textContent = peers.length
+    ? `lane ${peers.join("、")} 也读 bank ${bank} 中的其他地址。`
+    : `该指令中只有这个线程读 bank ${bank}。`;
+}
+function switchView() {
+  const vertical = location.hash === "#column";
+  $("row").hidden = vertical;
+  $("column").hidden = !vertical;
+  document.querySelectorAll(".modes a").forEach(a => {
+    if (a.hash === (vertical ? "#column" : "#row")) a.setAttribute("aria-current","page");
+    else a.removeAttribute("aria-current");
+  });
+  window.scrollTo(0,0);
+}
+renderColumn();
+window.addEventListener("hashchange",switchView);
+switchView();
+</script>
+</body>
+</html>

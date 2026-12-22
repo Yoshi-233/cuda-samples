@@ -1775,3 +1775,115 @@ T400 原例运行通过。为区分“收到同一个句柄”和“当前确实
 [原例](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L649)用总轮数 `iterations > 1` 选临时纹理。[d_tempArray](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L457) 刚分配时没有填入原图，第一次调用时就可能读到未初始化的数据，再次调用还可能读到前一帧。正确顺序为第 0 轮取原图，后面每轮取前一轮的结果，只有下一轮还要读时才把输出复制进临时数组。此处的 `d_tempArray` 用于两轮之间传递结果，`d_temp` 则在一轮的横向与纵向之间传递结果。
 
 独立修复见 [NVIDIA/cuda-samples PR #492](https://github.com/NVIDIA/cuda-samples/pull/492)。原例附的两张参考图仅用于单轮。验证多轮时，使用相同半径连续运行原版单轮滤波，将上次输出作为下次输入，再把最后的图与一次多轮的输出逐字节比较。
+
+## 带权卷积为什么分两遍
+
+[convolutionSeparable 的说明](../cpp/2_Concepts_and_Techniques/convolutionSeparable/README.md) 提到了高斯滤波。[本版主程序](../cpp/2_Concepts_and_Techniques/convolutionSeparable/main.cpp#L110) 用 `srand(200)` 后的 `rand() % 16` 先生成 17 个系数，再生成一张 3072×3072 的单通道浮点图。实际权重没有按高斯函数生成，也没有归一化。这里沿用上一课的坐标 (782, 132)，图像内容已经换了。以下数字来自这次实测，不同 C 标准库的随机数序列可能有差别。
+
+先看 [CPU 的计算](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable_gold.cpp#L54)。对输出列 x，输入从 x−8 读到 x+8，分别乘第 16 到第 0 个系数，最后求和。权重下标是 `8 - j`，因为数学上的卷积会翻转核。用不对称的权重就能看出区别。假设半径为 1，权重数组为 [1, 2, 3]，左、中、右三个输入依次乘 3、2、1。
+
+| 窗口中的三个输入 | 从左到右相乘再相加 | 中间的数字 20 |
+| --- | --- | --- |
+| 10、20、30 | 10×3 + 20×2 + 30×1 = 100 | 在中心，贡献 40 |
+| 20、30、40 | 20×3 + 30×2 + 40×1 = 160 | 移到左侧，贡献 60 |
+
+[boxFilter 的滑动和](#滑动窗口怎样复用上一个和) 能直接减去旧值、加上新值，因为留下的输入权重不变。上面连保留下来的 20 和 30 对应的权重都变了，沿用 100 − 10 + 40 只能算出 130。这里转而复用相邻窗口读取的输入数据。
+
+[main 的两次调用](../cpp/2_Concepts_and_Techniques/convolutionSeparable/main.cpp#L148) 先沿行从 `d_Input` 写到 `d_Buffer`，再沿列从 `d_Buffer` 写到 `d_Output`。把第二遍中的每个中间值展开，偏移 (j, k) 的二维权重正好是 `K[8-j] × K[8-k]`。这种能写成两个一维核外积的二维核叫可分离卷积核。本例行列共用同一套系数。对整张图，直接做 17×17 卷积每点有 289 项，分两遍各 17 项，平均每点共 34 项。省下的运算要和中间图的额外读写一起衡量。
+
+[常量内存](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L54) 中的 `c_Kernel` 是权重表，`convolutionRowsKernel` 是执行计算的 GPU 核函数。[setConvolutionKernel](../cpp/2_Concepts_and_Techniques/convolutionSeparable/main.cpp#L131) 用 `cudaMemcpyToSymbol` 将 CPU 的 17 个 float 共 68 字节复制到设备上的常量符号。核函数只读它，调用者无需对符号做 cudaFree。每个线程要读的图像位置不同，但一个 warp 在同一个 j 上读取同一个系数，适合[常量内存的同址访问](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#constant-memory)。
+
+### 一个线程怎样算八个输出
+
+[半径和长度](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable_common.h#L40) 为 8 和 17。[行卷积配置](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L73) 中 `ROWS_RESULT_STEPS = 8` 是每线程输出个数，和半径恰巧相等，改变半径不必跟着改这个数。每块 16×4 个线程覆盖 128 列、4 行，共 512 个输出。[启动参数](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L187) 为 grid (24, 768)、block (16, 4)。最后一个实参 imageW 传给 pitch，表示相邻两行间隔 3072 个 float。
+
+[块 (6, 33) 的起点](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L98) 可以从输出范围往前推。下标均从 0 开始。
+
+| 位置 | 图像列号 x | 共享内存第二维 | 加载循环 i |
+| --- | --- | --- | --- |
+| 左侧额外输入 | 752～767 | 0～15 | 0 |
+| 本块输出对应的输入 | 768～895 | 16～143 | 1～8 |
+| 右侧额外输入 | 896～911 | 144～159 | 9 |
+
+半径 8 只需要多看左右各 8 点。这里按 16 个线程一整组加载，`ROWS_HALO_STEPS = 1` 代表一侧一组。每行存 160 个 float，四行共 2560 字节。[加载顺序](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L112) 是先中间、再左右。超出本块输出区但仍在图内的列照常读，例如 x=771 需要 x=763。超出整张图的列填 0，例如 x=3 需要的 −5～−1 共五项。
+
+线程 (14, 0) 的 `baseY = 33 × 4 + 0 = 132`，`baseX = (6 × 8 − 1) × 16 + 14 = 766`。输入和输出指针都先移动到元素 132 × 3072 + 766 = 406270。加载阶段它负责第 766、782、…、894、910 列。在计算阶段只写中间八个位置。固定 i 时，相邻的 16 个线程写相邻的 16 列。固定线程时，相邻两轮的输出列号相差 16。
+
+| 计算循环 i | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 输出列 766 + 16i | 782 | 798 | 814 | 830 | 846 | 862 | 878 | 894 |
+| 共享内存中心 14 + 16i | 30 | 46 | 62 | 78 | 94 | 110 | 126 | 142 |
+| 实测横向结果 | 1158 | 1031 | 1176 | 1215 | 1522 | 1273 | 939 | 1383 |
+
+### 一个输出的十七项乘加
+
+[外层 i](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L150) 每换一个输出就把 sum 清零。[内层 j](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L168) 让窗口内的每个输入乘自己的系数。i = 1 时，线程 (14, 0) 以共享内存下标 30 为中心，读取 `s_Data[0][30 + j]`。具体输入、参与计算的权重和乘积逐列对应。
+
+```text
+j       −8  −7  −6  −5  −4  −3  −2  −1    0   1   2   3   4   5   6   7    8
+输入     6   7   2  15   2  14   8   9   13   3  14   0  10   7   8   3   12
+K[8−j]   9  14   2   2  15  11  10   7   15  14   6  14   9  10   4   0   11
+乘积    54  98   4  30  30 154  80  63  195  42  84   0  90  70  32   0  132
+```
+
+对共享内存列 s，加载线程的 tx = s % 16，加载循环的 i = s / 16 取整数商。窗口两端是 s = 22 和 38，它们都由线程 (6, 0) 搬入，分别在加载阶段的 i = 1、2 读取原图第 774、790 列。中心 s = 30 由线程 (14, 0) 自己搬入。[cg::sync(cta)](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L146) 让本块 64 个线程都完成加载后再消费这些数据。算下一点时只移动读取位置，整个计算阶段不再覆盖这张共享表。
+
+左八项之和为 513，中心为 13 × 15 = 195，右八项之和为 450。[写回](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L174) 的 `d_Dst[16]` 对应原来的 `d_Buffer[406270 + 16]`，也就是 `d_Buffer[406286] = 1158`。在[交互图](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.html)里切换 j = −8 和 +8，观察同一加载线程两次搬入的值。再切到 i = 8，看看为什么需要右边额外的一组。
+
+### 纵向卷积怎样接住横向结果
+
+[main 的两次调用](../cpp/2_Concepts_and_Techniques/convolutionSeparable/main.cpp#L148) 都在同一 CPU 线程的默认流中启动。按[流的顺序保证](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html)，行卷积写完中间图后，列卷积才开始读它。两次启动有各自的线程块与共享内存，沿用的是全局内存中的 `d_Buffer`。
+
+[列卷积的启动参数](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L348) 为 grid (192, 48)、block (16, 8)。每个块覆盖 16 列和 8 × 8 = 64 行。第 782 列、第 132 行这次属于块 (48, 2) 的线程 (14, 4)。该块负责第 768～783 列、第 128～191 行，向上、向下各多读 8 行，覆盖第 120～199 行。
+
+| [指针与下标](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L254) | 跟踪线程 (14, 4) |
+| --- | --- |
+| baseX | 48 × 16 + 14 = 782 |
+| baseY | (2 × 8 − 1) × 8 + 4 = 124 |
+| 指针先移动的元素数 | 124 × 3072 + 782 = 381710 |
+| 输出行 baseY + 8i | 132、140、148、156、164、172、180、188 |
+| i = 1 的写回 | d_Dst[8 × 3072] 对应 d_Output[381710 + 24576]，即 d_Output[406286] |
+
+[全局内存加载](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L274) 每下移一行跨过 3072 个 float，源码传入的 pitch 以元素计。固定 i 时，tx = 0～15 的线程读取同一行连续 16 个 float。搬进共享内存时改用 `s_Data[tx][ty + 8*i]`，沿列相邻的数据在共享内存中只差一个 float。交换共享数组的下标顺序不改变原图的排列。
+
+[计算时](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L311) i = 1，中心为 `s_Data[14][12]`。在 [纵向交互图](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.html#column) 点 j = −1。读取 `s_Data[14][11]` 的是线程 (14, 4)，加载它的是线程 (14, 3)，因为 11 = 3 + 8 × 1。它们在块内的线性编号分别为 78、62，分属 warp 2 和 warp 1。[cg::sync(cta)](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L307) 等待整个块的 128 个线程完成共享数组的填充，保证别的 warp 写入的数据已经可见。这个屏障负责块内的读写关系，跨核函数的先后由流保证。
+
+以下是实测中间图第 782 列的部分数据。全部 17 项见交互图。
+
+| j | 图像行 | 共享下标 | d_Buffer 下标及值 | 系数 | 乘积 |
+| --- | --- | --- | --- | --- | --- |
+| −8 | 124 | [14][4] | 381710 → 1160 | K[16] = 9 | 10440 |
+| −1 | 131 | [14][11] | 403214 → 906 | K[9] = 7 | 6342 |
+| 0 | 132 | [14][12] | 406286 → 1158 | K[8] = 15 | 17370 |
+| +1 | 133 | [14][13] | 409358 → 912 | K[7] = 14 | 12768 |
+| +8 | 140 | [14][20] | 430862 → 881 | K[0] = 11 | 9691 |
+
+上面八项共 82025，中心 17370，下面八项共 71478。相加得到 [`d_Output[406286]` 的最终值](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L336) 170873。原图同一位置的 13 在第一遍参与横向卷积，第二遍的 1158 只是这 17 个中间值之一。
+
+### 多出一格怎样改变访问的存储体
+
+[数组声明](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L248) 展开得到 `float s_Data[16][81]`。每列的 80 个有效值占下标 0～79，最后的 `[80]` 留空，让相邻两列的起点相隔 81 个 float。16 列共多用 64 字节，每块 5184 字节。图像在全局内存里的 pitch 仍为 3072。
+
+根据 [NVIDIA 的共享内存说明](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#shared-memory-and-memory-banks)，在 T400 上按同一 warp 的一条 32 位共享内存读指令推算。以数组起点为 bank 0，`bank = (tx × 第二维长度 + ty + 8i + j) % 32`。同一 bank 内的不同字地址会冲突，读同一地址则可以广播。
+
+块内线程编号为 16 × ty + tx。线程 (14, 4) 的编号是 78，位于 warp 2 的 lane 14。这个 warp 的前 16 个线程 ty = 4，后 16 个 ty = 5。固定 i = 1、j = 0，下面每一行按 tx 从 0 排到 15。
+
+```text
+第二维    lane                     bank 编号
+  80     0～15     12 28 12 28 12 28 12 28 12 28 12 28 12 28 12 28
+  80    16～31     13 29 13 29 13 29 13 29 13 29 13 29 13 29 13 29
+  81     0～15     12 29 14 31 16  1 18  3 20  5 22  7 24  9 26 11
+  81    16～31     13 30 15  0 17  2 19  4 21  6 23  8 25 10 27 12
+```
+
+- 80 对 32 取余为 16，tx 每增加 2 就回到原 bank。共用 4 个 bank，每个处理 8 个不同地址。
+- 81 对 32 取余为 17，两个半行各自都分散了。合看 32 个线程时，lane 0 的偏移 12 和 lane 31 的偏移 15 × 81 + 13 = 1228 都落在 bank 12，剩下一处两路冲突。目标线程 lane 14 的偏移为 1146，独占 bank 26。
+- 对照实验用 82。步长对 32 取余为 18，前 16 个线程恰好覆盖全部偶数 bank，后 16 个线程恰好覆盖全部奇数 bank。换 j 会让全部编号一起平移，这一组访问仍覆盖 32 个 bank。结论依赖于当前的 16×8 线程布局和标量访问，换布局需重新算。
+
+#### 从源码核对到指令和计时
+
+用 CUDA 13.2 针对 sm_75 生成 cubin 并反汇编，列核函数中有 `IMAD R0, R27, 0x51, R22`。寄存器 R27 和 R22 分别来自 tx 和 ty，0x51 就是 81。同步后 `LDS.U R18, [R0.X4+0x20]` 对应在基础下标上再加 8 个 float。这个版本的机器码里有 136 条 FFMA 和 73 条共享内存 LDS 指令。相邻两个窗口相差 8 行，17 项中有 9 项重叠，8 个窗口总计只涉及 17 + 7 × 8 = 73 个不同位置。指令数随编译器和目标架构而变。
+
+[原例计时](../cpp/2_Concepts_and_Techniques/convolutionSeparable/main.cpp#L137) 先预热一次，再对同一输入做 16 次完整的行、列卷积。计时开始和结束时都等 GPU 完成，报告平均每轮的时间。输入上传、最后的回读和 [CPU 校验](../cpp/2_Concepts_and_Techniques/convolutionSeparable/main.cpp#L174) 在计时区间外。输出中的 Workgroup = 0 来自打印调用的常数参数。此次相对 L2 误差为 0，程序的失败条件是误差大于 1e-6。
+
+另用临时副本只改共享数组的第二维，在 T400 上预热后用 CUDA 事件单独测列卷积。用同一份中间图，轮换三种布局的测试顺序，各测 24 组，每组连续提交 6 次，取单次平均耗时的中位数。80、81、82 依次约为 4.73、1.54、1.28 ms，每种布局的 9,437,184 项结果都与 [CPU 列卷积](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable_gold.cpp#L73) 完全一致。用到的 bank 数和冲突路数来自地址推算，耗时来自此次设备实测，两者不能直接按倍数换算。源码保留原例的 81。
