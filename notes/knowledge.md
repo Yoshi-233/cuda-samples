@@ -1549,3 +1549,35 @@ T400 上每个 SM 有自己的 L1，多个 SM 共用片上 L2，显卡上的 GDD
 [factorRadix2](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L321) 要把非零长度拆成 `奇数 × 2^指数`。以 2048 为例，右移 11 次得到 1，函数应返回 1 并写回 11。[原例](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L328)写成 `*log2L++`，后缀递增先结合，相当于 `*(log2L++)`，指针移动而计数仍为 0。调用者只传入一个局部整数的地址，多次递增还会使指针运算越界。
 
 [双调入口](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L344)和[奇偶归并入口](../cpp/2_Concepts_and_Techniques/sortingNetworks/oddEvenMergeSort.cu#L201)只检查返回的余因子，所以排序测试可能全部通过。[独立修复 PR #490](https://github.com/NVIDIA/cuda-samples/pull/490) 用 `(*log2L)++` 增加所指整数。对照测试专门传入 33 个整数的缓冲区使原实现的指针移动保持在数组内，同时核对返回值和第一个整数。学习分支保留原代码。
+
+## 流里的释放和池里的保留
+
+[main](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L302) 先检查设备是否支持内存池。主机通过 `malloc` 申请 a、b、c，设备端通过 [cudaMallocAsync](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L102) 申请 d_a、d_b、d_c。每个数组 1048576 个 float，占 4 MiB。两次调用各建一条流，第一条销毁后再进入第二个函数。这里没有切换当前池，两个函数都使用该设备的默认池。
+
+分配调用成功时 CPU 拿到设备地址，可以把后续使用排进同一条流。流内顺序保证实际访问发生在分配完成后。[核函数](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L65) 中块 1 的 T7 计算 `1 × 256 + 7 = 263`。临时副本读到两项约为 0.637770951 和 0.759323597，CPU 与 GPU 的 float 结果都约为 1.39709449。
+
+输入 A、B 最后由核函数读取，输出 C 最后由设备到主机的拷贝读取。[三次释放的位置](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L128)由这些访问决定。成功提交释放后，停止用旧指针发起新访问。若其他流也在使用同一分配，须显式保证所有使用都在分配完成之后、释放执行之前。[NVIDIA 流有序内存管理接口](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html)
+
+[第二个函数](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L189) 把默认池的 `cudaMemPoolAttrReleaseThreshold` 从 0 提高到 `ULONG_MAX`。在本次 64 位 Linux 环境中该值为 2^64−1。阈值按字节计，控制同步时是否尝试缩池。调高阈值不预分配容量，也不会延长任何旧指针的有效期。下面的数值来自临时副本，按原例同步的版本核对了每轮结束读数，另一个副本增加同步观察中间值。[离线回放](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.html)
+
+| 已完成的操作 | 应用在用量 | 池持有量 |
+| --- | ---: | ---: |
+| 默认阈值，第一种写法释放并同步 | 0 MiB | 0 MiB |
+| 高阈值，第一次申请 A、B、C 后 | 12 MiB | 32 MiB |
+| 释放 A、B 后 | 4 MiB | 32 MiB |
+| 拷回 C，再释放 C 并同步 | 0 MiB | 32 MiB |
+| 第二轮重新申请三个数组 | 12 MiB | 32 MiB |
+| 第 20 轮结束，销毁流后也相同 | 0 MiB | 32 MiB |
+| 临时副本额外调用 `cudaMemPoolTrimTo(memPool, 0)` 后 | 0 MiB | 0 MiB |
+
+`cudaMemPoolAttrUsedMemCurrent` 统计池中尚在用的分配，`cudaMemPoolAttrReservedMemCurrent` 统计池持有的底层显存。32 MiB 只代表本次观测。[NVIDIA 对释放阈值和内存池统计的说明](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/stream-ordered-memory-allocation.html)
+
+[事件计时区间](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L209)覆盖 20 轮分配、拷贝、加法、释放及各轮同步之间的间隔。原例只给出这一种配置的计时，不能据此计算调高阈值带来的加速比。主机缓冲区由普通 `malloc` 分配，可分页，`cudaMemcpyAsync` 可能在主机侧等待。[CUDA 拷贝同步行为](https://docs.nvidia.com/cuda/cuda-runtime-api/api-sync-behavior.html)
+
+### 释放阈值的宽度和计时事件的清理
+
+[原例设置阈值](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L193)时先取 `ULONG_MAX`，再赋给 `uint64_t`。在这次使用的 x86-64 Linux 上得到 18446744073709551615。在 [Windows MSVC](https://learn.microsoft.com/en-us/cpp/cpp/data-type-ranges?view=msvc-170) 上，`unsigned long` 只有 32 位，赋值后仍为 4294967295。两者都超过这次池持有的 32 MiB，因此这个算例看不出区别。若希望保持完整的 64 位最大值，用 `UINT64_MAX` 可明确表达意图。
+
+第二个函数[创建了 start 和 end](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L184)，计时后[只销毁了流](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L279)。流、事件和默认池的生命周期不同。计时完成后，创建事件的代码应分别调用 [cudaEventDestroy](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html) 销毁两个事件。设备默认池由 CUDA 管理，销毁流不会重置池属性。长期运行的程序若临时改变池的阈值，还应考虑该池的其他使用者。
+
+[独立修复 PR #491](https://github.com/NVIDIA/cuda-samples/pull/491) 将阈值设为 `UINT64_MAX`，并在计时区间外释放两个事件。学习分支保留原例，只添加注释。

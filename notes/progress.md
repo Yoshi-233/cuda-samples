@@ -6,9 +6,9 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-22 · 第 2 章 sortingNetworks，75%，两次讲解和注释已完成。** 已确认理解[短数组六轮比较](knowledge.md#双调排序中八项怎样合并)。第二次从 [bitonicSort](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L336) 跟到 [bitonicMergeShared](../cpp/2_Concepts_and_Techniques/sortingNetworks/bitonicSort.cu#L293)，对照 [oddEvenMergeGlobal](../cpp/2_Concepts_and_Techniques/sortingNetworks/oddEvenMergeSort.cu#L137)，最后读到 [validateValues](../cpp/2_Concepts_and_Techniques/sortingNetworks/sortingNetworks_validate.cpp#L131)，并讨论了[实际排序选型](knowledge.md#实际排序怎么选)。长数组已讲，可用[跨段自测](questions.md#步长只剩一时还会跨段吗)确认是否能独立判断。原例的指数计数问题已另提 [PR #490](https://github.com/NVIDIA/cuda-samples/pull/490)。
+**2026-12-22 · 第 2 章 streamOrderedAllocation，90%，一讲和源码注释已完成。** 从 [basicStreamOrderedAllocation](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L78) 的三次释放，读到 [streamOrderedAllocationPostSync](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L171) 在第 20 轮同步后的计时、校验和资源清理。已运行原版并用临时副本观察池的容量。可通过[实测回放](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.html)和[自测](questions.md#释放后池里还有多少显存)确认能否独立区分流内释放与池归还底层显存。[PR #491](https://github.com/NVIDIA/cuda-samples/pull/491) 单独修正阈值宽度和计时事件清理。
 
-**下次继续**　按索引进入 [streamOrderedAllocation](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L64)，先报学习预期。从 `basicStreamOrderedAllocation` 的 `d_a` 跟踪分配、拷入、核函数最后一次读取和异步释放在流中的顺序。若想复习排序，可先打开[交互图第 03 节](../cpp/2_Concepts_and_Techniques/sortingNetworks/sortingNetworks.html#merge)，固定看全局编号 512，切换步长 1024、512、1。
+**下次继续**　按索引进入 [streamOrderedAllocationIPC](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L465)，先报学习预期。从 `main` 的父子进程分支切入，区分内存池的共享句柄与单个分配的导出信息。若想复习本节，先看[输入和输出各自何时释放](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L128)及[默认池的释放阈值](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L189)。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -62,6 +62,7 @@
 | 已讨论、运行并加注释 | [threadFenceReduction](knowledge.md#最后一个取号的块怎样收尾) 对照两种取号顺序，跟踪[设备级栅栏、原子计数和块内同步](knowledge.md#设备级栅栏与块内同步)。[交互图](../cpp/2_Concepts_and_Techniques/threadFenceReduction/threadFenceReduction.html) · [取号自测](questions.md#最后一张票的编号) · [顺序自测](questions.md#哪一步保证能读到局部和) |
 | 已讨论、运行并加注释 | [radixSortThrust](knowledge.md#排序后怎样找回原来的数据) 跟踪原下标如何随键移动，对照粒子按网格分组后的位置重排。[交互图](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.html) · [自测](questions.md#排好序后应该读哪个粒子) |
 | 已讨论、运行并加注释 | [sortingNetworks](knowledge.md#双调排序中八项怎样合并) 从 8 项的六轮比较到 [2048 项的跨段合并](knowledge.md#从全局内存合并切回共享内存)，对照奇偶归并、结果校验和[实际选型](knowledge.md#实际排序怎么选)。[交互图](../cpp/2_Concepts_and_Techniques/sortingNetworks/sortingNetworks.html) · [下标自测](questions.md#双调排序中线程负责哪两个位置) · [边界自测](questions.md#步长只剩一时还会跨段吗) |
+| 已讨论、运行并加注释 | [streamOrderedAllocation](knowledge.md#流里的释放和池里的保留) 跟踪下标 263 的计算，比较两个函数在释放并同步后的在用量和池持有量。[逐步回放](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.html) · [自测](questions.md#释放后池里还有多少显存) |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -88,6 +89,8 @@
 | 临时目录运行 `radixSortThrust` | 默认 1048576 项，整数和浮点键各试了仅排键和键值对两种模式，四次均输出 `Test passed`。另用临时副本固定 6 个整数键，核对了原下标没有重复或遗漏、逐项对应原键。粒子部分仅作源码对照。学习分支加注释后未重新编译，在浏览器核对了交互图的六种模式和两轮分桶。 |
 | 临时目录运行 `sortingNetworks` | 原版双调排序的 15 种长度均通过键和键值对应校验，均报告不稳定。另以 1 块 × 512 线程直接调用原版短数组核函数处理 128 组长度为 8 的输入。临时副本逐轮记录了第一组的比较位置、键和原下标，全部 1024 项的最终结果与原版一致。图解的六轮结果和 24 对位置已在浏览器核对。 |
 | T400 单独核对长数组和奇偶归并 | 临时程序调用两个原版排序入口，单组 2048 项的升序、降序和键值对应均通过。临时核函数副本跟踪了最大键在共享内存的十轮移动，另用 256 组 8 项记录奇偶归并中第一组的六轮结果。已用浏览器核对交互图的 11 个步长和奇偶归并后四轮，检查了 375 像素宽度。原工程目标仅包含双调排序。学习分支加注释后未重新编译。 |
+| 临时目录运行 `streamOrderedAllocation` | 在 T400 运行 Release 原例，两个函数均通过，第二个函数的 20 轮事件计时为 30.225056 ms。临时副本在原有同步点读到默认阈值下池持有 0 MiB，高阈值下第 1、2、20 轮结束后池均持有 32 MiB，应用在用量均为 0。额外同步采样的副本用于观察中间值。浏览器核对了 12 个状态、浅色和深色显示及 375 像素宽度。学习分支加注释后只检查差异。 |
+| [上游修复 PR #491](https://github.com/NVIDIA/cuda-samples/pull/491) 的独立构建 | T400 上修复版两个示例都通过。临时程序在同一进程内连续调用第二个函数 3 次，原版创建 6 个事件、销毁 0 个，修复版创建和销毁各 6 个。两版校验了每次调用的输出和 60 次流同步后的池属性。Clang 18 分别针对 x86-64 Linux 和 Windows MSVC 目标检查了常量宽度，Windows 只做编译期检查。[修复说明](knowledge.md#释放阈值的宽度和计时事件的清理) |
 | [上游修复 PR #490](https://github.com/NVIDIA/cuda-samples/pull/490) 的独立构建 | [指数计数](knowledge.md#长度检查为何漏掉计数错误)单测覆盖 65553 个输入，修复前有 32783 个不符，修复后全部通过。T400 上运行修复版双调排序，原例 15 种长度全部通过。独立程序对两种排序分别测试 2～8192 的 13 种二次幂长度、升降序、互异键和重复键，共 104 组，每组 16384 项，核对顺序、分组、原下标排列和键值对应关系。 |
 | [上游修复 PR #488](https://github.com/NVIDIA/cuda-samples/pull/488) 的独立构建 | 在 T400 上通过了 9 种规模 × 4 种模式共 36 组输入。另用临时副本为整数和浮点键分别检查 7 种情况。相同键对调原下标仍然通过，配错键、重复下标、两种越界下标和无序键均被检出，程序返回 1。[为什么只验有序会漏错](knowledge.md#排序后怎样找回原来的数据) |
 | [上游修复 PR #487](https://github.com/NVIDIA/cuda-samples/pull/487) 的独立构建 | 在 T400 上复现了 `--threads=1024` 在两条启动路径上校验失败。修复版通过 84 组有效命令行参数，拒绝 5 组非法线程数。另用整数输入直接检查 528 次核函数调用，覆盖每块 1～1024 线程的 11 种规格，核对了输出和计数器。[原例的块大小限制](knowledge.md#线程数和最后一轮的边界) |

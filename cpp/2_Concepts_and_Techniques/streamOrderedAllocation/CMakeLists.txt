@@ -15,6 +15,8 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# 这个 .cu 文件里同时有主机入口 main、两个分配示例和设备核函数 vectorAddGPU。
+# 两种写法在同一个进程中依次运行，可对照默认池在同步前后的状态。离线图不参与构建。
 add_executable(streamOrderedAllocation streamOrderedAllocation.cu)
 
 target_compile_options(streamOrderedAllocation PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)

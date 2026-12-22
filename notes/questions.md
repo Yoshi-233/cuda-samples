@@ -820,6 +820,17 @@ T2 先搬下标 2、514。比较时用 `pos = 4 - (2 & (stride - 1))`，三种�
 
 </details>
 
+## 释放后池里还有多少显存
+
+看[输入释放、结果拷回和输出释放的顺序](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L128)。如果 CPU 提交 `cudaFreeAsync(d_a, stream)` 时核函数还在运行，为什么它仍能读 A？能否把 `d_c` 的释放也挪到输出拷回前？第 20 轮同步后池仍持有 32 MiB，是否说明 C 还活着？
+
+<details>
+<summary>按每个数组的最后一次使用核对</summary>
+
+同一流按序执行。核函数用完 A、B 后才轮到它们的释放。C 的最后一次使用是拷贝回主机，释放必须排在这次拷贝之后。同步后池的在用量为 0，说明三个分配都已归还。池还保留的 32 MiB 可以服务后续分配，旧指针不能继续使用。[回看第 7～10 步](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.html) · [两种内存池读数](knowledge.md#流里的释放和池里的保留)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

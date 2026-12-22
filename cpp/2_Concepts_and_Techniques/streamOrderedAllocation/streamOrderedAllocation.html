@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>释放之后，显存去哪了？ · streamOrderedAllocation</title>
+<style>
+:root {
+  --paper:#fff;--bg:#f0f5f5;--ink:#16323c;--secondary:#46626c;--rule:#cbdadc;
+  --empty:#e6efef;--teal:#006b5b;--pale:#dcf3ea;--purple:#5944aa;--lavender:#ebe7fd;
+  --mono:"Cascadia Code",Consolas,monospace;
+}
+@media(prefers-color-scheme:dark){
+  :root {
+    --paper:#16282f;--bg:#0c191e;--ink:#e4eff0;--secondary:#b0c9d0;--rule:#3d555e;
+    --empty:#2a424a;--teal:#83e3c8;--pale:#124638;--purple:#cbbdff;--lavender:#3a3363;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1020px;margin:auto;padding:26px 22px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,4vw,32px);margin:6px 0;line-height:1.35}
+h2{font-size:18px}
+code,b,output{font-family:var(--mono);overflow-wrap:anywhere}
+small,footer,.hint{font-size:13px;color:var(--secondary)}
+a,.brand{color:var(--teal);text-underline-offset:3px;overflow-wrap:anywhere}
+.brand{font:700 14px var(--mono)}
+.line{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:8px}
+section{border:1px solid var(--rule);background:var(--paper);border-radius:14px;padding:18px 20px;margin:16px 0}
+button{font-family:inherit;font-size:14px;font-weight:600;line-height:1.4;cursor:pointer;color:inherit;background:var(--paper);border:1px solid var(--rule);border-radius:8px;min-height:38px;padding:6px 12px}
+button[aria-pressed=true]{background:var(--pale);color:var(--teal);border-color:var(--teal);box-shadow:inset 0 -3px var(--teal)}
+button:focus-visible{outline:3px solid var(--purple);outline-offset:2px}
+button:hover:enabled{border-color:var(--teal)}
+button:disabled{cursor:default;opacity:.52}
+#steps{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin:14px 0}
+#steps button{padding:6px 3px}
+#steps b{display:block;font-size:12px;font-weight:500}
+#steps button:not([aria-pressed=true]) b{color:var(--secondary)}
+.meter{display:grid;grid-template-columns:repeat(8,1fr);gap:5px;margin:10px 0}
+.cell{display:grid;place-items:center;background:var(--empty);min-height:52px;border-radius:7px;color:var(--secondary);font:600 16px var(--mono)}
+.busy{background:var(--teal);color:var(--paper)}
+.result{background:var(--purple);color:var(--paper)}
+.gone{background:var(--paper);border:1px dashed var(--rule);color:var(--secondary)}
+.stats{display:flex;gap:18px;flex-wrap:wrap;font-size:14px}
+.stats b{font-size:19px;display:inline-block}
+#busy{color:var(--teal)}
+#statement{color:var(--purple);font-weight:bold;display:block;margin-bottom:7px}
+.explain{padding:14px;margin-top:12px;border-radius:9px;background:var(--bg)}
+.badges{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.badges span{font-size:13px;background:var(--empty);color:var(--secondary);border-radius:7px;padding:4px 9px}
+.badges .live{color:var(--teal);background:var(--pale)}
+.badges .live:last-child{color:var(--purple);background:var(--lavender)}
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:12px 0}
+.compare>div{background:var(--bg);padding:12px;border-radius:9px}
+.compare strong{color:var(--teal)}
+.compare code{display:block;font-size:13px}
+.footnote{margin-top:12px}
+@media(max-width:720px){
+  main{padding:14px 10px}
+  section{padding:12px;margin:10px 0}
+  #steps{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  #steps b{display:inline;margin-right:4px}
+  .cell{min-height:38px;font-size:13px}
+  .meter{gap:3px}
+  .compare{grid-template-columns:1fr;gap:8px}
+  .stats{gap:5px 12px}
+  .stats b{font-size:16px}
+  .explain{padding:10px}
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="line"><span class="brand">02 / streamOrderedAllocation</span><small>T400 · CUDA 13.2 · 实测回放</small></div>
+    <h1>三个数组都释放了，池里为什么还有 32 MiB？</h1>
+    <p>每个数组有 1048576 个 float，占 4 MiB。沿同一条流往下看，找出每个数组的最后一次读写。</p>
+  </header>
+  <section aria-labelledby="first">
+    <div class="line">
+      <h2 id="first">调高释放阈值后</h2>
+      <div><button id="prev">上一步</button> <button id="next">下一步</button></div>
+    </div>
+    <noscript>请启用 JavaScript 查看各阶段的读数。</noscript>
+    <div id="steps" role="group" aria-label="选择已执行完的操作"></div>
+    <div aria-live="polite" aria-atomic="true">
+      <div class="stats">
+        <span>应用在用 <b id="busy"></b></span>
+        <span>池共持有 <b id="reserved"></b></span>
+        <span>差额 <b id="unused"></b></span>
+      </div>
+      <div id="meter" class="meter" aria-hidden="true"></div>
+      <p class="hint">每格代表 4 MiB。灰底表示池中未在用的容量，虚线表示池未持有。格子只表示容量，不对应物理地址。</p>
+      <div class="explain">
+        <output id="statement"></output>
+        <p id="why"></p>
+        <div class="badges" id="buffers"></div>
+      </div>
+    </div>
+    <p class="hint footnote">前 9 步跟踪第一轮。显示的是流执行到该位置后的状态。临时副本为中间读数增加了同步，原循环只在每轮末尾同步一次。最后的缩池操作只在实验里执行。</p>
+  </section>
+  <section aria-labelledby="second">
+    <h2 id="second">同样做完释放并同步，结果有什么区别？</h2>
+    <div class="compare">
+      <div><code>basicStreamOrderedAllocation</code><strong>默认阈值为 0</strong><p>应用在用 0 MiB，池持有 0 MiB。</p></div>
+      <div><code>streamOrderedAllocationPostSync</code><strong>阈值设为 ULONG_MAX</strong><p>第 1、2、20 轮结束时，应用在用 0 MiB，池持有 32 MiB。</p></div>
+    </div>
+    <p>释放使旧指针结束使用。内存池可以保留底层显存，让后续分配复用。调高阈值本身不会提前分配显存，32 MiB 是这次实测的池容量。</p>
+    <p class="hint footnote">用 <code>cudaMemPoolGetAttribute</code> 读取 <code>cudaMemPoolAttrUsedMemCurrent</code> 和 <code>cudaMemPoolAttrReservedMemCurrent</code>。差额是两者相减，无法据此保证一次分配能得到同样大小的连续空间。</p>
+  </section>
+  <footer class="line">
+    <a href="streamOrderedAllocation.cu">streamOrderedAllocation.cu</a>
+    <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/stream-ordered-memory-allocation.html">NVIDIA 流有序内存分配指南</a>
+  </footer>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+// 每行记录流完成相应操作后，仍在使用的设备数组。最后一列是这次实验中池持有的 MiB 数。
+const stages=[
+  ["申请 A","cudaMallocAsync(&d_a, bytes, stream)","设置阈值后池还持有 0 MiB。第一次申请 4 MiB，池取得了 32 MiB 的底层显存。成功返回的设备指针可用于提交同一流的后续操作。","A",32],
+  ["申请 B","cudaMallocAsync(&d_b, bytes, stream)","再申请 4 MiB 给 B。池持有量没有继续增长。","AB",32],
+  ["申请 C","cudaMallocAsync(&d_c, bytes, stream)","C 用于存放输出。三个数组合计 12 MiB，A、B 还没有从主机拷入。","ABC",32],
+  ["拷入 A、B","cudaMemcpyAsync · a → d_a，b → d_b","两个输入都已就绪。三个分配和两次拷贝都排在核函数之前，流内的先后顺序保证计算能读到输入。","ABC",32],
+  ["执行加法","vectorAddGPU<<<4096, 256, 0, stream>>>(...)","块 1 的 T7 处理下标 263。d_a[263] 与 d_b[263] 相加，结果约 1.39709449，写入 d_c[263]。到这里，核函数对 A、B 的最后一次读取已经完成。","ABC",32],
+  ["释放 A","cudaFreeAsync(d_a, stream)","A 的释放排在核函数后面。即使 CPU 提交释放时 GPU 还在计算，流也会先完成核函数。释放调用返回后，不要再用旧 d_a 提交新访问。","BC",32],
+  ["释放 B","cudaFreeAsync(d_b, stream)","输入 A、B 都已归还。输出 C 仍占 4 MiB，因为下一条拷贝需要读取它。","C",32],
+  ["拷回 C","cudaMemcpyAsync · d_c → c","设备上的 C 完成了最后一次读取。拷回的目的地是主机数组 c，CPU 在原例的流同步返回后开始校验它。","C",32],
+  ["释放 C","cudaFreeAsync(d_c, stream) → cudaStreamSynchronize(stream)","第一轮结束，三个分配都已归还。池仍持有 32 MiB，CPU 可以读取主机数组 c。三个旧设备指针都不能再用。","",32],
+  ["第二轮分配","cudaMallocAsync × 3","第二轮重新申请 A、B、C，在用量回到 12 MiB。池持有量仍为 32 MiB。即使某个地址碰巧相同，也要使用本轮申请得到的指针。","ABC",32],
+  ["第 20 轮结束","cudaStreamSynchronize(stream)","第 20 轮三个分配都已经释放。在用量为 0，池没有累积到 20 × 12 MiB。销毁这条流后，设备默认池仍持有 32 MiB。","",32],
+  ["实验缩池","cudaMemPoolTrimTo(memPool, 0)","原例到上一步为止。临时副本在同步和销毁流后，额外请求池归还可释放的显存。这次池持有量从 32 MiB 降到了 0。","",0]
+];
+let index=4;
+const choices=stages.map(([name],i)=>{
+  const el=document.createElement("button");
+  const num=document.createElement("b");
+  num.textContent=String(i+1).padStart(2,"0");
+  el.append(num,name);
+  el.addEventListener("click",()=>show(i));
+  $("steps").append(el);
+  return el;
+});
+function show(i){
+  index=i;
+  const [,code,why,alive,total]=stages[i];
+  const amount=alive.length*4;
+  $("prev").disabled=i===0;
+  $("next").disabled=i===stages.length-1;
+  choices.forEach((button,k)=>button.setAttribute("aria-pressed",String(k===i)));
+  $("statement").textContent=code;
+  $("why").textContent=why;
+  $("busy").textContent=amount+" MiB";
+  $("reserved").textContent=total+" MiB";
+  $("unused").textContent=(total-amount)+" MiB";
+  $("buffers").replaceChildren();
+  $("meter").replaceChildren();
+  for(let n=0;n<8;n++){
+    const label="ABC"[n];
+    const active=!!label && alive.includes(label);
+    const cell=document.createElement("div");
+    cell.className="cell"+(!total?" gone":active?(label==="C"?" result":" busy"):"");
+    cell.textContent=active?label:"·";
+    $("meter").append(cell);
+    if(label){
+      const state=document.createElement("span");
+      state.textContent="d_"+label.toLowerCase()+" · "+(active?"在用 4 MiB":i<n?"待申请":"已释放");
+      if(active)state.className="live";
+      $("buffers").append(state);
+    }
+  }
+}
+$("prev").onclick=()=>show(Math.max(0,index-1));
+$("next").onclick=()=>show(Math.min(stages.length-1,index+1));
+show(index);
+</script>
+</body>
+</html>
