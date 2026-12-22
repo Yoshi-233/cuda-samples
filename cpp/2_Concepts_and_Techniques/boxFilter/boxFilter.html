@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>boxFilter · 一次只换两个数</title>
+<style>
+:root{color-scheme:light dark;--paper:#ffffff;--bg:#eef3f7;--ink:#142d42;--muted:#455d72;--line:#c8d5e1;
+  --blue:#1358a4;--sheet:#e6effd;--green:#07654c;--in:#daf5e9;--red:#a63221;--out:#ffede5}
+@media(prefers-color-scheme:dark){
+  :root{--paper:#162736;--bg:#0d1926;--ink:#e5f3ff;--muted:#b0c7da;--line:#3b546b;--blue:#97cbff;
+    --sheet:#1a385a;--green:#89e2c5;--in:#153f37;--red:#ffad96;--out:#4e2d29}
+}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--bg);font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1020px;margin:auto;padding:22px 18px}
+header,.bar,.options,.nav,.result{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,.bar,.nav,.result{justify-content:space-between}
+header,.small,small{font-size:14px;color:var(--muted)}
+a{color:var(--blue);text-underline-offset:4px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,3vw,30px);letter-spacing:.02em;margin:10px 0 3px}
+h2{font-size:18px}
+code,output,.matrix b,.matrix button,.cell,.num{font:600 16px/1.5 Consolas,monospace;font-variant-numeric:tabular-nums}
+button{font:inherit;font-size:15px;border:1px solid var(--line);border-radius:9px;
+  padding:6px 12px;background:var(--paper);color:var(--ink);cursor:pointer}
+button:hover:not(:disabled),button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+button:disabled{cursor:default;opacity:.4}
+button[aria-pressed=true],button.chosen{background:var(--blue);color:var(--paper);border-color:var(--blue)}
+.bar{margin:18px 0 12px}
+.panels{display:grid;grid-template-columns:minmax(0,41fr) minmax(0,59fr);gap:14px}
+section{background:var(--paper);padding:16px;border:1px solid var(--line);border-radius:16px;min-width:0}
+.matrix{display:grid;grid-template-columns:20px repeat(8,minmax(0,1fr));gap:4px;align-items:center;margin:12px 0;text-align:center;container-type:inline-size}
+.matrix b{color:var(--muted);font-size:13px}
+.matrix button{padding:0;min-height:32px;height:100%;aspect-ratio:1;width:100%;font-size:14px;border-radius:6px}
+.matrix.decimals button{font-size:clamp(9px,3.3cqw,14px);letter-spacing:-.035em}
+.matrix .used{background:var(--sheet);color:var(--blue);border-color:var(--blue)}
+.matrix .track{background:var(--bg)}
+#thread{margin:7px 0 10px}
+.cells{display:grid;gap:5px;text-align:center;margin:6px 0 12px;container-type:inline-size}
+.cell{background:var(--sheet);border-radius:7px;padding:4px 0;font-size:18px}
+.cells.decimals .cell{font-size:clamp(9px,3.4cqw,17px);letter-spacing:-.03em}
+.cell span{display:block;color:var(--muted);font-size:13px;font-weight:400}
+.cell.empty{background:transparent}
+.remove{color:var(--red);background:var(--out)}
+.add{color:var(--green);background:var(--in)}
+.remove span,.add span{color:inherit}
+.legend{border-radius:5px;padding:1px 5px}
+#old,#now{font-size:14px;min-height:23px}
+#math{padding:11px 12px;margin:12px 0;border-radius:10px;background:var(--bg);overflow-wrap:anywhere}
+#math code,#math output{display:block}
+#math output{font-size:18px;color:var(--blue);margin-top:6px}
+#why{font-size:14px}
+.nav{margin-top:12px}
+.result{margin-top:14px;gap:10px}
+.result code{color:var(--blue);display:block;overflow-wrap:anywhere;font-size:18px}
+.result button{border-color:var(--blue);color:var(--blue)}
+#warp{margin-top:20px;scroll-margin-top:12px}
+#warp .options,#warp p{margin-top:8px}
+#lanes{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:5px;margin:12px 0}
+#lanes button{padding:5px 0;font:600 14px/1.5 Consolas,monospace}
+#lanes span{display:block;font-size:12px;font-weight:400}
+#lanes .near{color:var(--blue);background:var(--sheet);border-color:var(--blue)}
+#where{background:var(--bg);border-radius:10px;padding:10px 12px}
+#where code{display:block;color:var(--blue);overflow-wrap:anywhere}
+#where p{margin:4px 0 0}
+@media(max-width:720px){#lanes{grid-template-columns:repeat(4,minmax(0,1fr))}#where code{font-size:14px}}
+footer{margin:12px 2px}
+@media(max-width:790px){
+  main{max-width:590px;padding:12px 10px}.panels{grid-template-columns:1fr}
+  .matrix button{aspect-ratio:auto;min-height:32px}.matrix{gap:3px}
+  section{padding:12px}.bar{gap:10px}.options{gap:5px}
+  .cells{gap:3px}.cell{font-size:15px}.cell span{font-size:11px}button{padding:5px 9px;font-size:14px}
+  #math code,#math output,.result code{font-size:15px}body{font-size:15px}
+  .nav{gap:4px}.small,header,small,#old,#now{font-size:13px}
+}
+</style>
+</head>
+<body>
+<main>
+  <header><strong>02　/　boxFilter</strong><a href="#warp">跳到 warp 访存</a><a href="boxFilter_kernel.cu">对照 CUDA 源码</a></header>
+  <h1>窗口移一格，加一项、减一项</h1>
+  <p>点选格子跟踪一个输出。先看横向如何写入中间图，再看纵向从中间图读回哪些数。</p>
+  <div class="bar">
+    <div class="options" role="group" aria-label="处理方向">
+      <button id="horizontal">① 横向求均值</button>
+      <button id="vertical">② 纵向求均值</button>
+    </div>
+    <div class="options" role="group" aria-label="半径">
+      <span>半径 r</span><button data-r="1">1</button><button data-r="2">2</button><button data-r="3">3</button>
+      <button id="reset">复位</button>
+    </div>
+  </div>
+  <div class="panels">
+    <section>
+      <h2 id="title"></h2>
+      <p class="small">列 x 向右，行 y 向下，下标从 0 开始。</p>
+      <div class="matrix" id="matrix" role="group" aria-label="选择中心像素"></div>
+      <p class="small">实色为中心，浅色为同一窗口的其他位置。越过边缘时，最近的边缘值会多用几次。</p>
+    </section>
+    <section>
+      <h2 id="mode"></h2>
+      <p id="thread"></p>
+      <p id="old"></p><div class="cells" id="before"></div>
+      <p id="now"></p><div class="cells" id="after"></div>
+      <div id="math" aria-live="polite"><code id="sum"></code><output id="value"></output></div>
+      <p id="why"></p>
+      <div class="nav">
+        <button id="back">← 上一格</button><button id="start">看起点</button><button id="next">下一格 →</button>
+      </div>
+    </section>
+  </div>
+  <section class="result">
+    <div><h2 id="target"></h2><code id="flow"></code></div>
+    <button id="switch"></button>
+  </section>
+  <footer class="small">课堂输入是 8×8 的单通道浮点数组。用原例的 d_boxfilter_x_global 和 d_boxfilter_y_global 各启动一个 8 线程块做对照。图中按数学均值计算，方格最多显示一位小数，算式最多显示两位。茶壶演示走另一条 RGBA 纹理路径。</footer>
+  <section id="warp">
+    <h2>茶壶图 · 同一条指令的 32 个地址</h2>
+    <p>原图 1024×1024，每块 64 个线程，半径 14。切换读写位置，跟踪 (782, 132) 所在的 warp。</p>
+    <div class="options" role="group" aria-label="选择访存指令">
+      <button data-op="0">横向写中间图</button>
+      <button data-op="1">纵向读中间图</button>
+      <button data-op="2">纵向写结果</button>
+    </div>
+    <p id="access"></p>
+    <p class="small">按钮上方是 warp 内编号，下方是数组元素下标。点一个线程，看哪些线程与它访问同一个 32 字节区段。</p>
+    <div id="lanes" role="group" aria-label="选择 warp 内线程"></div>
+    <div id="where" aria-live="polite"><code id="address"></code><p id="segment"></p></div>
+    <p id="stride"></p>
+    <p class="small">这里只比较线性缓冲区，按首地址对齐推算。区段数不等于实际访问显存的次数，也不代表 CUDA 数组中的纹理排布。</p>
+  </section>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const put = (id, text) => { el(id).textContent = text };
+const clamp = n => Math.max(0, Math.min(7, n));
+const fmt = a => String(Number(a.toFixed(2)));
+const compact = a => String(Number(a.toFixed(1)));
+const sum = list => list.reduce((a, b) => a + b, 0);
+const input = Array.from({length:64}, (_, i) => [10,20,30,40,50,100,70,80][i%8]+10*Math.floor(i/8));
+let x=3, y=0, r=2, vertical=false;
+const buttons=[];
+for (let row=-1;row<8;row++) {
+  for (let col=-1;col<8;col++) {
+    if (row<0 || col<0) {
+      const label=document.createElement("b");
+      label.textContent = row<0 ? (col<0 ? "" : col) : row;
+      el("matrix").appendChild(label);
+      continue;
+    }
+    const btn=document.createElement("button");
+    btn.onclick=()=>{x=col;y=row;paint()};
+    el("matrix").appendChild(btn);
+    buttons.push(btn);
+  }
+}
+function paint(){
+  const width=2*r+1, center=vertical?y:x, fixed=vertical?x:y;
+  const axis=vertical?"y":"x", unit=vertical?"行":"列", thread=vertical?"列":"行";
+  const indices=p=>Array.from({length:width},(_,j)=>clamp(p+j-r));
+  const temp=input.map((_,i)=>sum(indices(i%8).map(j=>input[i-i%8+j]))/width);
+  const index=8*y+x, final=sum(indices(y).map(j=>temp[j*8+x]))/width;
+  const data=vertical?temp:input;
+  const address=i=>vertical?8*i+x:8*y+i;
+  const windowAt=p=>indices(p).map(j=>data[address(j)]);
+  const previous=center?windowAt(center-1):[], current=windowAt(center);
+  const mean=vertical?final:temp[index];
+  const active=indices(center).map(address);
+  const stage=center===0?"初始化":center<=r?(vertical?"上边缘":"左边缘"):
+      center>=8-r?(vertical?"下边缘":"右边缘"):"中间循环";
+  el("horizontal").setAttribute("aria-pressed",String(!vertical));
+  el("vertical").setAttribute("aria-pressed",String(vertical));
+  document.querySelectorAll("[data-r]").forEach(b=>b.setAttribute("aria-pressed",String(+b.dataset.r===r)));
+  put("title",vertical?"中间图 temp · 已完成横向平均":"输入图 id · 每行比上一行多 10");
+  for (const name of ["matrix","before","after"]) el(name).classList.toggle("decimals",vertical && r!==2);
+  buttons.forEach((b,i)=>{
+    b.textContent=compact(data[i]);
+    b.title=fmt(data[i]);
+    b.className=i===index?"chosen":active.includes(i)?"used":(vertical?i%8:Math.floor(i/8))===fixed?"track":"";
+    b.setAttribute("aria-label","列 "+i%8+" 行 "+Math.floor(i/8)+" 值 "+b.textContent);
+    b.setAttribute("aria-pressed",String(i===index));
+  });
+  put("mode","d_boxfilter_"+axis+"　·　"+stage);
+  put("thread","线程 "+fixed+" 负责第 "+fixed+" "+thread+"，当前中心 "+axis+" = "+center+"。窗口内有 "+width+" 项。");
+  function draw(id,prev) {
+    const node=el(id);
+    node.style.gridTemplateColumns="repeat("+(width+1)+",minmax(0,1fr))";
+    const vals=prev?previous:current;
+    const cells=indices(center-(prev?1:0)).map((n,j)=>{
+      const state=center===0?"":prev&&j===0?" remove":!prev&&j===width-1?" add":"";
+      return '<div class="cell'+state+'" title="'+fmt(vals[j])+'"><span>'+unit+' '+n+'</span>'+compact(vals[j])+'</div>';
+    });
+    const empty='<div class="cell empty"></div>';
+    node.innerHTML=prev?cells.join("")+empty:empty+cells.join("");
+  }
+  el("before").style.display=center?"grid":"none";
+  if(center){
+    draw("before",true);
+    el("old").innerHTML='上一格　<span class="remove legend">移出 '+fmt(previous[0])+'</span>';
+    el("now").innerHTML='当前格　<span class="add legend">加入 '+fmt(current[width-1])+'</span>';
+    put("sum","t = "+fmt(sum(previous))+" + "+fmt(current[width-1])+" − "+fmt(previous[0])+" = "+fmt(sum(current)));
+    const left=center-r-1, right=center+r;
+    const desc=n=>n===clamp(n)?unit+" "+n:unit+" "+n+" 越界，取"+unit+" "+clamp(n);
+    put("why","移出 "+axis+" − r − 1，即"+desc(left)+"。加入 "+axis+" + r，即"+desc(right)+"。复用中间的 "+(width-1)+" 项。");
+  } else {
+    put("old","还没有上一格，先直接算第一个窗口的和。");
+    put("now","起点　边缘值共出现 "+(r+1)+" 次");
+    put("sum","t = "+current.map(fmt).join(" + ")+" = "+fmt(sum(current)));
+    put("why","先用第 0 "+unit+"补齐越界的 "+r+" 项。循环从 0 加到 "+r+"，其中还会包含一次第 0 "+unit+"本身。");
+  }
+  draw("after",false);
+  const approx=Math.abs(Number(fmt(mean))-mean)>1e-8?" ≈ ":" = ";
+  put("value",(vertical?"out":"temp")+"["+index+"] = "+fmt(sum(current))+" / "+width+approx+fmt(mean));
+  el("back").disabled=center===0;
+  el("next").disabled=center===7;
+  el("start").disabled=center===0;
+  put("target","像素 ("+x+", "+y+")　·　下标 "+y+" × 8 + "+x+" = "+index);
+  put("flow","输入 "+input[index]+" → 横向 "+fmt(temp[index])+" → 纵向 "+fmt(final));
+  put("switch",vertical?"返回横向，追踪这个中间值":"切到纵向，追踪这一列");
+}
+function move(step){
+  if(vertical)y=clamp(y+step);
+  else x=clamp(x+step);
+  paint();
+}
+el("back").onclick=()=>move(-1);
+el("next").onclick=()=>move(1);
+el("start").onclick=()=>move(-8);
+el("horizontal").onclick=()=>{vertical=false;paint()};
+el("vertical").onclick=()=>{vertical=true;paint()};
+el("switch").onclick=()=>{vertical=!vertical;paint()};
+el("reset").onclick=()=>{x=3;y=0;r=2;vertical=false;paint()};
+document.querySelectorAll("[data-r]").forEach(b=>b.onclick=()=>{r=+b.dataset.r;paint()});
+document.addEventListener("keydown",e=>{
+  if(e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.key==="ArrowLeft"||e.key==="ArrowRight"){
+    e.preventDefault();
+    move(e.key==="ArrowLeft"?-1:1);
+  }
+});
+paint();
+
+// 第 2 个例子单独使用茶壶图的启动参数，和上面的 8×8 控件互不影响。
+const instructions = [
+  {block:2, lane:4, array:"d_temp", action:"写", description:"块 2 的第一个 warp 同时写第 782 列，32 个线程各负责一行。"},
+  {block:12, lane:14, array:"d_temp", action:"读", description:"块 12 的第一个 warp 计算第 118 行时，要加入第 118 + 14 = 132 行。32 个线程各负责一列。"},
+  {block:12, lane:14, array:"d_dest", action:"写", description:"同一批纵向线程继续向下滑到第 132 行，此时窗口覆盖第 118～146 行。"}
+];
+const operations=Array.from(document.querySelectorAll("[data-op]"));
+const laneButtons=Array.from({length:32},(_,i)=>{
+  const btn=document.createElement("button");
+  btn.onclick=()=>showAccess(op,i);
+  el("lanes").appendChild(btn);
+  return btn;
+});
+let op=0;
+function showAccess(n,lane=instructions[n].lane){
+  op=n;
+  const ins=instructions[n];
+  const col=i=>n===0?782:768+i;
+  const row=i=>n===0?128+i:132;
+  const index=i=>row(i)*1024+col(i);
+  const segment=i=>Math.floor(index(i)/8);
+  const same=laneButtons.map((_,i)=>i).filter(i=>segment(i)===segment(lane));
+  operations.forEach((b,j)=>b.setAttribute("aria-pressed",String(j===n)));
+  laneButtons.forEach((b,i)=>{
+    b.innerHTML="<span>lane "+i+"</span>"+index(i);
+    b.className=i!==lane&&same.includes(i)?"near":"";
+    b.setAttribute("aria-pressed",String(i===lane));
+  });
+  put("access",ins.description);
+  put("address","块 "+ins.block+"，线程 "+lane+"　("+col(lane)+", "+row(lane)+")　"+ins.action+" "+ins.array+"["+index(lane)+"]");
+  const group=same.length===1?"只有当前线程落在该区段。":"lane "+same[0]+"～"+same[same.length-1]+" 共用该区段。";
+  put("segment","字节偏移 "+index(lane)+" × 4 = "+(index(lane)*4)+"。"+group);
+  const step=index(1)-index(0);
+  put("stride","相邻线程相差 "+step+" 个像素，即 "+step*4+" 字节。整个 warp 本次涉及 "+32/same.length+" 个 32 字节区段。");
+}
+operations.forEach((b,i)=>b.onclick=()=>showAccess(i));
+showAccess(0);
+</script>
+</body>
+</html>

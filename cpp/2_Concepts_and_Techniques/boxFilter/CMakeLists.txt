@@ -26,11 +26,16 @@ if(WIN32)
     endif()
 endif()
 
+# 这个目标同时包含窗口演示和无窗口测试。两条路径共用 boxFilter.cpp，
+# 编译时仍要找到 OpenGL 和 GLUT。若没有生成目标，先看下方的两条跳过提示。
 find_package(OpenGL)
 find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # boxFilter.cpp 负责加载图像、分配输出和选择运行模式。
+        # boxFilter_kernel.cu 定义 CPU 能调用的启动函数和 GPU 核函数。
+        # boxFilter_cpu.cpp 保留单通道浮点对照实现，茶壶图测试实际读取参考 PPM 来比较。
         add_executable(boxFilter boxFilter.cpp boxFilter_cpu.cpp boxFilter_kernel.cu)
         target_compile_options(boxFilter PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(boxFilter PRIVATE cxx_std_17 cuda_std_17)
@@ -44,6 +49,8 @@ if(${OpenGL_FOUND})
             ${GLUT_LIBRARIES}
         )
         # Copy data files to output directory
+        # 把原图 teapot1024.ppm 及两张单轮参考图复制到构建目录的 data 下。
+        # 在生成的程序所在目录，可执行 ./boxFilter -radius=14 -passes=1 -file=data/ref_14.ppm。
         add_custom_command(TARGET boxFilter POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_CURRENT_SOURCE_DIR}/data

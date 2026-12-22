@@ -1701,3 +1701,77 @@ T400 原例运行通过。为区分“收到同一个句柄”和“当前确实
 [注册 PBO](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L401) 得到可反复使用的资源句柄。`display` 先映射这个资源，再通过 [cudaGraphicsResourceGetMappedPointer](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L176) 的两个输出参数取得本次设备地址和可用字节数。512×512 的灰度输出需要 262144 字节。CPU 保存这个地址供核函数写入，无需把输出先拷回主机。
 
 同一默认流里，映射保证先前提交的 GL 操作完成后 CUDA 才开始写。[解除映射](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L185)保证该流先前的工作完成后，GL 才从 PBO [更新显示纹理](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L194)。此后 CUDA 不能继续使用旧地址，下次映射得到的值可能变化。窗口关闭时先注销资源，再由 GL 删除缓冲。与之对照，[无窗口测试](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.cpp#L469) 自己分配显存，回读后自行调用 `cudaFree`。[CUDA 图形互操作的映射与同步约定](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__INTEROP.html)
+
+## 滑动窗口怎样复用上一个和
+
+上一例的 [ComputeBox](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L136) 每个输出都加九个灰度值。方框滤波给窗口内每个位置相同的权重。把一个 5×5 窗口按行分成五段，每段求五个数的均值，再对这五个均值取平均。精确计算下，原来 25 个数对结果的权重都是 1/25。沿同一行或列走的时候，还能保留上一格的和，省去重复相加。实际实现如果会在中间步骤转成字节，还要考虑量化。
+
+### 第一个窗口和移出项
+
+[d_boxfilter_x](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L121) 的 `id` 已指向当前行首。`w = 8` 和 `r = 2` 取自源码示意图，下面的数值是另选的课堂输入。用[滑动窗口交互图](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter.html)复习时，点“看起点”，再按右箭头。下标从 0 开始。
+
+```text
+列号     0   1   2   3   4    5   6   7
+输入    10  20  30  40  50  100  70  80
+```
+
+[初始化](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L130)时，左边缺的两项各取一次第 0 列，再加上第 0～2 列。`t = 10 × 2 + 10 + 20 + 30 = 80`。写入时乘 `scale = 1 / (2r + 1) = 1/5`，得到 16。留在 `t` 里供下次使用的仍然是 80。
+
+| 中心 x | 实际取到的五个列号 | 窗口和 t 的变化 | 横向结果 |
+| --- | --- | --- | --- |
+| 0 | 0、0、0、1、2 | 80 | 16 |
+| 1 | 0、0、1、2、3 | 80 + 40 − 10 = 110 | 22 |
+| 2 | 0、1、2、3、4 | 110 + 50 − 10 = 150 | 30 |
+| 3 | 1、2、3、4、5 | 150 + 100 − 10 = 240 | 48 |
+| 4 | 2、3、4、5、6 | 240 + 70 − 20 = 290 | 58 |
+| 5 | 3、4、5、6、7 | 290 + 80 − 30 = 340 | 68 |
+| 6 | 4、5、6、7、7 | 340 + 80 − 40 = 380 | 76 |
+| 7 | 5、6、7、7、7 | 380 + 80 − 50 = 410 | 82 |
+
+[主循环](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L150)里 `x` 表示**新中心**。旧中心是 `x - 1`，旧窗口最左项的下标是 `(x - 1) - r`，因此减 `id[x - r - 1]`。新窗口最右项是 `id[x + r]`。在 [x = 1、2](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L142) 时移出的是左侧补的值，在 [x = 6、7](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L162) 时加入的是右侧补的值。首次求和的工作量随半径增长，之后每次滑动都只需一次加和一次减。
+
+### 两个线程怎样接力计算同一个像素
+
+临时程序直接调用 [d_boxfilter_x_global](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L219) 和 [d_boxfilter_y_global](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L226)。输入为 8×8，每一行比前一行各加 10。两个核函数在同一流依次执行，每次启动一块 8 个线程。同一轮内，第一步按行并行，第二步按列并行。一个线程在它负责的行或列内顺序滑动。
+
+以 (x, y) = (3, 0) 为例，横向线程 0 把 48 写到 `temp[3]`。纵向线程 3 拿到 `&temp[3]`，沿列每下移一行就跨 8 个元素。[纵向起点](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L183)使用全图下标 3、3、3、11、19，对应 48、48、48、58、68。最终 `out[3] = 270 / 5 = 54`。两个核函数间靠同一流的执行顺序保护中间图。课堂用的两个全局内存核函数与茶壶演示的 [RGBA 入口](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L624) 要分开看。
+
+### 茶壶图中的两个线程
+
+[runSingleTest](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter.cpp#L555) 将普通显存 `d_result` 传给 [boxFilterRGBA](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L624) 的 `d_dest`。[窗口模式](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter.cpp#L211) 则传入当前映射的 PBO 地址，计算完解除映射，再更新 GL 纹理。以下跟踪单轮 1024×1024 的茶壶图，半径 14，每个方向的 29 个采样值分别求平均。两次核函数都用 16 个块，每块 64 个线程，依次提交到同一默认流，横向写完中间图后纵向才会开始读。
+
+| 阶段 | 块号、块内线程号 | (782, 132) 对应的数据 |
+| --- | --- | --- |
+| 输入图 | 单个原始纹素 | RGBA 为 (135, 126, 90, 0) |
+| [横向](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L334) | 块 2，线程 4，固定 y = 2 × 64 + 4 = 132 | 窗口从 767～795 滑到 768～796。写 `d_temp[135950] = 0x005D7F86`，即 (134, 127, 93, 0) |
+| [纵向](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L378) | 块 12，线程 14，固定 x = 12 × 64 + 14 = 782 | 窗口滑到 118～146 行。写 `d_dest[135950] = 0x00496469`，即 (105, 100, 73, 0) |
+
+下标从 0 开始。数组下标为 `132 × 1024 + 782 = 135950`，每个 `unsigned int` 占 4 字节，字节偏移为 543800。[纵向核函数开头](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L380)已经将两个指针都移到第 782 列，随后使用 `od[y * w]`，再加一次 x 会算重。
+
+### 一个线程与整个线程束的访问顺序
+
+合并访存要在同一条指令上横向比较一个 warp 内各线程访问的地址。用[交互图的 warp 访存区](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter.html#warp)切换三条指令，观察同一个位置的写入和读出。
+
+| 线性缓冲上的指令 | 同一 warp 的位置 | 相邻线程的字节间隔 | 覆盖的 32 字节区段数 |
+| --- | --- | ---: | ---: |
+| [横向写中间图](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L363) | 固定列 782，行号 128～159 | 4096 | 32 |
+| [纵向读中间图](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L412) | 计算 y = 118，加入第 132 行，列号 768～799 | 4 | 4 |
+| [纵向写结果](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L418) | 固定行 132，列号 768～799 | 4 | 4 |
+
+按本次地址对齐和 T400 的 32 字节区段推算。一个纵向线程在相邻两次循环之间跨 4096 字节，同一步各线程取的却是连续的 32 个像素。横向读取若按行主序直接读线性数组，会遇到与横向写入一样的大跨度。示例让纹理单元读取二维邻域，利用二维空间局部性，同时处理插值和边界。横向输出依旧是跨行写。这些区段数不能直接换算成显存访问次数或加速比。[NVIDIA 合并访存说明](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#coalesced-access-to-global-memory) · [纹理缓存](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#texture-memory)
+
+### 整数纹理坐标与颜色打包
+
+[initTexture](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L471) 的 `normalizedCoords = false` 指坐标用纹素为单位。此时 `Wrap` 会回退到 `Clamp`。`cudaReadModeNormalizedFloat` 管像素值，把 8 位无符号通道映射到 [0,1]。`cudaFilterModeLinear` 则决定二维插值。把坐标和读回值的归一化分开理解。[纹理对象参数](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TEXTURE__OBJECT.html) · [线性采样公式](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#linear-filtering)
+
+在 T400 上用原例的纹理对象单独采样，将返回值乘 255，便于对照 PPM 文件。坐标 (782.5, 132.5) 正好落在纹素中心，得到 RGB (135, 126, 90)。原例的整数采样点 (782, 132) 位于四个纹素中心之间，得到约 (134, 126.751, 92)。绿色分量按理想双线性插值计算为 (128 + 129 + 124 + 126) / 4 = 126.75。一次横向滤波平均的是 29 次这样的采样结果。若把采样坐标都改为加 0.5，滤波结果会随之变化。
+
+[rgbaFloatToInt](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L297) 先把四个浮点分量各自限制在 [0,1]，乘 255 后转无符号整数，舍去小数。按高位到低位排成 `0xAABBGGRR`。例如横向中间值 (134, 127, 93, 0) 的十六进制分量依次为 86、7F、5D、00。[rgbaIntToFloat](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L311) 取回各字节并除以 255。每个方向都经过一次量化，直接对原图求 29×29 的均值不一定得到相同字节。
+
+第 782 列、第 118～146 行的横向中间值按字节求和为 (3067, 2924, 2141)。其中第 118～122 行的 RGB 全为 0，这解释了为什么红色分量从 134 降到 105。按字节尺度换算，三个和除以 29 得到约 (105.76, 100.83, 73.83)，转整数得到 (105, 100, 73)，与回读结果一致。
+
+### 第一轮从哪里读原图
+
+[原例](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L649)用总轮数 `iterations > 1` 选临时纹理。[d_tempArray](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L457) 刚分配时没有填入原图，第一次调用时就可能读到未初始化的数据，再次调用还可能读到前一帧。正确顺序为第 0 轮取原图，后面每轮取前一轮的结果，只有下一轮还要读时才把输出复制进临时数组。此处的 `d_tempArray` 用于两轮之间传递结果，`d_temp` 则在一轮的横向与纵向之间传递结果。
+
+独立修复见 [NVIDIA/cuda-samples PR #492](https://github.com/NVIDIA/cuda-samples/pull/492)。原例附的两张参考图仅用于单轮。验证多轮时，使用相同半径连续运行原版单轮滤波，将上次输出作为下次输入，再把最后的图与一次多轮的输出逐字节比较。

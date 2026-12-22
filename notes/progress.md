@@ -6,9 +6,9 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-22 · 第 2 章 FunctionPointers，65%，第 1/1 次。** 已讲到 [setupFunctionTables](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L460) 如何取得设备函数指针、[sobelFilter](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L501) 如何传递编号和指针，以及 [SobelTex](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L358) 和 [SobelShared](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L207) 如何计算茶壶图的像素 (391, 66)。自动测试通过，未运行 OpenGL 窗口。可用[交互图](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.html)和[自测](questions.md#两个滤波函数分别在哪里选择)确认两次选函数的区别。已给主程序、核函数、头文件和构建路径加中文注释，另补了[映射地址的有效期](knowledge.md#为什么每帧都要重新取得映射指针)。
+**2026-12-22 · 第 2 章 boxFilter，75%，第 2/2 次。** 前半节用 [8×8 浮点数组](knowledge.md#第一个窗口和移出项) 看滑动窗口，后半节从 [runSingleTest](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter.cpp#L555) 跟到 [boxFilterRGBA](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L624)。跟踪茶壶图 (782, 132) 的两次写入，讨论[颜色与坐标](knowledge.md#整数纹理坐标与颜色打包)、同一 warp 内的访存和[多轮输入问题](knowledge.md#第一轮从哪里读原图)。已用原程序和临时程序在 T400 验证。可用[交互图](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter.html)及[自测](questions.md#纵向线程为什么能合并访存)复习。主程序、CPU 对照、CUDA 核函数和构建规则均已添加详细中文注释。
 
-**下次继续**　按目录接着看 [boxFilter_kernel.cu](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L93) 的横向滑动窗口，从本次九个像素求均值过渡到移出一项、加进一项，再对照 [boxFilterRGBA](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter_kernel.cu#L458) 的横纵两次处理。
+**下次继续**　接着读 [convolutionSeparable.cu](../cpp/2_Concepts_and_Techniques/convolutionSeparable/convolutionSeparable.cu#L53) 的 convolutionRowsKernel。先比较均值与带权卷积，再讲一个线程如何借助共享内存处理 8 个输出。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -68,6 +68,7 @@
 | 已讨论、运行并加注释 | [threadMigration](knowledge.md#两个主机线程怎样共用一个上下文) 比较每条 CPU 线程的上下文栈、共享的句柄、独立的显存分配和计数器的锁。[上下文栈交互图](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.html) · [自测](questions.md#一个线程弹出上下文会影响另一个线程吗) |
 | 已讨论、运行并加注释 | [inlinePTX](knowledge.md#用内联汇编读取线程束内的编号) 对照 CUDA C++、PTX 和 SASS，解释为什么块大小取 250 时 CPU 参考值会失配。[线程编号交互图](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.html) · [自测](questions.md#换块之后如何计算线程束内的编号) |
 | 已讨论、加注释，自动测试通过 | [FunctionPointers](knowledge.md#用设备函数指针组合图像滤波) 对照 GPU 端按编号查表和 CPU 端选取设备函数指针，跟踪同一像素的四种结果。[交互图](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers.html) · [自测](questions.md#两个滤波函数分别在哪里选择) |
+| 已讲两次、运行并加注释 | [boxFilter](knowledge.md#滑动窗口怎样复用上一个和) 从半径 2 的五项滑动和推到[真实图像的两次读写](knowledge.md#茶壶图中的两个线程)和合并访存。[交互图](../cpp/2_Concepts_and_Techniques/boxFilter/boxFilter.html) · [自测](questions.md#为什么要多减一格) |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -100,6 +101,9 @@
 | 临时目录运行 `threadMigration` | T400、计算能力 7.5，Release 原例使用 2 个工作线程，校验通过。临时副本在两个线程都完成分配后加入主机屏障，用 `cuCtxGetCurrent` 验证二者同时选中同一个上下文，两个 128 字节的设备地址不同。两份回读的下标 0、7、31 都为 32、25、1，成功计数为 2。浏览器在 1060 和 375 像素宽度下分别核对两种退出顺序、七个步骤和 32 个线程下标。添加注释后只检查差异。 |
 | 临时目录运行 `inlinePTX` | T400、CUDA 13.2、sm_75，Release 原例打印 `Test Successful.`。临时程序调用原核函数和 CPU 参考函数，长度 1000，每块 256 个线程时完全一致，改为 250 时从下标 250 起有 750 项不同。两次 GPU 结果都与块内线程下标模 32 一致。另用 nvcc 和 nvdisasm 查看同一核函数的 PTX 与 SASS。浏览器在 1000 和 375 像素宽度下分别核对两种配置的全部 2000 项，添加注释后未重新编译。 |
 | 临时目录运行 `FunctionPointers` | T400、CUDA 13.2，临时目录提供 GLUT 依赖。原例无窗口模式 0、1、2 通过，三张图的像素与对应参考图完全相同。另用临时程序链接原例的 CUDA 目标文件，测试两条计算路径各四种组合，亮度为 1，每次 262144 个像素都与 CPU 计算一致。交互图在 1000 和 375 像素宽度下分别核对四个相邻像素的 32 个结果。添加注释后只核对差异和链接，未重新编译或运行。 |
+| 临时程序调用 boxFilter 的两个浮点全局内存核函数 | T400 上半径 1、2、3 各检查 64 个中间值和 64 个最终值，与 CPU 直接求和的绝对误差均不超过 0.0001。交互图在浏览器 1000 和 375 像素宽度下分别核对了全部 384 个结果，误差不超过显示精度。 |
+| 临时目录运行 boxFilter 的 RGBA 路径 | CUDA 13.2，Release，原例半径 14 和 22 的单轮结果逐字节匹配参考图。没有启动 GL 窗口。临时程序链接原核函数，半径 14 时 (782, 132) 的下标为 135950。横向块 2 的线程 4 和纵向块 12 的线程 14 得到的 RGB 依次为 (134, 127, 93)、(105, 100, 73)，原图为 (135, 126, 90)。另用同一纹理对象对比整数采样和加半个像素的采样。浏览器在 1000 和 375 像素宽度分别核对了交互图中 3 条访存指令的 96 个地址。添加注释后只核对差异和链接，未重新编译或运行。 |
+| [上游修复 PR #492](https://github.com/NVIDIA/cuda-samples/pull/492) 的独立构建 | 两个半径各验证 1、2、3 轮。原版多轮在本机输出全黑，修复后六张图均与连续执行单轮的结果逐字节相同。另用 128×64 输入预填临时数组，分别检查两种封装连续调用两次的结果。浮点封装用独立的单通道纹理验证，额外试用 initTexture(..., false) 在本机创建归一化读取纹理时报错，未包含在本次修复中。 |
 | [上游修复 PR #491](https://github.com/NVIDIA/cuda-samples/pull/491) 的独立构建 | T400 上修复版两个示例都通过。临时程序在同一进程内连续调用第二个函数 3 次，原版创建 6 个事件、销毁 0 个，修复版创建和销毁各 6 个。两版校验了每次调用的输出和 60 次流同步后的池属性。Clang 18 分别针对 x86-64 Linux 和 Windows MSVC 目标检查了常量宽度，Windows 只做编译期检查。[修复说明](knowledge.md#释放阈值的宽度和计时事件的清理) |
 | [上游修复 PR #490](https://github.com/NVIDIA/cuda-samples/pull/490) 的独立构建 | [指数计数](knowledge.md#长度检查为何漏掉计数错误)单测覆盖 65553 个输入，修复前有 32783 个不符，修复后全部通过。T400 上运行修复版双调排序，原例 15 种长度全部通过。独立程序对两种排序分别测试 2～8192 的 13 种二次幂长度、升降序、互异键和重复键，共 104 组，每组 16384 项，核对顺序、分组、原下标排列和键值对应关系。 |
 | [上游修复 PR #488](https://github.com/NVIDIA/cuda-samples/pull/488) 的独立构建 | 在 T400 上通过了 9 种规模 × 4 种模式共 36 组输入。另用临时副本为整数和浮点键分别检查 7 种情况。相同键对调原下标仍然通过，配错键、重复下标、两种越界下标和无序键均被检出，程序返回 1。[为什么只验有序会漏错](knowledge.md#排序后怎样找回原来的数据) |
