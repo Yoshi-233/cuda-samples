@@ -15,6 +15,7 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# 同一份 .cu 中包含 CPU 端选卡、建流和 GPU 端核函数。双卡条件在运行时由 getP2PCapableGpuPair 检查。
 add_executable(streamOrderedAllocationP2P streamOrderedAllocationP2P.cu)
 
 target_compile_options(streamOrderedAllocationP2P PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)

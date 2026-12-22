@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>GPU 1 什么时候能读 GPU 0 的数据？</title>
+<style>
+:root{--bg:#f1f5f5;--ink:#142f3c;--muted:#47616d;--edge:#c1d2d8;--paper:#fff;--src:#00665a;--dst:#5941b2;--warn:#a63a12}
+@media(prefers-color-scheme:dark){
+  :root{--bg:#0e191e;--ink:#e6f2f4;--muted:#b1c9ce;--edge:#3d535d;--paper:#16292d;--src:#7fe5c7;--dst:#c3b6ff;--warn:#ffb383}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:890px;margin:auto;padding:22px 18px}
+section,details{padding:18px 20px;background:var(--paper);border-radius:14px;border:1px solid var(--edge);margin:14px 0}
+header,nav,.choices{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+header,nav{justify-content:space-between}
+h1,h2{text-wrap:balance}
+h1{font-size:clamp(23px,4vw,31px);line-height:1.4;margin:8px 0}
+h2{font-size:18px;margin:0 0 8px}
+p{margin:5px 0 0}
+code,header,output{font:600 15px/1.55 Consolas,monospace;overflow-wrap:anywhere}
+a,summary{color:var(--src);font-weight:bold;cursor:pointer}
+small,.sub{color:var(--muted);font-size:14px}
+button{padding:7px 12px;cursor:pointer;line-height:1.5;background:var(--paper);color:var(--ink);border:1px solid var(--edge);border-radius:8px}
+button{font-family:inherit;font-size:15px;font-weight:600}
+button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+button:focus-visible,button:hover{outline:2px solid var(--src);outline-offset:2px}
+.lanes{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;text-align:center;margin:18px 0 12px}
+.src{color:var(--src)}
+.dst{color:var(--dst)}
+.step{display:grid;align-content:center;gap:2px;border:1px solid var(--edge);border-radius:10px;padding:10px 5px;min-width:0}
+.bad{color:var(--warn);border-color:currentColor;border-style:dashed}
+.down{line-height:1.1;font-weight:700}
+.span{grid-column:1 / -1}
+.read{background:var(--bg);padding:12px 6px;border-radius:10px}
+output{display:block;font-size:18px}
+#explain{border-left:4px solid var(--src);padding-left:12px}
+#explain.problem{border-color:var(--warn)}
+#explain.problem b{color:var(--warn)}
+.foot{margin-top:14px;padding-top:12px;border-top:1px solid var(--edge)}
+@media(max-width:590px){
+  main{padding:12px 9px} section,details{padding:12px 10px} .lanes{gap:7px}
+  header,code,small,.sub{font-size:13px} button{font-size:14px;padding:6px 8px} output{font-size:16px}
+}
+</style>
+<main>
+  <header><span>02 / streamOrderedAllocationP2P</span><a href="streamOrderedAllocationP2P.cu">查看源码</a></header>
+  <h1>GPU 1 什么时候能读 GPU 0 的数据？</h1>
+  <p>跟踪 GPU 1 上块 1 的线程 7。它访问的下标是 1 × 256 + 7 = 263，字节偏移为 1052。</p>
+  <section>
+    <nav aria-label="推演条件">
+      <div class="choices" role="group" aria-label="选择依赖条件">
+        <button data-mode="ok">两项都满足</button>
+        <button data-mode="access">缺少权限</button>
+        <button data-mode="wait">缺少等待</button>
+      </div>
+      <div class="choices" role="group" aria-label="选择输入值">
+        <button data-value="7">教学值 7</button>
+        <button data-value="0">原例值 0</button>
+      </div>
+    </nav>
+    <div class="lanes">
+      <strong class="src">GPU 0 · stream1</strong><strong class="dst">GPU 1 · stream2</strong>
+      <div class="step"><b>分配 4 MiB 输入</b><small>从 CPU 拷入 a</small></div>
+      <div class="step"><b>分配 4 MiB 输出</b><small>此时还没读输入</small></div>
+      <div class="down src">↓</div><div class="down dst">↓</div>
+      <div class="step src"><code>cudaEventRecord</code><small id="event"></small></div>
+      <div class="step dst" id="wait"><code>cudaStreamWaitEvent</code><small id="timing"></small></div>
+      <div class="span step src" id="access"><code>cudaMemPoolSetAccess</code><small id="permission"></small></div>
+      <div class="span read" aria-live="polite">
+        <small>GPU 1 跨卡读取 src[263]，乘 2 后写本地 dst[263]</small>
+        <output id="value"></output>
+      </div>
+    </div>
+    <div id="explain"><b id="title"></b><p id="reason"></p></div>
+    <p class="sub foot">按源码推演双卡依赖。权限由主机设置，图中各框的位置不表示实际耗时。缺少等待时假设两条流之间没有其他同步。</p>
+  </section>
+  <section>
+    <h2>为什么两个数组都能在 stream2 里释放？</h2>
+    <p>正常路径中，输入最后一次被核函数读取，输出最后一次被回传操作读取。下方各步都在 GPU 1 的流里按顺序执行。</p>
+    <p><code>等输入事件 → 核函数 → 回传输出 → 释放 src → 释放 dst</code></p>
+    <p>CPU 等 stream2 完成，检查 output[263]。输入归还 GPU 0 的池，输出归还 GPU 1 的池。</p>
+  </section>
+  <details>
+    <summary>为什么切到原例值后看到 0？</summary>
+    <p>单独在本机用 C 库从种子 1 复现初始化，位置 263 得到的随机数为 552473416。整除 2147483647 后得到 0。教学值 7 便于辨认数据方向。两种输入都需要正确的权限与顺序。</p>
+  </details>
+</main>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+let mode="ok",input=7;
+function show(){
+  for(const b of document.querySelectorAll("[data-mode]"))b.setAttribute("aria-pressed",String(mode===b.dataset.mode));
+  for(const b of document.querySelectorAll("[data-value]"))b.setAttribute("aria-pressed",String(input===Number(b.dataset.value)));
+  const access=mode!=="access",wait=mode!=="wait";
+  el("event").textContent="事件完成时，src[263] = "+input;
+  el("timing").textContent=wait?"先等左侧事件完成":"跳过等待，读取有可能抢先";
+  el("wait").classList.toggle("bad",!wait);
+  el("permission").textContent=access?"GPU 0 的池允许 GPU 1 读写":"假设 GPU 1 未获准访问 GPU 0 的池";
+  el("access").classList.toggle("bad",!access);
+  el("explain").classList.toggle("problem",mode!=="ok");
+  if(!access){
+    el("value").textContent="GPU 1 无权读取 src[263]";
+    el("title").textContent="事件已完成，访问权限仍然缺失";
+    el("reason").textContent="即使输入已写好，等待事件也不会授予显存访问权限。此时跨卡读取可能触发非法内存访问。";
+  }else if(!wait){
+    el("value").textContent="dst[263] 的结果没有保证";
+    el("title").textContent="权限已具备，读写顺序仍然缺失";
+    el("reason").textContent="GPU 1 可能在 GPU 0 写好输入之前就读取它。即使某次恰好得到 "+2*input+"，也无法证明同步正确。";
+  }else{
+    el("value").textContent="dst[263] = 2 × "+input+" = "+2*input;
+    el("title").textContent="有权访问，输入也已准备好";
+    el("reason").textContent="GPU 1 直接从 GPU 0 读取 "+input+"，把 "+2*input+" 写在本地。回传完成后，CPU 从 output[263] 读到 "+2*input+"。";
+  }
+}
+for(const b of document.querySelectorAll("[data-mode]"))b.onclick=()=>{mode=b.dataset.mode;show()};
+for(const b of document.querySelectorAll("[data-value]"))b.onclick=()=>{input=Number(b.dataset.value);show()};
+show();
+</script>
+</html>

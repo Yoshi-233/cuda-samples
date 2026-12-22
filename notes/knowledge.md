@@ -1615,3 +1615,21 @@ T400 上每个 SM 有自己的 L1，多个 SM 共用片上 L2，显卡上的 GDD
 双卡时只看 B1。第 0 轮进程 1 要先写完 1，第 1 轮进程 0 才能写 0。[cudaStreamSynchronize](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L254) 让每个 CPU 调用线程等自己的 GPU 流写完。[barrierWait](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L263) 再让所有计算子进程等齐，防止快进程提前覆盖慢进程还在写的缓冲区。这里的参与数为 `procCount`，只有[启动屏障](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L154)还要加上父进程。循环旁的英文注释提到 Event，这段实现实际使用主机共享内存里的计数和标志位。
 
 最后一轮 `i = N - 1`，进程 `w` 写的是编号 `(w + N - 1) % N` 的缓冲区。因此编号为 `id` 的缓冲区最后由进程 `(id + 1) % N` 写入。每个进程把 [ptrs[id] 拷回主机并等待完成](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L271)，按这个编号逐字节比对。子进程先[释放导入的分配并同步](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L297)，父进程[等所有子进程退出](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L532)后再释放原分配、同步并销毁池。[交互图](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.html) · [NVIDIA 导入与释放规则](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html)
+
+## 一张卡上的线程怎样读另一张卡的显存
+
+[memPoolP2PCopy](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L190) 在同一进程内管理两张 GPU，无需跨进程传递池句柄。以下假设选中 GPU 0 和 GPU 1。原例先筛选支持内存池的设备，再按计算能力分组。[同组不足两张](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L131)时跳过。当前只有一张 T400，下面是双卡推演。可在[两条流的交互图](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.html)中切换输入值和依赖条件。
+
+| 顺序 | GPU 0 的 stream1 | GPU 1 的 stream2 |
+| --- | --- | --- |
+| 准备 | [分配输入、从 CPU 拷入 4 MiB、记录事件](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L227) | [分配 4 MiB 输出](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L240)，这一步不依赖输入内容 |
+| 计算 | 持有输入，供 GPU 1 读取 | [等事件再启动核函数](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L260)，远程读输入，在本地写两倍的值 |
+| 收尾 | 输入最后一次被核函数读取 | [回传结果，再排入两次释放](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L265)，主机同步 stream2 后校验 |
+
+[cudaMemPoolSetAccess](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L251) 的 `memPool` 是 GPU 0 的默认池，`desc.location.id` 是获准访问的 GPU 1，末尾的 1 指一条访问描述。设置作用于池中已有及后续的分配。[cudaStreamWaitEvent](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L260) 让 stream2 在等待点之后的工作依赖 GPU 0 的事件，CPU 可以继续提交命令。[NVIDIA 内存池权限](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/stream-ordered-memory-allocation.html) · [跨设备事件等待](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__STREAM.html)
+
+注意[能力查询的方向](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L152)。若按编号 0、1 枚举，源码查询 GPU 0 能否访问 GPU 1，而核函数需要 GPU 1 能访问 GPU 0。按实际读写方向，应该核实 `cudaDeviceCanAccessPeer(&access, 1, 0)` 的输出。不能从单向查询推断双向能力。[API 参数顺序](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__PEER.html)
+
+网格有 1,048,576 ÷ 256 = 4096 个块。下标从 0 开始，[块 1 的线程 7](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L67) 负责 `1 × 256 + 7 = 263`。两个数组各自的字节偏移为 1052。假设输入为 7，GPU 1 从 GPU 0 读到 7，乘 2 后在本地写入 14。这个 7 是教学设值。[原例初始化](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L210)使用整数除法，只有 `rand() == RAND_MAX` 才得到 1。单独用本机 C 库从种子 1 复现，位置 263 的随机数为 552473416，除以 2147483647 得 0，本次 1,048,576 项全是 0。这个输入很难检出读错下标的问题。
+
+在多卡渲染或模型推理中，一张卡可直接读取另一张卡生成的数据。若同一批数据需要反复读取，可以比较多次远程读取和先复制到本地再复用的耗时。原例没有计时，无法据此判断哪种更快。
