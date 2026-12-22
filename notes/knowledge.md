@@ -1654,3 +1654,19 @@ T400 原例运行通过。为区分“收到同一个句柄”和“当前确实
 | 各自弹出后 | 空 | 空 | 空 |
 
 例如视频服务由主线程加载核函数，再由多个工作线程共享上下文。若各阶段使用不同的流，需要为同一帧的生产和消费安排事件依赖。工作线程压入上下文只决定使用哪个执行环境，不能据此判断上一阶段已经完成。
+
+## 用内联汇编读取线程束内的编号
+
+[启动配置](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.cu#L123) 为 4 个一维块，每块 256 个线程。长度 1000，最后 24 个线程被 [elemID < length](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.cu#L57) 挡住。全局下标 `elemID` 决定写入哪个数组元素，warp 内的 `laneid` 决定写进去的值。例如块 1 的线程 7 写入 `d_ptr[263] = 7`，块 0 的线程 100 在块内第 3 号 warp（下标从 0 开始）中写入 `d_ptr[100] = 4`。
+
+[这一行](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.cu#L74) 的 `%0` 是第一个操作数占位符，`"=r"(laneid)` 把只写的 32 位整数寄存器输出关联到 C++ 变量。`%%` 转义成一个百分号，PTX 的只读特殊寄存器 `%laneid` 给出线程在 warp 中的位置。[NVIDIA 内联 PTX 语法](https://docs.nvidia.com/cuda/inline-ptx-assembly/index.html) · [特殊寄存器说明](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#special-registers-laneid)
+
+| 层次 | T400 对照 | 含义 |
+| --- | --- | --- |
+| CUDA C++ | `asm("mov.u32 %0, %%laneid;" : "=r"(laneid));` | 指定指令模板和输出变量 |
+| nvcc 生成的 PTX | `mov.u32 %r6, %laneid;` | 读入虚拟寄存器 |
+| sm_75 的 SASS | `S2R R5, SR_LANEID`，随后 `STG.E.SYS [R2], R5` | 将特殊寄存器的值读到通用寄存器，再写入全局内存 |
+
+寄存器编号取决于这次编译。[CPU 对照函数](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.cu#L97) 依赖每块 256 恰好是 32 的倍数。每个块从自己的第一个 warp 开始分组。对本例的一维配置，通用对照为 `(elemID % blockDim.x) % 32`。临时程序改用每块 250 个线程后，块 1 的第一个线程写 `d_ptr[250] = 0`，原 CPU 公式却得到 26。下标 263 的块内编号也从 7 变为 13。两种配置都复用了原核函数。打开[线程编号交互图](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.html)，在每块 250 个线程时选 249，观察末尾 6 个空位。再切回 256，选择 999，末尾 24 个线程已经启动但跳过写入。
+
+内联 PTX 可以读取特殊寄存器，也能调用目标架构支持的指令。约束 `h`、`r`、`l` 分别要求 16、32、64 位整数寄存器，`f` 和 `d` 对应 32、64 位浮点寄存器。[SASS 指令说明](https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html)

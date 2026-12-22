@@ -875,6 +875,17 @@ GPU 1 已获得 GPU 0 默认池的访问权限，能否省略 `cudaStreamWaitEve
 
 </details>
 
+## 换块之后如何计算线程束内的编号
+
+一维网格仍写 1000 个元素。把每块的线程数从 256 改成 250，谁会写 `d_ptr[263]`？原来的 CPU 参考函数会算出什么？
+
+<details>
+<summary>先求块内下标，再找 warp 内的位置</summary>
+
+块 1 从全局下标 250 开始，块内线程 13 对应全局下标 263，在第一个 warp 内的位置是 13。GPU 写入 13，原 CPU 公式 `263 % 32` 得到 7。[线程编号交互图](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.html) · [实测与推导](knowledge.md#用内联汇编读取线程束内的编号)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

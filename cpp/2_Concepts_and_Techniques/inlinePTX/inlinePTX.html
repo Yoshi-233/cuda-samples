@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>inlinePTX · 下标 263 由哪个线程写？</title>
+<style>
+:root{--bg:#eff4f4;--card:#fff;--ink:#192f3e;--dim:#496171;--line:#c6d6d9;--gpu:#006b5a;--cpu:#5643a8;--warn:#a03d0f}
+@media(prefers-color-scheme:dark){
+  :root{--bg:#0d181d;--card:#162a30;--ink:#e2f4f5;--dim:#b2c7d1;--line:#405960;--gpu:#75ebce;--cpu:#c8beff;--warn:#ffbb87}
+}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);margin:0;font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:920px;margin:auto;padding:24px 18px}
+section{background:var(--card);border:1px solid var(--line);border-radius:15px;padding:18px 20px;margin:15px 0}
+header,.row,.buttons{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+header,.row{justify-content:space-between}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,4vw,32px);line-height:1.35;margin:8px 0}
+h2{font-size:18px}
+header,code,output,.lanes b{font:600 15px/1.55 Consolas,monospace;overflow-wrap:anywhere}
+a,output,.gpu{color:var(--gpu)}
+.cpu{color:var(--cpu)}
+.dim,.lanes small{color:var(--dim);font-size:14px}
+button{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 11px;font:inherit;font-size:15px;font-weight:600;cursor:pointer}
+button[aria-pressed=true]{background:var(--gpu);color:var(--card);border-color:var(--gpu)}
+button:hover,button:focus-visible{outline:2px solid var(--gpu);outline-offset:2px}
+input{width:100%;margin:12px 0;accent-color:var(--gpu)}
+.selection{margin:14px 0 0}
+.lanes{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:4px;margin:10px 0}
+.lanes span{display:grid;text-align:center;border:1px solid var(--line);border-radius:6px;padding:5px 0}
+.lanes b{font-size:16px}
+.lanes small{font:13px/1.5 Consolas,monospace}
+.lanes .hit,.lanes .hit small{background:var(--gpu);color:var(--card);font-weight:700}
+.lanes .off{background:var(--bg);border-style:dashed;color:var(--dim)}
+.results{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:15px 0 10px}
+.results div{background:var(--bg);padding:10px 12px;border-radius:9px}
+.results code{display:block;font-size:17px}
+#explain{border-left:4px solid var(--gpu);padding-left:10px}
+#explain.diff{border-color:var(--warn)}
+#explain.diff b{color:var(--warn)}
+.trace{display:grid;grid-template-columns:110px 1fr;align-items:baseline;gap:5px;margin:10px 0}
+@media(max-width:690px){
+  main{padding:14px 9px}section{padding:12px 10px}.lanes{grid-template-columns:repeat(8,minmax(0,1fr))}
+  button{padding:5px 8px;font-size:14px}header,code,.dim,.results code{font-size:13px}
+  .results{grid-template-columns:1fr}.trace{grid-template-columns:1fr;gap:3px}.trace code{margin-bottom:6px}
+}
+</style>
+<main>
+  <header><span>02 / inlinePTX</span><a href="inlinePTX.cu">查看源码</a></header>
+  <h1>下标 <span id="index">263</span> 由哪个线程写？</h1>
+  <p>固定数组长度 1000。先切换每块的线程数，再看 warp 内的位置如何变化。所有编号从 0 开始。</p>
+  <section>
+    <div class="row"><h2>每块的线程数</h2>
+      <div class="buttons" role="group" aria-label="每块线程数">
+        <button data-size="256">原例 256</button><button data-size="250">对照 250</button>
+      </div>
+    </div>
+    <div class="row selection"><label for="elem">全局下标　<output id="pos" for="elem"></output></label>
+      <div class="buttons" role="group" aria-label="跳到典型下标">
+        <button data-idx="100">100</button><button data-idx="249">249</button><button data-idx="250">250</button>
+        <button data-idx="263">263</button><button data-idx="999">999</button>
+      </div>
+    </div>
+    <input type="range" id="elem" min="0" max="999" value="263">
+    <code id="address"></code>
+    <p id="warp"></p>
+    <div id="lanes" class="lanes"></div>
+    <p class="dim">上排为 lane ID，下排为对应的全局下标。高亮框是选中的线程。<span id="tail"></span></p>
+    <div class="results">
+      <div class="gpu">GPU 读取 %laneid<code id="gpu"></code></div>
+      <div class="cpu">原例 CPU 计算全局下标的余数<code id="cpu"></code></div>
+    </div>
+    <div id="explain" aria-live="polite"><b id="match"></b><p id="why"></p></div>
+  </section>
+  <section>
+    <h2>这个值经过了哪些寄存器？</h2>
+    <div class="trace">
+      <b>CUDA C++</b><code>asm("mov.u32 %0, %%laneid;" : "=r"(laneid));</code>
+      <b>PTX</b><code>mov.u32 %r6, %laneid;</code>
+      <b>SASS</b><code>S2R R5, SR_LANEID;　…　STG.E.SYS [R2], R5;</code>
+    </div>
+    <p id="store"></p>
+    <p class="dim">T400、CUDA 13.2、sm_75 的编译结果。寄存器分配可能随编译变化。交互图按公式推演，两种配置均与实际回读逐项核对过。</p>
+  </section>
+</main>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+let size=256;
+function draw(){
+  const i=Number(el("elem").value),block=Math.floor(i/size),t=i%size,w=Math.floor(t/32),lane=t%32;
+  const start=block*size+32*w,cpu=i%32;
+  for(const b of document.querySelectorAll("[data-size]"))b.setAttribute("aria-pressed",String(size===Number(b.dataset.size)));
+  for(const b of document.querySelectorAll("[data-idx]"))b.setAttribute("aria-pressed",String(i===Number(b.dataset.idx)));
+  el("index").textContent=i;el("pos").textContent="elemID = "+i;
+  el("address").textContent=i+" = "+block+" × "+size+" + "+t;
+  el("warp").textContent="块 "+block+" 的线程 "+t+"，位于块内 warp "+w+"，lane "+lane+"。";
+  let missing=0,skipped=0;
+  el("lanes").innerHTML=Array.from({length:32},(_,j)=>{
+    const id=start+j,absent=id>=(block+1)*size,skip=!absent&&id>=1000;
+    if(absent)missing++;if(skip)skipped++;
+    const name=absent?"空":skip?"跳过":id;
+    return '<span class="'+(lane===j?"hit":absent||skip?"off":"")+'"><b>'+j+'</b><small>'+name+'</small></span>';
+  }).join("");
+  el("tail").textContent=missing?"“空”表示本块没有这些线程，下一块另起一个 warp。":skipped?"“跳过”表示已启动，但全局下标超出数组范围。":"";
+  el("gpu").textContent="d_ptr["+i+"] = "+lane;
+  el("cpu").textContent=i+" % 32 = "+cpu;
+  el("explain").classList.toggle("diff",lane!==cpu);
+  el("match").textContent=lane===cpu?"这一项相同":"这一项不同";
+  el("why").textContent=(size===256?"每块恰好有 8 个完整的 warp，1000 项全部相同。":"块 1 从下标 250 开始，lane 重新从 0 编号。下标 250～999 共 750 项不同。")+"一维块可用 ("+i+" % "+size+") % 32 = "+lane+" 核对。";
+  el("store").textContent="这条线程读到 "+lane+"，最终把它写到距 d_ptr 起点 "+i+" × 4 = "+(i*4)+" 字节处。";
+}
+for(const b of document.querySelectorAll("[data-size]"))b.onclick=()=>{size=Number(b.dataset.size);draw()};
+for(const b of document.querySelectorAll("[data-idx]"))b.onclick=()=>{el("elem").value=b.dataset.idx;draw()};
+el("elem").oninput=draw;
+draw();
+</script>
+</html>

@@ -6,9 +6,9 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-22 · 第 2 章 threadMigration，85%，第 1/1 次。** 已讲到 [InitCUDAContext](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L139)、[创建 CPU 工作线程](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L464)、[ThreadProc](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L214) 和 [FinalErrorCheck](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L335)。T400 上原例已跑通，另在临时副本用 `cuCtxGetCurrent` 核对各线程的当前上下文，跟踪两份分配的下标 7。已给主程序、设备核函数、构建和加载路径加注释。可用[上下文栈交互图](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.html)和[自测](questions.md#一个线程弹出上下文会影响另一个线程吗)确认弹出和销毁的区别。
+**2026-12-22 · 第 2 章 inlinePTX，70%，第 1/1 次。** 已讲到 [sequence_gpu](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.cu#L51) 读取 warp 内的线程编号，沿 [内联 PTX](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.cu#L74) 追到 T400 的 SASS，再和 [sequence_cpu](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.cu#L81) 比较。原例已运行，另用每块 250 个线程检查 CPU 公式的适用条件。已加中文注释。可用[线程编号交互图](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.html)和[自测](questions.md#换块之后如何计算线程束内的编号)确认换块时的编号。
 
-**下次继续**　按目录进入 [inlinePTX.cu](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.cu#L43)。结合 [mov.u32](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.cu#L50) 理解内联 PTX 如何把当前线程的 warp 内编号写入 C++ 变量。
+**下次继续**　按目录接着看 [FunctionPointers_kernels.cu](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L338) 中的 `setupFunctionTables` 和 [sobelFilter](../cpp/2_Concepts_and_Techniques/FunctionPointers/FunctionPointers_kernels.cu#L368)，追踪两个选择滤波函数的方式，分别看设备端查表和把函数指针作为参数传给核函数。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -66,6 +66,7 @@
 | 已讨论、单卡已运行并加注释 | [streamOrderedAllocationIPC](knowledge.md#跨进程共享池和池中的分配) 从父进程导出池和分配，跟到[子进程轮转和回收](knowledge.md#子进程轮流写哪一块显存)。[轮转图](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.html) · [导入自测](questions.md#跨进程共享显存要传哪两样东西) · [同步自测](questions.md#只等自己的流够不够) |
 | 已讨论、已加注释，双卡推演 | [streamOrderedAllocationP2P](knowledge.md#一张卡上的线程怎样读另一张卡的显存) 跟踪第二张卡上块 1 的线程 7 读写下标 263，核对跨卡权限、事件和最后一次访问。[两条流的交互图](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.html) · [自测](questions.md#能访问显存就能马上读吗) |
 | 已讨论、运行并加注释 | [threadMigration](knowledge.md#两个主机线程怎样共用一个上下文) 比较每条 CPU 线程的上下文栈、共享的句柄、独立的显存分配和计数器的锁。[上下文栈交互图](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.html) · [自测](questions.md#一个线程弹出上下文会影响另一个线程吗) |
+| 已讨论、运行并加注释 | [inlinePTX](knowledge.md#用内联汇编读取线程束内的编号) 对照 CUDA C++、PTX 和 SASS，解释为什么块大小取 250 时 CPU 参考值会失配。[线程编号交互图](../cpp/2_Concepts_and_Techniques/inlinePTX/inlinePTX.html) · [自测](questions.md#换块之后如何计算线程束内的编号) |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -96,6 +97,7 @@
 | 临时目录运行 `streamOrderedAllocationIPC` | T400 单卡，1 个父进程和 1 个计算子进程。原例执行完成，未输出校验不匹配。系统调用记录显示共享内存大小为 2200 字节，父进程发送的池文件描述符为 40，子进程收到的为 5。临时副本由父进程先写入字节 42 并同步，子进程导入后读到 42，核函数写入 0，子进程退出后父进程回读到 0。核函数启动 48 个块，每块 128 个线程。轮转图在 1040 和 375 像素宽度下核对过单卡至三卡的六个轮次状态，多卡结果来自公式推演。加注释后只检查差异。 |
 | 主机端复现 `streamOrderedAllocationP2P` 的输入 | 本机 C 库从种子 1 生成 1,048,576 个输入，整除后全为 0。交互图在浏览器中核对了两种输入、三种依赖条件和 1060、375 像素两种宽度。单卡环境未执行双卡路径，源码加注释后只检查差异。 |
 | 临时目录运行 `threadMigration` | T400、计算能力 7.5，Release 原例使用 2 个工作线程，校验通过。临时副本在两个线程都完成分配后加入主机屏障，用 `cuCtxGetCurrent` 验证二者同时选中同一个上下文，两个 128 字节的设备地址不同。两份回读的下标 0、7、31 都为 32、25、1，成功计数为 2。浏览器在 1060 和 375 像素宽度下分别核对两种退出顺序、七个步骤和 32 个线程下标。添加注释后只检查差异。 |
+| 临时目录运行 `inlinePTX` | T400、CUDA 13.2、sm_75，Release 原例打印 `Test Successful.`。临时程序调用原核函数和 CPU 参考函数，长度 1000，每块 256 个线程时完全一致，改为 250 时从下标 250 起有 750 项不同。两次 GPU 结果都与块内线程下标模 32 一致。另用 nvcc 和 nvdisasm 查看同一核函数的 PTX 与 SASS。浏览器在 1000 和 375 像素宽度下分别核对两种配置的全部 2000 项，添加注释后未重新编译。 |
 | [上游修复 PR #491](https://github.com/NVIDIA/cuda-samples/pull/491) 的独立构建 | T400 上修复版两个示例都通过。临时程序在同一进程内连续调用第二个函数 3 次，原版创建 6 个事件、销毁 0 个，修复版创建和销毁各 6 个。两版校验了每次调用的输出和 60 次流同步后的池属性。Clang 18 分别针对 x86-64 Linux 和 Windows MSVC 目标检查了常量宽度，Windows 只做编译期检查。[修复说明](knowledge.md#释放阈值的宽度和计时事件的清理) |
 | [上游修复 PR #490](https://github.com/NVIDIA/cuda-samples/pull/490) 的独立构建 | [指数计数](knowledge.md#长度检查为何漏掉计数错误)单测覆盖 65553 个输入，修复前有 32783 个不符，修复后全部通过。T400 上运行修复版双调排序，原例 15 种长度全部通过。独立程序对两种排序分别测试 2～8192 的 13 种二次幂长度、升降序、互异键和重复键，共 104 组，每组 16384 项，核对顺序、分组、原下标排列和键值对应关系。 |
 | [上游修复 PR #488](https://github.com/NVIDIA/cuda-samples/pull/488) 的独立构建 | 在 T400 上通过了 9 种规模 × 4 种模式共 36 组输入。另用临时副本为整数和浮点键分别检查 7 种情况。相同键对调原下标仍然通过，配错键、重复下标、两种越界下标和无序键均被检出，程序返回 1。[为什么只验有序会漏错](knowledge.md#排序后怎样找回原来的数据) |
