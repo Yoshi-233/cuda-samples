@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>threadMigration · 谁还在使用 C0？</title>
+<style>
+:root{--bg:#f1f5f5;--paper:white;--ink:#182f3e;--sub:#476170;--line:#c7d6db;--c:#00685b;--a:#164eae;--b:#82369c}
+@media(prefers-color-scheme:dark){
+  :root{--bg:#0f191f;--paper:#172a30;--ink:#e8f4f6;--sub:#b4cbd2;--line:#415a62;--c:#74e1c7;--a:#9bbfff;--b:#e3a5ff}
+}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink)}
+main{max-width:920px;margin:auto;padding:24px 16px}
+section{margin:15px 0;padding:18px 20px;background:var(--paper);border:1px solid var(--line);border-radius:15px}
+header,.row,.buttons{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+header,code,.top,output{font:600 15px/1.55 Consolas,monospace;overflow-wrap:anywhere}
+a,.alive,output{color:var(--c)}
+h1,h2,p{margin:0}
+h1{margin:10px 0 5px;font-size:clamp(24px,4vw,32px);line-height:1.35;text-wrap:balance}
+h2{font-size:18px}
+small,.sub{color:var(--sub);font-size:14px}
+button,select{font:inherit;font-size:15px;font-weight:600;border:1px solid var(--line);background:var(--paper);color:var(--ink);padding:6px 10px;border-radius:8px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,button:enabled:hover,select:focus-visible{outline:2px solid var(--c);outline-offset:2px}
+button[aria-current=step]{color:var(--paper);background:var(--c);border-color:var(--c)}
+nav{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin:14px 0}
+nav button{padding:7px 2px}
+.stacks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0;text-align:center}
+.thread{border:1px solid var(--line);border-radius:10px;padding:12px 6px}
+.top{display:block;margin:7px 0;padding:8px 2px;background:var(--bg);border-radius:6px}
+.bound{color:var(--c);box-shadow:inset 0 -3px var(--c)}
+#context{padding:11px;background:var(--bg);border-radius:10px;text-align:center}
+#caption{margin-top:14px;padding-left:12px;border-left:4px solid var(--c)}
+#api{display:block;margin-bottom:4px}
+.arr{display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr));text-align:center;margin:12px 0}
+.arr code{padding:10px 3px;border:1px solid currentColor;border-radius:8px}
+#A{color:var(--a)}#B{color:var(--b)}
+input{width:100%;accent-color:var(--c);margin:14px 0}
+.sub{margin-top:10px}
+@media(max-width:580px){
+  main{padding:14px 9px}section{padding:12px 10px}header,code,small,.sub,.top{font-size:13px}
+  .stacks{gap:4px}.thread{padding:9px 2px;font-size:14px}nav{gap:4px}
+  button,select{font-size:14px;padding:6px 8px}nav button{padding:6px 0;font-size:13px}
+}
+</style>
+<main>
+  <header><span>02 / threadMigration</span><span><a href="threadMigration.cpp">主程序</a> · <a href="threadMigration_kernel.cu">核函数</a></span></header>
+  <h1>线程 0 弹出 C0，线程 1 还能用吗？</h1>
+  <p>每个 CPU 线程都有自己的上下文栈。选中同一个 C0 的两个工作线程各自分配 128 字节显存。</p>
+  <section>
+    <div class="row">
+      <h2 id="phase"></h2>
+      <div class="buttons"><button id="prev">上一步</button><button id="next">下一步</button></div>
+    </div>
+    <nav aria-label="切换到对应步骤"></nav>
+    <div class="row">
+      <small>下方分别显示三个 CPU 线程的栈顶</small>
+      <label>先完成 <select id="first"><option value="0">工作线程 0</option><option value="1">工作线程 1</option></select></label>
+    </div>
+    <div class="stacks">
+      <div class="thread"><b>主线程</b><span id="m" class="top"></span><small id="mainAction"></small></div>
+      <div class="thread"><b>工作线程 0</b><span id="w0" class="top"></span><small id="action0"></small></div>
+      <div class="thread"><b>工作线程 1</b><span id="w1" class="top"></span><small id="action1"></small></div>
+    </div>
+    <div id="context"></div>
+    <div id="caption" aria-live="polite"><code id="api"></code><p id="reason"></p></div>
+    <p class="sub">图中选择一种可能的执行顺序。两条工作线程的先后可变，图里的步骤没有给原例添加同步要求。</p>
+  </section>
+  <section>
+    <div class="row"><h2>跟踪两次启动的同一编号</h2><output for="lane" id="tid"></output></div>
+    <input id="lane" type="range" min="0" max="31" value="7" aria-label="GPU 线程下标">
+    <p id="math"></p>
+    <div class="arr"><code id="A"></code><code id="B"></code></div>
+    <p>已通过校验的工作线程数　<output id="done"></output> / 2</p>
+    <p class="sub">T400 临时实验在分配后让两个线程等齐，查到相同的当前上下文和不同的设备地址。两份数组的下标 0、7、31 都读回 32、25、1。滑块按核函数公式推演。</p>
+  </section>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const steps=["创建","弹出","传参","压栈","校验","汇合","销毁"];
+let phase=3;
+const controls=steps.map((name,i)=>{
+  const b=document.createElement("button");
+  b.textContent=name;
+  b.onclick=()=>{phase=i;show()};
+  document.querySelector("nav").appendChild(b);
+  return b;
+});
+function topOf(id,text){
+  $(id).textContent=text;
+  $(id).classList.toggle("bound",text==="C0");
+}
+function show(){
+  const f=Number($("first").value),s=1-f,t=Number($("lane").value),n=32-t;
+  const titles=["主线程选中 C0","主线程栈顶恢复为空","两个参数包共享句柄","两条线程选中同一个 C0","线程 "+f+" 先校验并弹出","主线程等到两条线程退出","主线程销毁 C0"];
+  const api=["cuCtxCreate → cuModuleLoadData → cuModuleGetFunction","cuCtxPopCurrent(NULL)","pthread_create → ThreadProc","cuCtxPushCurrent → cuMemAlloc","cuLaunchKernel → cuMemcpyDtoH → cuMemFree → cuCtxPopCurrent","pthread_join → FinalErrorCheck","cuCtxDestroy"];
+  const reasons=[
+    "主线程为 GPU 0 创建一个上下文，在里面加载模块，取出 kernelFunction 的句柄。",
+    "弹出只改变主线程自己的栈顶。C0 仍存活，即使此刻没有线程选中它，原句柄仍然可用。",
+    "把 C0 的句柄复制进两个参数包。工作线程此时能打印收到的句柄，但还没有把它压到自己的栈上。",
+    "两个工作线程都压入 C0，分别取得 A 和 B。它们可以同时选中 C0，核函数是否重叠还取决于流和调度。",
+    "线程 "+f+" 已经校验并释放自己的数组，弹出 C0 后退出。线程 "+s+" 的栈顶仍是 C0，可以继续使用自己的数组。",
+    "两条线程都已回读、校验和释放。主线程等到它们退出，核对成功计数。C0 仍然存活。",
+    "销毁后，C0 和关联的模块、函数句柄均失效。先等工作线程结束，避免其他线程再使用这些资源。"
+  ];
+  $("phase").textContent=(phase+1)+"/7　"+titles[phase];
+  $("api").textContent=api[phase];$("reason").textContent=reasons[phase];
+  $("prev").disabled=phase===0;$("next").disabled=phase===6;
+  controls.forEach((b,i)=>b.setAttribute("aria-current",phase===i?"step":"false"));
+  topOf("m",phase===0?"C0":"空");
+  $("mainAction").textContent=["加载核函数","保留句柄","传递句柄","等待退出","等待退出","检查计数","完成清理"][phase];
+  $("context").className=phase<6?"alive":"";
+  $("context").textContent=phase===6?"C0 已销毁，关联句柄失效":"GPU 0 · C0 存活 · 模块和核函数有效";
+  for(let w=0;w<2;w++){
+    const a=w===0?"A":"B",ended=phase>=5||(phase===4&&w===f),bound=phase>=3&&!ended;
+    topOf("w"+w,phase<2?"未启动":ended?"已退出":bound?"C0":"空");
+    $("action"+w).textContent=phase<2?"—":ended?"已弹出 C0":bound?"持有数组 "+a:"收到句柄";
+    $(a).textContent=a+"["+t+"] "+(ended?"回读 "+n+"，已释放":bound?"将写入 "+n:"尚未分配");
+  }
+  $("tid").textContent="threadIdx.x = "+t;
+  $("math").textContent="偏移 "+t+" × 4 = "+4*t+" 字节，写入 32 − "+t+" = "+n+"。";
+  $("done").textContent=phase<4?0:phase===4?1:2;
+}
+$("prev").onclick=()=>{if(phase>0){phase--;show()}};
+$("next").onclick=()=>{if(phase<6){phase++;show()}};
+$("first").onchange=show;$("lane").oninput=show;
+show();
+</script>
+</html>

@@ -1633,3 +1633,24 @@ T400 上每个 SM 有自己的 L1，多个 SM 共用片上 L2，显卡上的 GDD
 网格有 1,048,576 ÷ 256 = 4096 个块。下标从 0 开始，[块 1 的线程 7](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L67) 负责 `1 × 256 + 7 = 263`。两个数组各自的字节偏移为 1052。假设输入为 7，GPU 1 从 GPU 0 读到 7，乘 2 后在本地写入 14。这个 7 是教学设值。[原例初始化](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L210)使用整数除法，只有 `rand() == RAND_MAX` 才得到 1。单独用本机 C 库从种子 1 复现，位置 263 的随机数为 552473416，除以 2147483647 得 0，本次 1,048,576 项全是 0。这个输入很难检出读错下标的问题。
 
 在多卡渲染或模型推理中，一张卡可直接读取另一张卡生成的数据。若同一批数据需要反复读取，可以比较多次远程读取和先复制到本地再复用的耗时。原例没有计时，无法据此判断哪种更快。
+
+## 两个主机线程怎样共用一个上下文
+
+[runTest](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L375) 的 `NumThreads = 2` 指每张卡创建两个 **CPU 工作线程**。一张 T400 上还有负责初始化和收尾的主线程。[CUDAContext 结构体](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L97) 是示例写的参数包，里面的 `CUcontext hcuContext` 才是驱动上下文句柄。以下用 C0 表示这次创建的同一个上下文。打开[上下文栈交互图](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.html)，在第 5 步切换先退出的工作线程，观察另一个线程的栈顶。
+
+1. [主线程创建 C0](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L151)，C0 成为该线程的当前上下文。[构建规则](../cpp/2_Concepts_and_Techniques/threadMigration/CMakeLists.txt#L60) 把核函数编译为 fatbin。[findFatbinPath](../Common/helper_cuda_drvapi.h#L400) 读文件，[cuModuleLoadData 和 cuModuleGetFunction](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L179) 在 C0 内加载模块并取得函数句柄。
+2. [主线程弹出 C0](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L193) 后保留句柄。参数 `NULL` 表示不需要接收弹出的句柄，原来的局部变量仍保存它。[给两个线程填参数](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L464)时只复制上下文、模块、函数等句柄，[pthread_create](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L482) 把不同参数包的地址交给两个线程。
+3. [工作线程压入同一个 C0](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L229)，各自的上下文栈顶都指向 C0。两次 `cuMemAlloc` 各分配 32 × 4 = 128 字节。分配都属于 C0，两个线程各用各的地址，互不覆盖。栈按 CPU 线程区分，压入上下文不会排斥其他线程同时选中它。[NVIDIA 上下文管理](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__CTX.html)
+4. [每次启动](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L249) 使用 1 个块、32 个 GPU 线程，`args[0]` 是保存设备地址的主机变量的地址。两次启动各有自己的 [threadIdx.x = 7](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration_kernel.cu#L37)，分别向各自数组偏移 28 字节处写入 32 − 7 = 25。原例使用默认流，两个 CPU 线程都能选中 C0 并不代表两次核函数执行重叠。
+5. [同步回读](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L295) 完成后逐项校验。主机互斥锁只保护成功计数器的更新。每个工作线程[释放数组并弹出 C0](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L319)。主线程 [pthread_join](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L498) 等所有工作线程退出，确认两次校验成功后再 [cuCtxDestroy](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.cpp#L347)。[NVIDIA 的拷贝同步规则](https://docs.nvidia.com/cuda/cuda-driver-api/api-sync-behavior.html)
+
+T400 原例运行通过。为区分“收到同一个句柄”和“当前确实选中同一上下文”，另用临时副本在两个线程都分配完、均未释放时设置主机屏障并查询当前上下文。下表中的空表示查询成功并返回空句柄。原例本身没有加这个屏障。
+
+| 观察时机 | 主线程 | 工作线程 0 | 工作线程 1 |
+| --- | --- | --- | --- |
+| 创建并加载模块 | C0 | 未启动 | 未启动 |
+| 主线程弹出后，工作线程尚未压入 | 空 | 空 | 空 |
+| 两个工作线程均已压入并分配 | 空 | C0，数组 A | C0，数组 B |
+| 各自弹出后 | 空 | 空 | 空 |
+
+例如视频服务由主线程加载核函数，再由多个工作线程共享上下文。若各阶段使用不同的流，需要为同一帧的生产和消费安排事件依赖。工作线程压入上下文只决定使用哪个执行环境，不能据此判断上一阶段已经完成。

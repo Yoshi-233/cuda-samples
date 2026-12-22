@@ -399,6 +399,8 @@ inline bool checkCudaCapabilitiesDRV(int major_version, int minor_version,
 // 这一步只在主机上找文件、读文件。回到调用处才由 cuModuleLoadData 把内容加载成 CUDA 模块。
 bool inline findFatbinPath(const char *module_file, std::string &module_path, char **argv, std::ostringstream &ostrm)
 {
+    // threadMigration 的 InitCUDAContext 传入 threadMigration_kernel64.fatbin，并把本地变量 fatbin
+    // 作为 ostrm 传入。每张卡初始化时各读取一次，同一张卡上的多个工作线程直接复用加载后的模块句柄。
     // simpleTextureDrv 也走这里。它传入 simpleTexture_kernel64.fatbin，在构建目录运行时先查当前目录。
     // sdkFindFilePath 只返回路径，文件内容由下方的 ifstream 读进调用者传来的输出流。
     char *actual_path = sdkFindFilePath(module_file, argv[0]);

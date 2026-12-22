@@ -864,6 +864,17 @@ GPU 1 已获得 GPU 0 默认池的访问权限，能否省略 `cudaStreamWaitEve
 
 </details>
 
+## 一个线程弹出上下文会影响另一个线程吗
+
+两个 CPU 工作线程都把 C0 压到各自的上下文栈上。线程 0 调用 `cuCtxPopCurrent(NULL)` 后，线程 1 还能使用 C0 吗？如果线程 0 改为销毁 C0 会怎样？
+
+<details>
+<summary>看操作改变的是线程栈还是上下文本身</summary>
+
+弹出只改变线程 0 的栈顶，线程 1 仍以 C0 为当前上下文。销毁会使 C0 和它所管理的资源失效，仍在使用它的线程也受影响。因此主线程必须确保工作线程都已停止使用该上下文。原例通过 `pthread_join` 等待它们退出。[上下文栈交互图](../cpp/2_Concepts_and_Techniques/threadMigration/threadMigration.html) · [查看上下文和两份数组](knowledge.md#两个主机线程怎样共用一个上下文)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
