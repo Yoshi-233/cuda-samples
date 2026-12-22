@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>dct8x8 · 从 64 个灰度值到频率系数</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--bg:#f0f4f8;--ink:#162f45;--muted:#465f75;--line:#c5d2df;
+  --blue:#14599e;--sheet:#e4effe;--green:#006249;--in:#d8f4ea;--red:#a3380f;--out:#ffebdc}
+@media(prefers-color-scheme:dark){
+  :root{--paper:#152738;--bg:#0d1926;--ink:#e4f1fe;--muted:#b2c9da;--line:#39546c;
+    --blue:#94c9ff;--sheet:#1b3a59;--green:#87e2c5;--in:#103d34;--red:#ffb892;--out:#542d22}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1180px;margin:auto;padding:24px 20px}
+header,.line,nav,footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+header,.line,footer{justify-content:space-between}
+header,.small,footer,small{font-size:14px;color:var(--muted)}
+a{color:var(--blue);text-underline-offset:4px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,3vw,30px);letter-spacing:.02em;margin:10px 0 2px}
+h2{font-size:18px}
+code,output{font:600 15px/1.6 Consolas,monospace;font-variant-numeric:tabular-nums}
+button{color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:8px}
+button{cursor:pointer;font:inherit;font-size:14px;padding:6px 12px}
+button:hover,button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+button[aria-pressed=true]{color:var(--paper);background:var(--blue);border-color:var(--blue)}
+nav{gap:6px}
+section{border-radius:16px;padding:16px;background:var(--paper);border:1px solid var(--line);margin:12px 0}
+.controls,.panels,.trace{display:grid;gap:16px}
+.controls{grid-template-columns:1fr 1fr}
+nav{margin:6px 0 0}
+.panels{grid-template-columns:repeat(3,minmax(0,1fr))}
+figure{margin:0;min-width:0}
+figcaption{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px}
+.grid{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:2px;margin:9px 0;border-radius:6px}
+.grid button{border:0;border-radius:3px;font:600 12px/1 Consolas,monospace;padding:0;aspect-ratio:1;min-width:0}
+.grid button:hover,.grid button:focus-visible{outline:2px solid var(--blue);outline-offset:1px;z-index:2}
+.grid .current{box-shadow:inset 0 0 0 2px #efaa17,inset 0 0 0 3px #453113}
+.grid .plus{background:var(--in);color:var(--green)}
+.grid .minus{background:var(--out);color:var(--red)}
+.grid .zero{background:var(--bg);color:var(--muted)}
+.read{margin-top:14px;padding:10px 14px;border-radius:10px;color:var(--blue);background:var(--sheet)}
+.trace{grid-template-columns:138px minmax(0,1fr) minmax(0,1fr);align-items:center}
+.trace .grid{margin:0;aspect-ratio:1;overflow:hidden;gap:1px}
+.trace h2{margin-bottom:6px}
+.trace p+p{margin-top:6px}
+output{display:block;overflow-wrap:anywhere;color:var(--blue)}
+small{line-height:1.4}
+details{margin:12px 0;color:var(--muted);font-size:14px}
+summary{cursor:pointer}
+details p{margin-top:8px}
+@media(max-width:970px){
+  .panels{grid-template-columns:minmax(0,420px);justify-content:center}
+  .controls,.trace{grid-template-columns:1fr}
+  .trace .grid{width:116px}
+  main{max-width:580px;padding:14px 10px}
+  section{padding:12px}
+  .grid button{font-size:clamp(10px,3vw,13px)}
+  .panels{gap:22px}
+  button{padding:6px 9px}
+}
+@media(min-width:971px) and (max-width:1080px){.grid button{font-size:10px}}
+#gpu{scroll-margin-top:10px}
+#gpu nav{margin:10px 0}
+#gpu .panels{margin-top:14px}
+#gpu .grid button{background:var(--bg);color:var(--muted)}
+#gpu #verticalPass .path{background:var(--in);color:var(--green)}
+#gpu #horizontalPass .path{background:var(--sheet);color:var(--blue)}
+#gpu .grid button.current{color:var(--ink)}
+#gpu figure p{margin-top:6px}
+#gpu output{margin-top:8px}
+#gpu nav a{font-size:14px}
+#gpu h2{font-size:17px}
+#short,#psnr{scroll-margin-top:10px}
+#short nav,#psnr nav{margin:10px 0}
+#short .panels{margin-top:14px}
+#short h2{font-size:17px}
+#short nav a{font-size:14px}
+#short .grid button{background:var(--bg);color:var(--muted)}
+#shortPair.grid button.path{background:var(--out);color:var(--red)}
+#shortColumn.grid button.path{background:var(--in);color:var(--green)}
+#shortRow.grid button.path{background:var(--sheet);color:var(--blue)}
+</style>
+</head>
+<body>
+<main id="top">
+<header><span>CUDA Samples　/　02　/　dct8x8</span><a href="#gpu">第二讲 · 浮点版 ↓</a><a href="#short">第三讲 · 定点版 ↓</a><a href="#psnr">PSNR ↓</a><a href="dct8x8.cu">WrapperGold1 ↗</a></header>
+<h1>64 个像素，能用几个系数还原？</h1>
+<p class="small">先看默认图块的最后一行。切到「只留量化后的直流」，再切回「原例量化」，观察上下明暗如何变化。</p>
+<section class="controls">
+  <div><h2>选择输入图中的一块</h2>
+    <nav aria-label="选择图块">
+      <button data-sample="0">上下渐变</button><button data-sample="3">左右明暗</button>
+      <button data-sample="2">强边缘</button><button data-sample="1">纯黑</button>
+    </nav>
+  </div>
+  <div><h2>给逆变换哪些系数？</h2>
+    <nav aria-label="设置逆变换输入">
+      <button data-mode="raw">不量化</button><button data-mode="full">原例量化</button>
+      <button data-mode="dc">只留量化后的直流</button>
+    </nav>
+  </div>
+</section>
+<section>
+  <div class="panels">
+    <figure>
+      <figcaption><h2>① 输入灰度</h2><small id="origin"></small></figcaption>
+      <div id="src" class="grid" role="group" aria-label="选择输入像素"></div>
+      <p class="small" id="mean"></p>
+    </figure>
+    <figure>
+      <figcaption><h2>② 逆变换的输入</h2><small id="count"></small></figcaption>
+      <div id="freq" class="grid" role="group" aria-label="选择频率系数"></div>
+      <p class="small">点选系数看下方的余弦图案。绿为正，橙为负，圆点为零。格内非零值取近似数。</p>
+    </figure>
+    <figure>
+      <figcaption><h2>③ 还原灰度</h2><small id="change"></small></figcaption>
+      <div id="dst" class="grid" role="group" aria-label="选择还原像素"></div>
+      <p class="small">点选任意像素，查看该位置如何从全部系数得到最终灰度。金框标记当前位置。</p>
+    </figure>
+  </div>
+  <div class="read" aria-live="polite">
+    <p id="address"></p>
+    <output id="sum"></output>
+  </div>
+</section>
+<section class="trace">
+  <div class="grid" id="basis" role="img" aria-label="选中系数的余弦基图，绿正橙负"></div>
+  <div><h2 id="name"></h2><p id="hint"></p>
+    <p class="small">色块图显示基函数，颜色深浅表示权重的绝对值。系数为负时，明暗效果反过来。</p>
+  </div>
+  <div><h2>按原例量化这一个系数</h2><output id="form"></output>
+    <p id="term"></p>
+  </div>
+</section>
+<details>
+  <summary>数据来源、浮点精度和 BMP 起点</summary>
+  <p>取自当前分支原版 LoadBmpAsGray 返回的 512×512 灰度数组。坐标从 0 开始，先写列 x，再写行 y。原例从文件偏移 54 开始读像素，随附 BMP 标明的起点是 138，两者相差 28 个像素。这里用原版程序的内存坐标方便核对。</p>
+  <p>页面按 CPU Gold 1 的矩阵乘法顺序计算 Dᵀ × (输入 − 128) × D，按 Q_GOLD 量化，再计算 D × 系数 × Dᵀ。用 Math.fround 模拟单精度，最后加 128，取整并限制到 0～255。为排除舍入噪声，显示和计数时将绝对值小于 0.0001 的系数视为零，逆变换保留实际值。</p>
+  <p>「只留量化后的直流」将其余 63 项设为零，「不量化」直接对 DCT 结果求逆。这两项供对照。下方量化算式始终展示原例会怎样处理选中的系数。</p>
+</details>
+<section id="gpu">
+  <div class="line"><h2>第二讲　同一个系数，谁算、谁写？</h2><a href="#top">回到灰度图 ↑</a></div>
+  <p class="small">沿用上面的输入图块。点选任意格，跟踪对应的 F[纵向频率][横向频率]。两版都做完整的正向 DCT，下面的量化始终使用原例的步长。</p>
+  <nav aria-label="切换线程示例">
+    <button id="gpuDefault">上下变化 F[1][0]</button>
+    <button id="gpuBoundary">取整边界 F[0][0]</button>
+    <a href="dct8x8_kernel1.cuh">CUDA 1 源码</a>
+    <a href="dct8x8_kernel2.cuh">CUDA 2 源码</a>
+  </nav>
+  <p class="read" id="gpuAddress" aria-live="polite"></p>
+  <div class="panels">
+    <figure>
+      <figcaption><h2>① 从灰度减去 128 开始</h2></figcaption>
+      <div id="shifted" class="grid" role="group" aria-label="选择图块中的坐标"></div>
+      <p id="gpuInput"></p>
+      <p class="small">金框标记同一行列下标。一个系数的计算会用到整块输入，金框只用来跟踪其中一路。</p>
+    </figure>
+    <figure>
+      <figcaption><h2>② CUDA 1　先列后行</h2></figcaption>
+      <div id="verticalPass" class="grid" role="group" aria-label="CUDA 1 第一遍的中间值"></div>
+      <p id="gpuOne"></p>
+      <output id="gpuOutOne"></output>
+    </figure>
+    <figure>
+      <figcaption><h2>③ CUDA 2　先行后列</h2></figcaption>
+      <div id="horizontalPass" class="grid" role="group" aria-label="CUDA 2 第一遍的中间值"></div>
+      <p id="gpuTwo"></p>
+      <output id="gpuOutTwo"></output>
+    </figure>
+  </div>
+  <p class="read" id="gpuQuant"></p>
+  <details>
+    <summary>为什么 CUDA 1 读一行，CUDA 2 读一列？</summary>
+    <p>CUDA 1 和 CUDA 2 两张表展示第一遍变换后共享内存里的内容，格内为近似值。CUDA 1 先算每列，第二遍读绿色的一行做点积。CUDA 2 先算每行，第二遍读蓝色的一列，一次得到 8 个系数。第一次同步保护装入的图像，第二次同步保护刚写完的中间结果。两种顺序在数学上等价，浮点舍入可能有差别。</p>
+    <p id="gpuStride"></p>
+    <p>本页用 JavaScript 模拟单精度运算。四个图块的两版中间结果、最终系数和量化结果均与 T400 上的回读数据核对过。更换编译选项、设备或输入后，末位可能变化。</p>
+  </details>
+</section>
+<section id="short">
+  <div class="line"><h2>第三讲　同一格共享内存，三次交接</h2><a href="#gpu">回到浮点版 ↑</a></div>
+  <p class="small">每块覆盖 32×32 个像素。选一个格子，跟着金框读下标。下面三个阶段都按 short 版计算，使用示例的量化表。</p>
+  <nav aria-label="选择定点变换示例">
+    <button id="shortStart">第 72 列</button><button id="shortOdd">相邻的第 73 列</button>
+    <button id="shortTie">取整边界</button><button id="shortEdge">强边缘</button>
+    <a href="dct8x8_kernel_short.cuh">定点内核</a>
+    <a href="dct8x8_kernel_quantization.cuh">量化内核</a>
+  </nav>
+  <p class="read" id="shortWhere" aria-live="polite"></p>
+  <div class="panels">
+    <figure>
+      <h2>① 读入两个相邻的 short</h2>
+      <div id="shortPair" class="grid" role="group" aria-label="减去 128 后的输入，橙色的一对由同一线程搬入"></div>
+      <p id="shortMove"></p>
+    </figure>
+    <figure>
+      <h2>② 对绿色的列做变换</h2>
+      <div id="shortColumn" class="grid" role="group" aria-label="列变换后的中间结果"></div>
+      <p id="shortFirst"></p>
+    </figure>
+    <figure>
+      <h2>③ 对蓝色的行做变换</h2>
+      <div id="shortRow" class="grid" role="group" aria-label="行变换后的系数"></div>
+      <p id="shortSecond"></p>
+    </figure>
+  </div>
+  <p class="read" id="shortResult"></p>
+  <details>
+    <summary>每一格怎么映射到线程？</summary>
+    <p id="shortLayout"></p>
+    <p>每个 warp 的前 16 个线程各搬两个相邻的 short。32 个线程都参与列运算，0～15 号处理偶数列，16～31 号处理奇数列。行变换把原来的线程编号用作行号，threadIdx.z 选择横向哪 8 个数。三次块同步分别保护装入、列结果和行结果。</p>
+    <p>上面展示整块正变换。量化由另一个 8×8 线程块完成。页面同时对全部系数做量化和两遍整数逆变换，金框对应位置的输出由整块系数共同决定。</p>
+  </details>
+</section>
+<section id="psnr">
+  <div class="line"><h2>PSNR　40 dB 检查的是哪两张图？</h2><a href="BmpUtil.cpp">误差计算</a></div>
+  <p class="small">前两个按钮使用 T400 重建图的全图平方误差和。后两个按钮构造 512×512 的两张纯色图，演示原版 32 位累加器的边界。</p>
+  <nav aria-label="选择 PSNR 对照组">
+    <button data-error="0">原图与 short</button><button data-error="1">Gold 2 与 short</button>
+    <button data-error="2">全黑与灰度 128</button><button data-error="3">全黑与纯白</button>
+  </nav>
+  <output id="errorSummary"></output>
+  <p id="errorWhy" class="read" aria-live="polite"></p>
+</section>
+<footer><span>源码对照　<a href="DCT8x8_Gold.cpp">矩阵与量化表</a>　<a href="BmpUtil.cpp">灰度读写</a></span><span>离线计算 · CPU Gold 1 / CUDA 1 / CUDA 2 / CUDA short</span></footer>
+</main>
+<script>
+
+// 原版 LoadBmpAsGray 在 teapot512.bmp 中读到的灰度，行优先。每个图块根据输入和 Q 实时计算。
+const samples = [
+  {x:72,y:208,pixels:[
+    254, 255, 254, 255, 255, 254, 254, 255,
+    254, 252, 254, 253, 255, 255, 255, 255,
+    250, 250, 253, 251, 252, 254, 255, 255,
+    250, 251, 252, 254, 255, 251, 253, 254,
+    251, 247, 252, 249, 249, 251, 251, 253,
+    250, 246, 247, 251, 254, 251, 252, 252,
+    245, 251, 246, 243, 242, 246, 249, 253,
+    242, 246, 242, 241, 242, 244, 245, 253
+  ]},
+  {x:0,y:0,pixels:[
+      0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0
+  ]},
+  {x:448,y:64,pixels:[
+      0,   0,   0,   0,   0,   0,   0,   0,
+     26,  26,  32,  24,  18,  26,  24,  43,
+    157, 235, 164, 234, 115, 176, 161, 129,
+    161, 206, 121, 130, 142, 188, 141, 109,
+    163, 104, 192, 189, 102, 225, 149, 127,
+    130, 185, 147, 245, 135, 102, 147, 163,
+    133, 126, 158, 133, 147, 155, 155, 148,
+     93, 176, 113, 175, 109, 117, 160, 149
+  ]},
+  {x:224,y:264,pixels:[
+    251, 255, 253, 232, 235, 236, 237, 241,
+    244, 254, 255, 234, 232, 243, 239, 235,
+    250, 255, 251, 228, 230, 240, 236, 244,
+    254, 255, 253, 232, 247, 244, 240, 236,
+    255, 255, 245, 240, 236, 231, 241, 242,
+    251, 254, 244, 227, 226, 225, 238, 240,
+    254, 253, 231, 240, 237, 241, 245, 234,
+    255, 250, 240, 234, 237, 237, 239, 240
+  ]}
+];
+const Q = [
+     32,  33,  51,  81,  66,  39,  34,  17,
+     33,  36,  48,  47,  28,  23,  12,  12,
+     51,  48,  47,  28,  23,  12,  12,  12,
+     81,  47,  28,  23,  12,  12,  12,  12,
+     66,  28,  23,  12,  12,  12,  12,  12,
+     39,  23,  12,  12,  12,  12,  12,  12,
+     34,  12,  12,  12,  12,  12,  12,  12,
+     17,  12,  12,  12,  12,  12,  12,  12
+  ];
+const fl = Math.fround;
+const roundF = v => Math.sign(v) * Math.floor(fl(Math.abs(v) + 0.5));
+const matrix = fn => Array.from({length:64}, (_,k) => fn(k>>3,k%8));
+const D = matrix((n,k) => fl(k === 0 ? 1/Math.sqrt(8) : 0.5*Math.cos((2*n+1)*k*Math.PI/16)));
+const T = matrix((i,j) => D[j*8+i]);
+function mult(a,b) {
+  return matrix((i,j) => {
+    let value = 0;
+    for(let k=0;k<8;k++) value = fl(value + fl(a[i*8+k]*b[k*8+j]));
+    return value;
+  });
+}
+function transform(pixels) {
+  const F = mult(mult(T,pixels.map(v => v-128)),D);
+  const index = F.map((v,k) => roundF(fl(v/Q[k])));
+  const Z = index.map((v,k) => v*Q[k]);
+  return {F,index,Z};
+}
+const toGray = v => Math.min(255,Math.max(0,roundF(fl(v+128))));
+const $ = id => document.getElementById(id);
+let sample=0, mode="full", pixel=56, selected=8;
+const isZero = v => Math.abs(v)<0.0001;
+const fmt = v => isZero(v) ? "0" : String(+v.toFixed(4));
+const label = v => isZero(v) ? "·" : Math.abs(v)<0.05 ? (v>0 ? "+" : "−") :
+    String(+(Math.abs(v)<10 ? v.toFixed(1) : v.toFixed(0)));
+function makeGrid(id,select) {
+  return Array.from({length:64},(_,k) => {
+    const cell = document.createElement(select ? "button" : "span");
+    if(select) cell.onclick = () => {select(k); render();};
+    $(id).append(cell);
+    return cell;
+  });
+}
+const left=makeGrid("src", k=>pixel=k), right=makeGrid("dst", k=>pixel=k);
+const middle=makeGrid("freq", k=>selected=k), basis=makeGrid("basis");
+function mark(cell,active,title) {
+  cell.classList.toggle("current",active);
+  cell.title = title;
+  cell.setAttribute("aria-label",title);
+  cell.setAttribute("aria-pressed",active);
+}
+function gray(cell,value,k,title) {
+  cell.textContent = value;
+  cell.style.background = "rgb("+[value,value,value].join(",")+")";
+  cell.style.color = value<119 ? "#fff" : "#10151b";
+  mark(cell,k===pixel,title+"，灰度 "+value);
+}
+// 这四个样本按 T400 上原核函数的浮点运算次序模拟。一次乘加只在末尾舍入。
+const fma = (a,b,c) => fl(a*b+c);
+const matrixDot = (values,k) => values.reduce((acc,x,n)=>fma(x,D[8*n+k],acc),0);
+function fast8(x) {
+  const [a,b,c,d,e,f] = [1.387039845322148,1.306562964876377,1.175875602419359,
+                         0.785694958387102,0.541196100146197,0.275899379282943].map(fl);
+  const p=fl(x[0]+x[7]), q=fl(x[1]+x[6]), r=fl(x[2]+x[5]), s=fl(x[3]+x[4]);
+  const i=fl(x[0]-x[7]), j=fl(x[6]-x[1]), k=fl(x[2]-x[5]), l=fl(x[4]-x[3]);
+  const m=fl(p+s), n=fl(q+r), u=fl(p-s), v=fl(q-r);
+  const odd=(A,B,C,E) => fma(E,l,fma(C,k,fma(A,i,fl(B*j))));
+  return [m+n, odd(a,-c,d,-f), fma(e,v,fl(b*u)), odd(c,f,-a,d),
+          m-n, odd(d,a,f,-c), fma(e,u,-fl(b*v)), odd(f,d,c,a)].map(y=>fl(fl(y)*D[0]));
+}
+const transpose=a=>matrix((i,j)=>a[8*j+i]);
+const byRow=(a,fn)=>Array.from({length:8},(_,r)=>fn(a.slice(r*8,r*8+8))).flat();
+const dot8=x=>x.map((_,k)=>matrixDot(x,k));
+function gpuPasses(pixels) {
+  const input=pixels.map(v=>v-128);
+  const mid1=transpose(byRow(transpose(input),dot8)), k1=byRow(mid1,dot8);
+  const mid2=byRow(input,fast8), k2=transpose(byRow(transpose(mid2),fast8));
+  return {mid1,mid2,k1,k2};
+}
+const shifted=makeGrid("shifted", k=>selected=k);
+const vertical=makeGrid("verticalPass", k=>selected=k);
+const horizontal=makeGrid("horizontalPass", k=>selected=k);
+function showGpu() {
+  const {x,y,pixels}=samples[sample];
+  const v=selected>>3, u=selected%8, groupY=(x%32)/8, groupZ=(y%16)/8;
+  const {mid1,mid2,k1,k2}=gpuPasses(pixels);
+  const a=k1[selected], b=k2[selected], q=Q[selected];
+  const qa=roundF(fl(a/q)), qb=roundF(fl(b/q));
+  const coeff="F["+v+"]["+u+"]";
+  const thread=i=>"("+i+","+groupY+","+groupZ+")";
+  const block="("+Math.floor(x/32)+","+Math.floor(y/16)+")";
+  const offset=(y+v)*512+x+u;
+  const smem=(groupZ*8+v)*33+groupY*8+u;
+  $("gpuAddress").textContent="图块起点 ("+x+","+y+")　"+coeff+" 存在整图 ("+(x+u)+","+(y+v)+")，行跨度 512 时为 dst["+offset+"]。";
+  for(let k=0;k<64;k++) {
+    const row=k>>3,col=k%8;
+    const cells=[shifted[k],vertical[k],horizontal[k]];
+    [pixels[k]-128,mid1[k],mid2[k]].forEach((value,t)=>{
+      const cell=cells[t];
+      cell.classList.toggle("path",t===1 ? row===v : t===2 && col===u);
+      cell.textContent=label(value);
+      mark(cell,k===selected,"["+row+"]["+col+"] 的值为 "+value.toFixed(6)+"，点选此位置跟踪系数");
+    });
+  }
+  $("gpuInput").textContent="灰度 "+pixels[selected]+" → "+(pixels[selected]-128)+"。CUDA 1 把它放进 CurBlockLocal1["+selected+"]，CUDA 2 放进 block["+smem+"]。";
+  $("gpuOne").textContent="块 ("+x/8+","+y/8+") 的线程 ("+u+","+v+") 先读第 "+u+" 列，算出 "+fmt(mid1[selected])+"。同步后，它读绿色的第 "+v+" 行，只写一个系数。";
+  $("gpuTwo").textContent="块 "+block+" 的线程 "+thread(v)+" 算第 "+v+" 行，得到 "+fmt(mid2[selected])+" 等 8 个数。同步后，"+thread(u)+" 读蓝色的第 "+u+" 列，写 8 个系数。";
+  for(const [id,f,n] of [["gpuOutOne",a,qa],["gpuOutTwo",b,qb]]) {
+    $(id).textContent=coeff+" ≈ "+f.toFixed(6)+" → "+n+" × "+q+" = "+n*q;
+  }
+  const divide=f=>fl(f/q).toFixed(8);
+  $("gpuQuant").textContent="量化步长 "+q+"。两版除以步长后分别为 "+divide(a)+" 和 "+divide(b)+"。"+
+    (qa===qb ? "取整后同为 "+qa+"，写回值相同。" : "两边跨过了取整边界，写回值相差 "+Math.abs(qa-qb)*q+"。");
+  $("gpuStride").textContent="CUDA 2 的共享内存每行占 33 个 float。图块在这块共享内存的行起点是 "+groupZ*8+"，列起点是 "+groupY*8+"。金框的下标为 ("+groupZ*8+" + "+v+") × 33 + "+groupY*8+" + "+u+" = "+smem+"。";
+}
+$("gpuDefault").onclick=()=>{sample=0;selected=8;render();};
+$("gpuBoundary").onclick=()=>{sample=3;selected=0;render();};
+// 对应 dct8x8_kernel_short.cuh 的两套 8 点变换。四个图块的中间量均可用有符号 32 位整数表示。
+const unfixH = n => (n+0x8000)>>16;
+const unfixO = n => (n+0x1000)>>13;
+const cs4=0x5A82, s8=0x30FC, c8=0x7642;
+const [s1,s3,s5,s7]=[0x063E,0x11C7,0x1A9B,0x1F63];
+function shortForward(x) {
+  const p=x[7]+x[0], q=x[6]+x[1], r=x[5]+x[2], s=x[4]+x[3];
+  const a=(x[3]-x[4])*4, b=x[2]-x[5], c=x[1]-x[6], d=(x[0]-x[7])*4;
+  const h=unfixO((c+b)*cs4), j=unfixO((c-b)*cs4);
+  const t14=a+j, t25=a-j, t26=d-h, t17=d+h;
+  return [
+    (s+p+r+q)*cs4, t17*s7+t14*s1,
+    (p-s)*c8+(q-r)*s8, t26*s5-t25*s3,
+    (s+p-r-q)*cs4, t26*s3+t25*s5,
+    (p-s)*s8-(q-r)*c8, t17*s1-t14*s7
+  ].map(unfixH);
+}
+function shortInverse(x) {
+  const a=(x[0]+x[4])*cs4, b=(x[0]-x[4])*cs4;
+  const c=x[2]*s8-x[6]*c8, d=x[6]*s8+x[2]*c8;
+  const h=unfixO((x[3]+x[5])*cs4), j=unfixO((x[3]-x[5])*cs4);
+  const p=4*x[1]+h, q=4*x[7]+j, r=4*x[1]-h, s=4*x[7]-j;
+  const t50=p*s7+q*s1, t51=p*s1-q*s7, t52=r*s3+s*s5, t53=r*s5-s*s3;
+  return [a+d+t50,b+c+t53,b-c+t52,a-d+t51,a-d-t51,b-c-t52,b+c-t53,a+d-t50].map(unfixH);
+}
+function shortPasses(pixels) {
+  const columns=(a,fn)=>transpose(byRow(transpose(a),fn));
+  const mid=columns(pixels.map(v=>v-128),shortForward);
+  const dct=byRow(mid,shortForward);
+  const q=dct.map((v,k)=>Math.sign(v)*Math.trunc((Math.abs(v)+(Q[k]>>1))/Q[k])*Q[k]);
+  const inv=columns(q,shortInverse);
+  return {mid,dct,q,inv,idct:byRow(inv,shortInverse)};
+}
+const shortGrids=["shortPair","shortColumn","shortRow"].map(id=>makeGrid(id,k=>selected=k));
+function showShort() {
+  const {x,y,pixels}=samples[sample];
+  const {mid,dct,q,idct}=shortPasses(pixels);
+  const v=selected>>3, u=selected%8, px=x+u, py=y+v;
+  const col=px%32, row=py%32, z=row>>3, pair=selected&~1;
+  const place=row*34+col, off=py*512+px;
+  const lane=col>>1, who=(i,k)=>"("+(i%8)+","+(i>>3)+","+k+")";
+  const move=who(lane,z), verticalWorker=who(lane+(col%2)*16,z), horizontalWorker=who(row,col>>3);
+  const coeff="F["+v+"]["+u+"]";
+  $("shortWhere").textContent="块 ("+(px>>5)+","+(py>>5)+")　像素 ("+px+","+py+")　共享下标 "+row+" × 34 + "+col+" = "+place+"　显存下标 "+off;
+  const values=pixels.map(n=>n-128);
+  [values,mid,dct].forEach((table,g)=>table.forEach((value,i)=>{
+    const cell=shortGrids[g][i];
+    cell.textContent=value;
+    cell.classList.toggle("path",g===0?(i&~1)===pair:g===1?i%8===u:(i>>3)===v);
+    mark(cell,i===selected,"["+(i>>3)+"]["+i%8+"] 的值为 "+value);
+  }));
+  $("shortMove").textContent="线程 "+move+" 成对搬入 "+values[pair]+" 和 "+values[pair+1]+"。金框选中其中的 "+values[selected]+"。";
+  $("shortFirst").textContent="线程 "+verticalWorker+" 读第 "+col+" 列的 8 个数，行跨度 34。它把结果之一 "+mid[selected]+" 写入 block["+place+"]。";
+  $("shortSecond").textContent="线程 "+horizontalWorker+" 处理块内第 "+row+" 行，得到 "+coeff+" = "+dct[selected]+"。同步后，线程 "+move+" 负责成对写回。";
+  $("shortResult").textContent=coeff+" 的步长为 "+Q[selected]+"，量化并乘回步长得到 "+q[selected]+"。整块逆变换后，同一坐标的数值为 "+idct[selected]+"，加回 128 并限幅得到灰度 "+Math.min(255,Math.max(0,idct[selected]+128))+"。";
+  $("shortLayout").textContent="线程坐标写作 (x,y,z)。本次搬运由 warp "+z+" 的 "+lane+" 号线程负责。列变换由 warp "+z+" 的 "+(lane+(col%2)*16)+" 号线程负责，行变换由 warp "+(col>>3)+" 的 "+row+" 号线程负责。";
+}
+for(const [id,n,k] of [["shortStart",0,8],["shortOdd",0,9],["shortTie",3,0],["shortEdge",2,8]]) {
+  $(id).onclick=()=>{sample=n;selected=k;render();};
+}
+function showError(index) {
+  const n=512*512;
+  const total=[9581457,1367016,n*128*128,n*255*255][index], mse=total/n;
+  const psnr=m=>m===0?"∞":(10*Math.log10(255*255/m)).toFixed(4);
+  const wrapped=total>>>0;
+  $("errorSummary").textContent="平方误差和 "+total+"　均方误差 "+mse.toFixed(6)+"　PSNR "+psnr(mse)+" dB";
+  $("errorWhy").textContent=index===0?"原图与重建图之间包含量化损失。这项只打印，不参与 40 dB 判定。":
+    index===1?"Gold 2 和 short 都经历了量化。两张重建图的 PSNR 大于 40 dB，这一项通过。另两项 CPU 与 GPU 对照也必须通过。":
+    "原版 32 位无符号累加器回绕到 "+wrapped+"，报告 "+psnr(wrapped/n)+" dB。上面用完整的平方误差和计算。";
+  for(const b of document.querySelectorAll("[data-error]")) b.setAttribute("aria-pressed",+b.dataset.error===index);
+}
+for(const b of document.querySelectorAll("[data-error]")) b.onclick=()=>showError(+b.dataset.error);
+showError(1);
+function render() {
+  showGpu();
+  showShort();
+  const {x,y,pixels} = samples[sample];
+  const {F,index,Z} = transform(pixels);
+  const coeff = mode==="raw" ? F : mode==="dc" ? Z.map((v,k)=>k===0?v:0) : Z;
+  const spatial = mult(mult(D,coeff),T);
+  const result = spatial.map(toGray);
+  const v=selected>>3, u=selected%8;
+  const weights=matrix((r,c) => D[r*8+v]*D[c*8+u]);
+  const maxWeight=Math.max(...weights.map(Math.abs));
+  const row=pixel>>3, col=pixel%8, px=x+col, py=y+row;
+  for(const b of document.querySelectorAll("[data-sample]")) b.setAttribute("aria-pressed", +b.dataset.sample===sample);
+  for(const b of document.querySelectorAll("[data-mode]")) b.setAttribute("aria-pressed", b.dataset.mode===mode);
+  $("origin").textContent = "起点 ("+x+", "+y+")";
+  const sum=pixels.reduce((a,b)=>a+b,0);
+  $("mean").textContent = "灰度和 "+sum+"，均值 "+sum/64+"。每个灰度先减 128，再做两次矩阵乘法。";
+  $("count").textContent = coeff.filter(a=>!isZero(a)).length+" / 64 项非零";
+  $("change").textContent = result.filter((a,k)=>a!==pixels[k]).length+" 个像素改变";
+  for(let k=0;k<64;k++) {
+    const i=k>>3, j=k%8, value=coeff[k];
+    const where=" ("+(x+j)+", "+(y+i)+")";
+    gray(left[k],pixels[k],k,"输入"+where);
+    gray(right[k],result[k],k,"还原"+where);
+    const cell=middle[k];
+    cell.textContent=label(value);
+    cell.className=isZero(value) ? "zero" : value>0 ? "plus" : "minus";
+    mark(cell,k===selected,"第 "+i+" 行第 "+j+" 列，原始 "+fmt(F[k])+"，用于还原 "+fmt(value));
+    const w=weights[k], rgb=w>0 ? "11,148,112" : "230,108,45";
+    basis[k].style.background="rgba("+rgb+","+(0.08+0.92*Math.abs(w)/maxWeight)+")";
+    basis[k].classList.toggle("current",k===pixel);
+  }
+  $("address").textContent = "像素 ("+px+", "+py+")　下标 "+py+" × 512 + "+px+" = "+(py*512+px)
+    +"　灰度 "+pixels[pixel]+" → "+result[pixel]+"　（块内第 "+row+" 行，第 "+col+" 列，下标从 0 开始）";
+  const dc=coeff[0]/8, ac=spatial[pixel]-dc;
+  $("sum").textContent = "128 + 直流贡献 + 全部交流贡献 ≈ 128 + ("+fmt(dc)+") + ("+fmt(ac)
+    +") ≈ "+fmt(fl(spatial[pixel]+128))+" → "+result[pixel];
+  $("name").textContent="F["+v+"]["+u+"]　"+(selected===0 ? "直流" : "交流");
+  $("hint").textContent=selected===0 ? "所有位置的权重都是 1/8。它决定整块的平均亮度。" :
+    "这个图案从上到下变号 "+v+" 次，从左到右变号 "+u+" 次。"+(u===0 ? "同一行的权重相同。" : v===0 ? "同一列的权重相同。" : "");
+  const q=Q[selected], n=index[selected];
+  $("form").textContent="round("+fmt(F[selected])+" / "+q+") = "+n+"，"+n+" × "+q+" = "+Z[selected];
+  const w=weights[pixel], c=coeff[selected];
+  $("term").textContent="当前模式下，这一项对所选像素的贡献约为 "+fmt(c)+" × ("+fmt(w)+") ≈ "+fmt(c*w)+"。全部项相加后再加 128、取整并限幅。";
+}
+for(const b of document.querySelectorAll("[data-sample]")) b.onclick=()=>{
+  sample=+b.dataset.sample;
+  selected=[8,0,8,1][sample];
+  render();
+};
+for(const b of document.querySelectorAll("[data-mode]")) b.onclick=()=>{mode=b.dataset.mode; render();};
+render();
+</script>
+</body>
+</html>

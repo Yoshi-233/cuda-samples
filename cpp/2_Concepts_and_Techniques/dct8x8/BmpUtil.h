@@ -54,6 +54,8 @@ typedef unsigned int   uint32;
  *
  *  Bitmap file header structure
  */
+// 文件头按 1 字节对齐，本例中占 14 字节。_bm_bitmap_data 是文件起点到像素区的字节偏移。
+// 随附输入图的这个字段为 138。DumpBmpAsGray 写出的文件使用较短的信息头，偏移才是 54。
 typedef struct
 {
     uint16 _bm_signature;   //!< File signature, must be "BM"
@@ -67,6 +69,8 @@ typedef struct
  *
  *  Bitmap info header structure
  */
+// 结构体只覆盖常用信息头的前 40 字节。随附 teapot512.bmp 的 _bm_info_header_size 实际为 124。
+// 读完这 40 字节可以取得宽高和位深，读像素时还要考虑扩展字段。详见 BmpUtil.cpp 的 LoadBmpAsGray。
 typedef struct
 {
     uint32 _bm_info_header_size;     //!< Info header size, must be 40
@@ -94,6 +98,7 @@ typedef struct
  *
  *  Simple 2D size / region_of_interest structure
  */
+// 这里的 ROI 只带宽和高，像素坐标从 0 开始。内存中的一行占多少元素由独立的 Stride 传入。
 typedef struct
 {
     int width;  //!< ROI width
@@ -109,6 +114,8 @@ extern "C"
 {
     int    clamp_0_255(int x);
     float  round_f(float num);
+    // 这三种 Plane 都在 CPU 上分配，由调用者交给 FreePlane 释放。留意 pStepBytes 的名字。
+    // short 和 float 版在返回前已经把字节数换算成每行的元素数，给 cudaMemcpy2D 时要乘回 sizeof(T)。
     byte  *MallocPlaneByte(int width, int height, int *pStepBytes);
     short *MallocPlaneShort(int width, int height, int *pStepBytes);
     float *MallocPlaneFloat(int width, int height, int *pStepBytes);
@@ -117,11 +124,13 @@ extern "C"
     void   FreePlane(void *ptr);
     void   AddFloatPlane(float Value, float *ImgSrcDst, int StrideF, ROI Size);
     void   MulFloatPlane(float Value, float *ImgSrcDst, int StrideF, ROI Size);
+    // PreLoadBmp 检查文件并读出尺寸，返回 0 表示通过。LoadBmpAsGray 把灰度写入调用者分配的 Img。
     int    PreLoadBmp(char *FileName, int *Width, int *Height);
     void   LoadBmpAsGray(char *FileName, int Stride, ROI ImSize, byte *Img);
     void   DumpBmpAsGray(char *FileName, byte *Img, int Stride, ROI ImSize);
     void   DumpBlockF(float *PlaneF, int StrideF, char *Fname);
     void   DumpBlock(byte *Plane, int Stride, char *Fname);
+    // 两个指针应指向同尺寸、同行跨度的 8 位灰度图。比较整张重建图时用有效宽高，跳过行末填充。
     float  CalculateMSE(byte *Img1, byte *Img2, int Stride, ROI Size);
     float  CalculatePSNR(byte *Img1, byte *Img2, int Stride, ROI Size);
 }

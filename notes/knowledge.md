@@ -1923,3 +1923,158 @@ K[8−j]   9  14   2   2  15  11  10   7   15  14   6  14   9  10   4   0   11
 先读 [普通循环](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L166) 的 k = −8～8，列坐标为 x+k，权重为 K[8−k]。默认 [UNROLL_INNER=1](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L55) 选择 [convolutionRow 模板](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L98)。令 i=8−k，得到同一组配对。i 由 16 递减到 0，采样偏移 8−i 由 −8 递增到 8，特化的 i=−1 直接返回 0。这里的 i 在编译期确定。[列模板](../cpp/2_Concepts_and_Techniques/convolutionTexture/convolutionTexture.cu#L107) 只把偏移方向从 x 换到 y。两种写法对浮点加法的分组可以不同，本次小整数输入下的结果完全一致。
 
 维护时留意两点。CUDA 13.2 对两处 [cudaMemcpyToArray](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY__DEPRECATED.html) 给出弃用警告，二维数据可改用 cudaMemcpy2DToArray，行宽以字节传入。[原例收尾](../cpp/2_Concepts_and_Techniques/convolutionTexture/main.cpp#L256) 未显式销毁 texSrc，也未释放 h_OutputCPU。若复用代码，先等采样结束，在 cudaFreeArray 前调用 cudaDestroyTextureObject，并对 h_OutputCPU 调用 free。
+
+## 从灰度到余弦系数
+
+[dct8x8 交互图](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.html) 默认选中 (72,208) 开始的 8×8 图块。点击中间的系数看对应的余弦图案，再点两边的像素看这项贡献了多少灰度。先切换“不量化”和“原例量化”，再看“只留量化后的直流”。
+
+### 五种实现共用一张输入图
+
+[main 中的五次调用](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L636) 都从 ImgSrc 读同一张 512×512 灰度图，各写到自己的 ImgDst。Gold 1 和 Gold 2 在 CPU 上算，CUDA 1、CUDA 2、CUDA short 在 GPU 上算。每条路径都完成正变换、量化与反量化、逆变换，最后 [保存五张 BMP](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L669)。可以用这段代码理解 JPEG 中的一部分计算。示例没有把系数编码成 JPEG 文件。
+
+先读 [WrapperGold1](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L80)。CPU 申请 ImgF1 和 ImgF2 两张浮点图，输入灰度转成 float 后减 128，把 0～255 平移到 −128～127。常数平移只改变直流系数。对照 [JPEG T.81 附录 A.3.1](https://www.w3.org/Graphics/JPEG/itu-t81.pdf#page=30)。计时循环把同一份 ImgF1 正变换到 ImgF2 共 10 次，循环结束才量化一次。逆变换写回 ImgF1，加回 128，取整、限幅后写入 ImgDst，两个临时缓冲区都由 WrapperGold1 释放。
+
+### 从一行乘一列到一块图像
+
+这里的 [BLOCK_SIZE = 8](../cpp/2_Concepts_and_Techniques/dct8x8/Common.h#L51) 描述图块边长，CPU 同样按这个大小分块。512 / 8 = 64，整图共 64×64 = 4096 个互不重叠的图块。坐标写作 (x,y)，下标都从 0 开始，矩阵写作 [行][列]。
+
+[computeDCT8x8Gold1](../cpp/2_Concepts_and_Techniques/dct8x8/DCT8x8_Gold.cpp#L142) 的 i 是起始行，j 是起始列。取 i=208、j=72，图块覆盖 208～215 行、72～79 列。实测 StrideF=512，以 float 元素计。左上角在整图的下标为 208×512+72=106568，下一行的起点加 512。临时数组 tmpblock 单独存一块，下一行的起点只加 8。
+
+记减去 128 后的图块为 A，[DCTv8matrix](../cpp/2_Concepts_and_Techniques/dct8x8/DCT8x8_Gold.cpp#L52) 为 D，[DCTv8matrixT](../cpp/2_Concepts_and_Techniques/dct8x8/DCT8x8_Gold.cpp#L72) 为 Dᵀ。两次 [mult8x8](../cpp/2_Concepts_and_Techniques/dct8x8/DCT8x8_Gold.cpp#L113) 都做一行乘一列、8 个乘积求和。
+
+```text
+tmp[v][x] = Σy D[y][v] × A[y][x]       先沿每一列上下计算，得到 8 种纵向频率
+  F[v][u] = Σx tmp[v][x] × D[x][u]     再沿每一行左右计算，得到 8 种横向频率
+```
+
+D 的第 0 列全是 1/√8，第 k 列在第 n 行的值为 0.5 × cos((2n+1)kπ/16)，k=1～7。DCT 输出仍有 64 个数。每个 F[v][u] 表示整块图像与一个固定图案的匹配程度，图案在位置 (x,y) 的权重是 D[y][v] × D[x][u]。F[0][1] 对左右变化敏感，F[1][0] 对上下变化敏感。下标越大，对应方向上明暗交替得越快。
+
+### 为什么最后一行全变成了 246
+
+取原版程序读到的 (72,208) 图块，64 个输入的和为 16045。直流图案的每个权重都是 1/√8 × 1/√8 = 1/8，所以 F[0][0]=(16045−64×128)/8=981.625。反过来，128+981.625/8=250.703125 就是原始平均灰度。
+
+[quantizeGoldFloat](../cpp/2_Concepts_and_Techniques/dct8x8/DCT8x8_Gold.cpp#L210) 沿整张系数图遍历。用行列下标对 8 取余，在每个图块里复用同一张 [Q_GOLD](../cpp/2_Concepts_and_Techniques/dct8x8/DCT8x8_Gold.cpp#L92) 表。例子中上下变化的系数存到整图第 209 行、第 72 列，qy=1、qx=0，查表下标为 1×8+0=8。Q_GOLD 的步长随位置变化，不能假设它随频率单调增大。
+
+| 系数 | 量化前 F | 步长 Q | 量化值 round_f(F / Q) | 乘回 Q 后写入 ImgF2 的值 |
+| --- | ---: | ---: | ---: | ---: |
+| [0][0] 整体亮度 | 981.625 | 32 | 31 | 992 |
+| [1][0] 上下变化 | 24.8248 | 33 | 1 | 33 |
+| [0][1] 左右变化 | −9.0773 | 33 | 0 | 0 |
+
+[round_f](../cpp/2_Concepts_and_Techniques/dct8x8/BmpUtil.cpp#L64) 先取绝对值，加 0.5 后截断，再恢复符号。除法后取整会丢掉余量，乘回 Q 只能恢复到步长的整数倍。这块最终只有 992 和 33 两项非零，其余 62 项为零，数组空间仍占 64 个 float。图中另一个强边缘块 (448,64) 有 53 项非零。
+
+[逆变换](../cpp/2_Concepts_and_Techniques/dct8x8/DCT8x8_Gold.cpp#L179) 计算 D × F′ × Dᵀ。跟踪左下角 (72,215)，原灰度 242，块内为第 7 行、第 0 列，整图下标为 215×512+72=110152。
+
+- 直流项贡献 992/8=124。只保留它，整块会还原成 128+124=252。
+- 上下变化项贡献 33 × D[7][1] × D[0][0]，约为 −5.7215。因为 u=0，换到这一行的其他列，第二个因子 D[x][0] 始终相同。
+- 加回 128 后单精度实测值为 246.278442383。[CopyFloat2Byte](../cpp/2_Concepts_and_Techniques/dct8x8/BmpUtil.cpp#L179) 取整并限幅，写入 246。第一行则约为 257.72，限幅后为 255。
+
+```text
+块内第 7 行输入    242 246 242 241 242 244 245 253
+只保留量化后直流   252 252 252 252 252 252 252 252
+按原例量化后还原   246 246 246 246 246 246 246 246
+```
+
+临时对照程序用同一份 CPU Gold 1 系数分别求逆。跳过量化，转回 8 位灰度后整图与 ImgSrc 逐字节一致。按原例量化，262144 个像素中有 186311 个发生变化。这是本次输入和浮点实现的实测结果。理想正交变换可逆，实际浮点运算仍有舍入误差。
+
+### 为什么测试通过仍可能读错图像
+
+本节的坐标都指原版 ImgSrc。随附 [teapot512.bmp](../cpp/2_Concepts_and_Techniques/dct8x8/data/teapot512.bmp) 的 [bfOffBits 字段](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-bitmapfileheader) 指定像素从文件偏移 138 开始。[LoadBmpAsGray](../cpp/2_Concepts_and_Techniques/dct8x8/BmpUtil.cpp#L311) 读取两个定长结构体后从偏移 14+40=54 取像素。相差 84 字节，在这张 24 位图中对应 28 个像素，每行开头还会跨到前一段数据。
+
+独立解码 RGB 后按源码整数公式转灰度，有 193325 个像素与原版 ImgSrc 不同。临时副本按文件头定位，262144 个灰度值全部一致。[测试条件](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L717) 比较的是 CPU 和 GPU 分别重建的图像，它们用的都是同一份 ImgSrc，因此无法检出这个共同的输入错误。已有 [NVIDIA PR #377](https://github.com/NVIDIA/cuda-samples/pull/377)，学习分支保留原版。
+
+## 两种线程分工怎样算出同一个系数
+
+[第二讲交互图](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.html#gpu) 可以切换 F[1][0] 与刚好跨过取整边界的 F[0][0]。上面的图显示 CPU Gold 1，下面的图分别模拟两种 GPU 正变换。按下标 [v][u] 读频率，线程坐标按 (x,y,z) 书写。所有下标从 0 开始。
+
+| 以 512×512 输入为例 | [WrapperCUDA1](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L207) | [WrapperCUDA2](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L344) |
+| --- | --- | --- |
+| 正变换 grid | 64×64 | 16×32 |
+| 每块线程 | 8×8，64 个 | 8×4×2，64 个 |
+| 每块覆盖像素 | 8×8，1 个图块 | 32×16，8 个独立图块 |
+| 每线程最终输出 | 一个系数 | 同一图块的一列 8 个系数 |
+| 变换次序 | 先列后行 | 先行后列 |
+| 共享数组 | 2×64 个 float，共 512 字节 | 16×33 个 float，共 2112 字节 |
+
+### 同一个位置怎样交给不同的线程
+
+沿用左上角为 (72,208) 的图块。F[1][0] 写入整图第 209 行、第 72 列。本机两个浮点分配的行跨度均为 2048 字节，换成 float 元素是 512。两版写入的下标都为 209×512+72=107080。这一格在输入图里装着一个像素，在系数图里描述整块的上下变化。
+
+**CUDA 1 每个线程写一个系数。** [线程块 (9,26) 的线程 (0,1)](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel1.cuh#L94) 采样 (72.5,209.5)，得到减去 128 后的 126，放进 CurBlockLocal1[8]。第一次 cg::sync(cta) 保护整块输入。它接下来读 CurBlockLocal1[0,8,16,24,32,40,48,56]，即第 0 列的 126、126、122、122、123、122、117、114，做一次点积，把 9.528781 写入 CurBlockLocal2[8]。DCTv8matrix 的下标从 ty 起每次加 8，用列访问就能读到转置矩阵的一行。
+
+[第二次同步](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel1.cuh#L147) 后，线程 (0,1) 沿着 CurBlockLocal2[8]～[15] 取一行，8 个数来自线程 (0,1)～(7,1)。这些数依次约为 9.5288、6.3306、10.8773、11.5106、11.8094、9.4789、7.9364、2.7432。做完第二次点积得到 24.824768，暂存 CurBlockLocal1[8]。源码还有第三次同步，随后每个线程从自己刚写的格子读回，写入 Dst。最后这一步没有前两次那种跨线程取数的依赖。
+
+**CUDA 2 每个线程先处理一行，再处理一列。** [线程块 (2,13)](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel2.cuh#L214) 覆盖横向 64～95、纵向 208～223 的 32×16 区域。把它划成 4 列、2 行的 8×8 图块。threadIdx.y 选择图块列，threadIdx.z 选择图块行，threadIdx.x 在图块内部编号 0～7。要找的是 y=1、z=0 的 8 个线程，它们的线性编号为 8～15。
+
+| 阶段 | 线程 (0,1,0) | 线程 (1,1,0) |
+| --- | --- | --- |
+| 搬一列 | 从 (72,208) 开始向下搬 8 行到共享下标 8、41、74、107、140、173、206、239 | 从 (73,208) 开始向下搬 8 行到 9、42、75、108、141、174、207、240 |
+| 等输入就绪，按行计算 | 读写共享下标 8～15，处理第 0 行 | 读写 41～48，处理第 1 行，把 356.735352 写入 41 |
+| 等行变换完成，按列计算 | 再次沿 8、41、74… 读写，取走另一线程写入的 356.735352，算出第 0 列全部 8 项 | 处理第 1 列全部 8 项 |
+| 源码第三次同步后写回 | 将 8 项分别写到整图列 72 的第 208～215 行，其中 F[1][0] 为 24.824749 | 将 8 项写到整图第 73 列 |
+
+两次调用同一个 [原地一维变换函数](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel2.cuh#L107)。沿行用 Step=1，沿列用 Step=33。每次先取齐 8 个输入，把首尾等对称位置的和与差保存在局部变量里，复用这些中间值算出 8 个输出，再写回原处。对称性使固定长度的变换能少做乘法。按源表达式数，一个 8 点变换直接做 8 次点积要 64 个乘积，快速版写了 28 次乘法，实际机器指令还受编译优化影响。
+
+### 多放一列怎样改变访问位置
+
+[共享数组行跨度](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel2.cuh#L94) 是 32+1。读显存时，同一 warp 在循环的同一轮读取一行相邻的 32 个 float。读共享内存处理各行时，看线程 (0,1,0)～(7,1,0) 各自读取第一个数的那次访问。
+
+- 行跨度为 32 时，下标 8、40、72、104、136、168、200、232 对 32 取余均为 8。同组 8 个线程读同一 Bank 中的 8 个不同地址。
+- 行跨度为 33 时，下标 8、41、74、107、140、173、206、239 分布到 Bank 8～15。同一 warp 中其余三组使用 0～7、16～23、24～31。每组都能保留连续的 8 个有效数据。填充列只改变共享内存布局。参见 [NVIDIA 共享内存填充示例](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#shared-memory-in-matrix-multiplication-c-aat)。
+
+[原例 CUDA 1 计时](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L275) 每次提交后都同步，[CUDA 2](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L383) 预热一次，再连续提交 100 次后同步。临时程序改用相同 CUDA Event 计时，只测原版正向 DCT。两版各自每轮先预热 20 次，连续执行 200 次求单次平均，交替先后顺序，取 11 轮中位数。T400、CUDA 13.2、512×512 下分别为 154.43 和 30.85 微秒，约差 5 倍。另一次独立对照只改变 CUDA 2 的共享行跨度，32 和 33 分别为 57.62 和 31.73 微秒，262144 个正变换系数逐项相同。性能数字随硬件和负载变化，两次实验分开理解。
+
+### 量化与逆变换怎样接上
+
+两个版本都用 [CUDAkernelQuantizationFloat](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_quantization.cuh#L63)。这一步都是 8×8 个线程，一个线程负责一个系数，F[1][0] 由块 (9,26) 中的线程 (0,1) 取 Q[8]=33，两个值量化后都写成 33。
+
+- [CUDA 1](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L291) 中 TexSrc 绑定 Src 数组，量化改的是 Dst，需要将 Dst 复制回 Src，逆变换才能读到系数。这是 GPU 内部复制，和 convolutionTexture 的中间复制同理。收尾先销毁纹理，再释放数组和线性内存。
+- [CUDA 2](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L413) 两块都是带行跨度的线性内存，正变换从 src 读、向 dst 写。量化原地更新 dst，逆变换直接从 dst 读、向 src 写。最后两处显存都释放。两条路径回读后，(72,215) 的值都约为 118.27845，加回 128 后取整得到 246。
+
+浮点运算顺序也会影响取整。图块 (224,264) 的直流系数在两版分别得到 912 和 911.9999389648438，除以步长 32 得 28.5 和 28.49999809。roundf 在正半整数处向上取整，得到 29 和 28，乘回 32 后分别为 928 和 896。整图中两版量化后的系数有 28 项不同。
+
+## 定点变换中的三次同步
+
+[第三讲交互图](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.html#short) 分别点第 72、73 列。橙色标记同一线程成对搬入的两个值，绿色标记列变换，蓝色标记行变换。线程写作 (x,y,z)，图像坐标写作 (列,行)，频率系数写作 F[纵向][横向]，下标从 0 开始。
+
+[WrapperCUDAshort](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L459) 在 CPU 上把 8 位灰度减去 128，存为有符号 short。GPU 只分配一张 SrcDst，正变换、量化、逆变换依次原地更新。每个 8×8 图块独立计算，正逆变换都先把要用的像素或系数搬进共享内存，各块写回区域互不重叠。回读后加回 128、限幅到 0～255，分别用 cudaFree 和 FreePlane 释放设备和主机缓冲区。本机的 DeviceStride 由 1024 字节换算成 512 个 short。传二维拷贝时行宽和跨度都用字节。
+
+[正向内核](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_short.cuh#L487) 的 grid 为 16×16，每块 8×4×4=128 个线程。一个线程块覆盖 32×32 个像素，内含 16 个独立的 8×8 图块。固定 z 的 32 个线程组成一个 warp，内部编号 t=y×8+x。列计算时 z 选纵向哪 8 行，行计算时 z 选横向哪 8 列。
+
+### 同一格如何在两个线程束之间传递
+
+追踪起点 (72,208) 的图块内第 1 行、第 0 列，对应整图 (72,209)。块 (2,6) 的左上角是 (64,192)，所以这格在 32×32 区域中是第 17 行、第 8 列。整图下标为 209×512+72=107080，共享下标为 17×34+8=586。两种下标都按 short 算。
+
+| 执行阶段 | 谁访问共享下标 586 | 具体数据 |
+| --- | --- | --- |
+| [装入](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_short.cuh#L511) | warp 2 的 t=4，线程 (4,0,2) | 循环 i=1 时从 (72,209)、(73,209) 一起取 126、124，写入 586 和 587。 |
+| 第一次同步后 [按列计算](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_short.cuh#L524) | warp 2 的 t=4，线程 (4,0,2) | 读取 552、586、620、654、688、722、756、790，列变换后的第 1 项为 9，写回 586。 |
+| 第二次同步后 [按行计算](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_short.cuh#L529) | warp 1 的 t=17，线程 (1,2,1) | 读取 586～593 的 9、6、11、11、12、9、8、3，行变换得到 F[1][0]=24，写回 586。 |
+| 第三次同步后 [成对写回](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_short.cuh#L538) | warp 2 的 t=4，线程 (4,0,2) | 把 586 和 587 的系数 24、3 写回 SrcDst[107080] 和 SrcDst[107081]。 |
+
+第一次同步等输入就绪，同一对里的奇数列由另一个线程处理。第二次同步等各列中间结果就绪，第三次同步等行结果就绪，最后两次都有跨 warp 的交接。三个 cg::sync(cta) 都放在分支外，整个线程块参与。
+
+每个 warp 的前 16 个线程成对搬运，全部 32 个线程参与运算。[列号重排](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_short.cuh#L498) 在 t=0～31 的范围内可写成 (t%16)×2+t/16，除法取整数。前半组处理偶数列，后半组处理奇数列。局部列 8 和 9 由 t=4 一起搬入，随后由 t=4 和 t=20 分开计算。每个 warp 都负责一个 8 行高的区域，行变换时改为一个 8 列宽的区域。
+
+[共享行跨度 34](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_short.cuh#L79) 包含 32 个有效 short 和两个填充 short，一行 68 字节。以 32 位为单位访问时跨行要跳 17 个字，整块共享数组占 32×34×2=2176 字节。做行变换时，32 个线程访问各行相同位置的 32 位字，行跨度为 17 个字，在 32 个 Bank 上能错开。每行有效数据仍为 32 个 short。[PackedShorts](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_short.cuh#L234) 让一行中的 8 个 short 分 4 个 32 位字读写，运算前拆成独立的整数。
+
+### 定点缩放和量化分开看
+
+数据存成 16 位有符号整数，中间加减乘主要用 int。用固定缩放倍数把小数系数表示为整数。以第 72 列首项为例，[8 个输入之和为 972](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_short.cuh#L205)。常量 0x5A82=23170，结合 [unfixh](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_short.cuh#L126) 的右移 16 位，等效比例约为 0.35355。先算 972×23170=22521240，加上半个单位 32768 后右移 16 位，得到 344。unfixo 在另一组中间计算中右移 13 位。正向列变换已把中间值取整，最终系数会和直接把浮点结果取整有所不同。
+
+[整数步长量化](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_quantization.cuh#L101) 单独启动 8×8 线程块。对幅值先加步长的一半，再做整数除法，负数恢复符号。F[1][0]=24，Q[8]=33，(24+16)/33 得 1，写回 33。CUDA 1、CUDA 2 均为约 24.8248，量化后也得到 33。[逆变换](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8_kernel_short.cuh#L563) 同样先列后行。整块还原后 (72,215) 为 118，加 128 得 246。取整边界图块 (224,264) 的直流系数在 short 版为 912，量化后为 928，和 CUDA 1 相同。
+
+### 怎样读最后的测试结果
+
+[CalculateMSE](../cpp/2_Concepts_and_Techniques/dct8x8/BmpUtil.cpp#L462) 逐像素求差、平方、取平均。[CalculatePSNR](../cpp/2_Concepts_and_Techniques/dct8x8/BmpUtil.cpp#L494) 用 8 位灰度的峰值 255 和均方误差换算成分贝，均方误差越小，PSNR 越高。每项对比的是最终 8 位图像。[交互图](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.html#psnr) 可切换对照组。
+
+| 两张图 | 均方误差 | PSNR | 参与最终判定 |
+| --- | ---: | ---: | --- |
+| 原始输入与 CUDA short | 36.550358 | 32.501888 dB | 否 |
+| Gold 1 与 CUDA 1 | 0.033768 | 62.845787 dB | 是 |
+| Gold 2 与 CUDA 2 | 0.013027 | 66.982300 dB | 是 |
+| Gold 2 与 CUDA short | 5.214752 | 40.958466 dB | 是 |
+
+[最终条件](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.cu#L717) 要求三组 CPU 和 GPU 重建图的 PSNR 都严格大于 40 dB。这个阈值对应均方根误差小于 2.55 个灰度级。本次 Gold 2 和 short 的均方根误差约 2.28，262144 个像素里仍有 142441 个不同，最大相差 24。这个检查允许局部差异，也不检查读取原始图像的方式是否正确。
+
+原版 CalculateMSE 的 32 位无符号累加器在两张 512×512 的纯色图逐像素相差 128 时恰好回绕为零，导致误报无穷大的 PSNR。独立分支将累加器拓宽到 64 位后为 5.9866 dB，详情见 [NVIDIA PR #493](https://github.com/NVIDIA/cuda-samples/pull/493)。上表的平方误差和都在 32 位范围内，学习分支保留原版便于复核。
