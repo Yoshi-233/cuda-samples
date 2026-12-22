@@ -182,6 +182,8 @@ int waitProcess(Process *process) {
 }
 
 #if defined(__linux__) || defined(__QNX__)
+// 下面以 streamOrderedAllocationIPC 的 Linux 路径为例。父进程调用 ipcCreateSocket，子进程调用 ipcOpenSocket。
+// 两端用临时目录和各自的 PID 命名 Unix 域数据报套接字，发送方用目标子进程的 PID 找到它的地址。
 int ipcCreateSocket(ipcHandle *&handle, const char *name,
                     const std::vector<Process> &processes) {
   int server_fd;
@@ -229,6 +231,7 @@ int ipcCreateSocket(ipcHandle *&handle, const char *name,
 }
 
 int ipcOpenSocket(ipcHandle *&handle) {
+  // 子进程先绑定接收地址，再回到 childProcess 参加启动屏障。父进程发消息时这个路径就已存在。
   int sock = 0;
   struct sockaddr_un cliaddr;
 
@@ -269,6 +272,7 @@ int ipcOpenSocket(ipcHandle *&handle) {
 }
 
 int ipcCloseSocket(ipcHandle *handle) {
+  // 这里只清理当前进程的套接字路径和通信端点。通过它收到的池描述符另由 ipcCloseShareableHandle 关闭。
   if (!handle) {
     return -1;
   }
@@ -283,6 +287,7 @@ int ipcCloseSocket(ipcHandle *handle) {
 }
 
 int ipcRecvShareableHandle(ipcHandle *handle, ShareableHandle *shHandle) {
+  // 一次接收一个池描述符。msg_iov 接收一个占位字节，msg_control 接收内核生成的辅助数据。
   struct msghdr msg = {0};
   struct iovec iov[1];
   struct cmsghdr cm;
@@ -311,6 +316,7 @@ int ipcRecvShareableHandle(ipcHandle *handle, ShareableHandle *shHandle) {
 
   msg.msg_iov = iov;
   msg.msg_iovlen = 1;
+  // 成功时 n 统计普通数据的字节数。这里的 n = 1 和 CUDA 缓冲区的 64 MiB 无关。
   if ((n = recvmsg(handle->socket, &msg, 0)) <= 0) {
     perror("IPC failure: Receiving data over socket failed");
     free(control_un.control);
@@ -324,6 +330,8 @@ int ipcRecvShareableHandle(ipcHandle *handle, ShareableHandle *shHandle) {
       return -1;
     }
 
+    // 检查辅助数据的类型和长度后取出本进程的描述符。一次实测中父进程用 40，子进程在此得到 5。
+    // 两个编号指向同一底层对象。子进程随后用这个 5 调用 cudaMemPoolImportFromShareableHandle。
     memmove(&receivedfd, CMSG_DATA(cmptr), sizeof(receivedfd));
     *(int *)shHandle = receivedfd;
   } else {
@@ -401,11 +409,14 @@ int ipcSendShareableHandle(ipcHandle *handle,
   len = sizeof(cliaddr);
 
   // Send corresponding shareable handle to the client
+  // data 是待传送的句柄在数组中的下标，process 是此次目标子进程的 PID。
   int sendfd = (int)shareableHandles[data];
 
   msg.msg_control = control_un.control;
   msg.msg_controllen = sizeof_control;
 
+  // 用 SOL_SOCKET / SCM_RIGHTS 告诉内核要传递文件描述符。只把整数 40 放到普通数据里，
+  // 收件方就只会得到数字 40，无法据此访问发送方的描述符表。
   cmptr = CMSG_FIRSTHDR(&msg);
   cmptr->cmsg_len = CMSG_LEN(sizeof(int));
   cmptr->cmsg_level = SOL_SOCKET;
@@ -416,6 +427,7 @@ int ipcSendShareableHandle(ipcHandle *handle,
   msg.msg_name = (void *)&cliaddr;
   msg.msg_namelen = sizeof(struct sockaddr_un);
 
+  // 普通数据只发空字符串的结尾字节。池描述符随上面的辅助数据一起交给 sendmsg。
   iov[0].iov_base = (void *)"";
   iov[0].iov_len = 1;
   msg.msg_iov = iov;
@@ -436,6 +448,7 @@ int ipcSendShareableHandles(
     ipcHandle *handle, const std::vector<ShareableHandle> &shareableHandles,
     const std::vector<Process> &processes) {
   // Send all shareable handles to every single process.
+  // 两个池、两个子进程时，先把池 0 的描述符发给两个子进程，再轮到池 1。每个进程按相同顺序接收。
   for (int i = 0; i < shareableHandles.size(); i++) {
     for (int j = 0; j < processes.size(); j++) {
       checkIpcErrors(
@@ -447,6 +460,7 @@ int ipcSendShareableHandles(
 
 int ipcRecvShareableHandles(ipcHandle *handle,
                             std::vector<ShareableHandle> &shareableHandles) {
+  // 计算子进程已把数组长度设为池数。收到全部描述符后返回 childProcess，逐个导入池。
   for (int i = 0; i < shareableHandles.size(); i++) {
     checkIpcErrors(ipcRecvShareableHandle(handle, &shareableHandles[i]));
   }
@@ -454,6 +468,7 @@ int ipcRecvShareableHandles(ipcHandle *handle,
 }
 
 int ipcCloseShareableHandle(ShareableHandle shHandle) {
+  // 只关闭本进程持有的这一份描述符。对 CUDA 分配的释放和对内存池的销毁由调用者另行处理。
   return close(shHandle);
 }
 

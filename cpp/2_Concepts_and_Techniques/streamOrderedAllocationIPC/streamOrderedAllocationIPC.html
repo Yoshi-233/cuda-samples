@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>IPC 中谁写了这块显存？</title>
+<style>
+:root {
+  --bg:#f1f6f6;--paper:#fff;--ink:#193541;--dim:#496370;--edge:#c9dadb;
+  --c0:#006b5e;--c1:#6341b6;--c2:#9b480b;
+}
+@media(prefers-color-scheme:dark){
+  :root {--bg:#0c191e;--paper:#16282f;--ink:#e4eff0;--dim:#b0c9d0;--edge:#3d555e;--c0:#74ddc3;--c1:#c8b5ff;--c2:#ffbd82}
+}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);margin:0;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:900px;margin:auto;padding:24px 18px}
+section{padding:18px 20px;background:var(--paper);border-radius:14px;border:1px solid var(--edge);margin:14px 0}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,4vw,31px);line-height:1.4;margin:6px 0}
+h2{font-size:18px}
+code,b,output{font-family:Consolas,monospace;overflow-wrap:anywhere}
+a,output{color:var(--c0);font-weight:600;text-underline-offset:3px;overflow-wrap:anywhere}
+small,.sub{color:var(--dim);font-size:13px}
+.line,.buttons{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.line{justify-content:space-between}
+button{border:1px solid var(--edge);padding:7px 12px;border-radius:8px;font:inherit;font-weight:600;cursor:pointer;color:var(--ink);background:var(--paper)}
+button:hover:enabled,button:focus-visible{outline:2px solid var(--c0)}
+button[aria-pressed=true]{background:var(--c0);color:var(--paper)}
+button:disabled{opacity:.45;cursor:default}
+#mode{margin:10px 0}
+.map{display:grid;grid-template-columns:minmax(105px,1fr) minmax(52px,1.4fr) minmax(105px,1fr);text-align:center;align-items:center;margin:14px 0}
+.node{height:76px;padding:9px 2px;border:1px solid var(--edge);border-radius:9px;display:grid;align-content:center}
+.node strong{font-size:17px}
+.cell{height:88px;padding:6px 0}
+svg{width:100%;display:block}
+#formula{display:block;padding:10px;border-radius:8px;background:var(--bg);margin-top:8px;text-align:center}
+#sync{margin-top:8px}
+table{width:100%;border-collapse:collapse;margin:9px 0}
+th,td{padding:6px 2px;text-align:center;border-bottom:1px solid var(--edge)}
+th:first-child{text-align:left}
+tr.current{background:var(--bg)}
+details{margin-top:12px;border-top:1px solid var(--edge);padding-top:9px}
+summary{color:var(--c0);font-weight:600;cursor:pointer}
+details p{margin-top:6px}
+@media(max-width:580px){
+  main{padding:14px 9px}section{padding:12px 10px}button{font-size:14px;padding:6px 9px}
+  .node strong{font-size:15px}.node small{font-size:12px}.map{grid-template-columns:103px 1fr 103px}
+}
+</style>
+<main>
+  <header>
+    <div class="line"><b>02 / streamOrderedAllocationIPC</b><a href="streamOrderedAllocationIPC.cu">查看源码</a></div>
+    <h1>这一轮，谁在写哪块显存？</h1>
+    <p>每个子进程固定使用一张 GPU，每轮改写一块缓冲区的全部 64 MiB。颜色跟随写入者，数字代表写入的字节值。</p>
+  </header>
+  <section>
+    <div class="line">
+      <div class="buttons" role="group" aria-label="选择计算子进程数量">
+        <button data-count="1">单卡</button><button data-count="2">两卡</button><button data-count="3">三卡</button>
+      </div>
+      <small id="run"></small>
+    </div>
+    <p class="sub" id="mode"></p>
+    <div class="line">
+      <h2 id="round"></h2>
+      <div class="buttons"><button id="prev">上一轮</button><button id="next">下一轮</button></div>
+    </div>
+    <div class="map">
+      <small>计算子进程</small><small>写入方向 →</small><small>本轮结束后</small>
+      <div id="writers"></div>
+      <svg id="links" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <div id="buffers"></div>
+    </div>
+    <output id="formula"></output>
+    <p id="sync"></p>
+    <details>
+      <summary>去掉一种同步会怎样？</summary>
+      <p>两卡时，进程 1 在第 0 轮写 B1，进程 0 在第 1 轮也写 B1。只等自己的流，进程 0 可能抢先进入第 1 轮。只等进程到齐，也只说明大家已经提交过工作，进程 1 的 GPU 可能还在写。</p>
+      <p>原例让各子进程先等自己的 GPU 写完，再等所有子进程到齐。启动时父进程也参加一次屏障，计算期间只有子进程参加。</p>
+    </details>
+  </section>
+  <section>
+    <h2>每轮结束后，跟踪同一个字节</h2>
+    <p class="sub">固定看下标 263。当前轮加底色，最后一行决定各子进程回读时的预期值。</p>
+    <table id="history"></table>
+    <p id="verify"></p>
+    <details>
+      <summary>回顾导入路径和单卡实验</summary>
+      <p>父进程以 Unix 域套接字传递池文件描述符，用主机共享内存传递 64 字节的分配导出记录。子进程先导入池，确认设备访问权限，再用匹配的记录取得设备指针。</p>
+      <p>在 T400 的临时副本中，父进程先写 42 并同步。子进程读到 42，块 2 的 T7 把它写为 0。父进程等子进程退出后回读到 0。线程下一项的下标是 263 + 48 × 128 = 6407。</p>
+    </details>
+  </section>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const choices=[...document.querySelectorAll("[data-count]")];
+let count=2,round=0;
+function draw(){
+  const ids=Array.from({length:count},(_,i)=>i);
+  const target=(r,id)=>(r+id)%count;
+  const order=ids.map(r=>{
+    const row=[];
+    for(const id of ids)row[target(r,id)]=id;
+    return row;
+  });
+  for(const b of choices)b.setAttribute("aria-pressed",String(+b.dataset.count===count));
+  $("run").textContent=count===1?"T400 单卡实验":"按源码推演 · 未实测多卡";
+  $("mode").textContent="启动屏障等 "+(count+1)+" 个进程。循环中只有 "+count+" 个计算子进程参加同步。";
+  $("round").textContent="第 "+round+" 轮 · 共 "+count+" 轮";
+  $("prev").disabled=round===0;
+  $("next").disabled=round===count-1;
+  const node=(id,title,sub)=>'<div class="cell"><div class="node" style="color:var(--c'+id+')"><strong>'+title+'</strong><small>'+sub+'</small></div></div>';
+  $("writers").innerHTML=ids.map(i=>node(i,"进程 "+i,"GPU "+i+" · 写入 "+i)).join("");
+  $("buffers").innerHTML=order[round].map((id,j)=>node(id,"B"+j+"[263] = "+id,"由进程 "+id+" 写入")).join("");
+  const svg=$("links");
+  svg.setAttribute("viewBox","0 0 240 "+88*count);
+  svg.style.height=88*count+"px";
+  svg.innerHTML=ids.map(i=>{
+    const a=44+88*i,b=44+88*target(round,i);
+    return '<path d="M0 '+a+' C105 '+a+' 135 '+b+' 230 '+b+'" stroke="var(--c'+i+')" stroke-width="3" fill="none"/><path d="M224 '+(b-7)+' l16 7 -16 7Z" fill="var(--c'+i+')"/>';
+  }).join("");
+  $("formula").textContent="进程 0　bufferId = ("+round+" + 0) % "+count+" = "+target(round,0);
+  $("sync").textContent="各进程先用 cudaStreamSynchronize 等自己的流完成，再由 barrierWait 等本轮所有子进程到齐。"+(round<count-1?"下一轮，进程 0 改写 B"+target(round+1,0)+"。":"最后一轮结束，各进程回读与自己编号相同的缓冲区。");
+  $("history").innerHTML="<thead><tr><th>轮次</th>"+ids.map(i=>"<th>B"+i+"[263]</th>").join("")+"</tr></thead><tbody>"+order.map((row,r)=>'<tr class="'+(r===round?"current":"")+'"><th>第 '+r+' 轮</th>'+row.map(id=>'<td style="color:var(--c'+id+')"><b>'+id+'</b></td>').join("")+"</tr>").join("")+"</tbody>";
+  $("verify").textContent="最后一轮 i = "+(count-1)+"。"+ids.map(j=>"进程 "+j+" 读 B"+j+"，应得到 "+order[count-1][j]).join("。")+"。";
+}
+for(const b of choices)b.onclick=()=>{count=+b.dataset.count;round=0;draw();};
+$("prev").onclick=()=>{if(round>0)--round;draw();};
+$("next").onclick=()=>{if(round+1<count)++round;draw();};
+draw();
+</script>
+</html>

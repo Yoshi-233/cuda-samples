@@ -113,6 +113,8 @@ int waitProcess(Process *process);
     if (ipcFuncResult == -1) { fprintf(stderr, "Failure at %u %s\n", __LINE__, __FILE__); exit(EXIT_FAILURE); }
 
 #if defined(__linux__) || defined(__QNX__)
+// streamOrderedAllocationIPC 中会遇到三种文件描述符。上面的 shmFd 用于映射主机共享内存，
+// 下面的 socket 用于通信，ShareableHandle 则是通过这个套接字传送的 CUDA 内存池描述符。
 struct ipcHandle_st {
     int socket;
     char *socketName;
@@ -127,6 +129,7 @@ typedef HANDLE ShareableHandle;
 
 typedef struct ipcHandle_st ipcHandle;
 
+// Linux 实现为父子进程各绑定一个套接字。参数 handle 是指针的引用，函数内会把新对象交给调用者。
 int
 ipcCreateSocket(ipcHandle *&handle, const char *name, const std::vector<Process>& processes);
 
@@ -136,6 +139,7 @@ ipcOpenSocket(ipcHandle *&handle);
 int
 ipcCloseSocket(ipcHandle *handle);
 
+// 收件方传入已设好长度的数组，逐个接收描述符。发送方把数组中的每个描述符发给所有目标进程。
 int
 ipcRecvShareableHandles(ipcHandle *handle, std::vector<ShareableHandle>& shareableHandles);
 

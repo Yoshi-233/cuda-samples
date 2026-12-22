@@ -1581,3 +1581,37 @@ T400 上每个 SM 有自己的 L1，多个 SM 共用片上 L2，显卡上的 GDD
 第二个函数[创建了 start 和 end](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L184)，计时后[只销毁了流](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L279)。流、事件和默认池的生命周期不同。计时完成后，创建事件的代码应分别调用 [cudaEventDestroy](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html) 销毁两个事件。设备默认池由 CUDA 管理，销毁流不会重置池属性。长期运行的程序若临时改变池的阈值，还应考虑该池的其他使用者。
 
 [独立修复 PR #491](https://github.com/NVIDIA/cuda-samples/pull/491) 将阈值设为 `UINT64_MAX`，并在计时区间外释放两个事件。学习分支保留原例，只添加注释。
+
+## 跨进程共享池和池中的分配
+
+先回忆 [simpleIPC](#跨进程共享显存和事件) 直接导出显存句柄，以及[上一节](#流里的释放和池里的保留)在一个进程里复用默认池。这一节的父进程要让另一个进程使用指定池中的某一份分配。默认设备池不支持 IPC，因此要[显式创建可导出的池](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L470)。[NVIDIA 对共享池和共享分配的说明](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/stream-ordered-memory-allocation.html)
+
+[main](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L552) 在没有额外参数时调用 `parentProcess(argv[0])`。父进程[选设备](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L353)，对每张入选设备创建一个池、一条流并分配 64 MiB。T400 单卡实验的 `supportedHandleTypes = 9`，其中 `9 & 1` 为 1，选用 POSIX 文件描述符。此时 `shm->nprocesses = 1`，这个字段只计计算子进程。父进程[构造参数](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L497)，通过 [fork 和 execvp](../Common/helper_multiprocess.cpp#L149) 再次执行同一程序，新增参数 `"0"`。子进程用编号 0 查 `shm->devices[0]` 得到设备号。
+
+`allocType = cudaMemAllocationTypePinned` 指使用期间分配的位置固定，`location.type = cudaMemLocationTypeDevice` 和 `location.id` 指定所在 GPU。[四参数 cudaMallocAsync](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L476) 在本次 CUDA 13.2 的 `include/cuda_runtime.h` 中转调 `cudaMallocFromPoolAsync`。参数依次是接收设备地址的指针、字节数、显式池和流。
+
+| 需要共享的对象 | 父进程 | 传递方式 | 子进程 |
+| --- | --- | --- | --- |
+| 内存池 | [cudaMemPoolExportToShareableHandle](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L479) | [Unix 域套接字发送文件描述符](../Common/helper_multiprocess.cpp#L436) | [cudaMemPoolImportFromShareableHandle](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L179) 得到本进程的池句柄 |
+| 这份 64 MiB 分配 | [cudaMemPoolExportPointer](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L488) | 主机共享内存里的 `exportPtrData[0]` | [cudaMemPoolImportPointer](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L207) 用池和导出记录得到本进程的设备指针 |
+
+原例一次运行中，父进程的文件描述符 40 通过 [SCM_RIGHTS](https://man7.org/linux/man-pages/man7/unix.7.html) 传递，子进程用 [recvmsg](../Common/helper_multiprocess.cpp#L320) 得到 5。这两个数字是各自进程中的编号。直接写入整数 40 无法把对应的内核对象交给对方。主机 [shmStruct](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L71) 实测占 2200 字节，包含 32 条各 64 字节的导出记录、设备表和同步字段等。共享内存和套接字都没有传送整份 64 MiB 数据。
+
+父进程在[启动屏障](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L515)等所有子进程打开套接字并映射共享内存后再发送。这个屏障只协调 CPU 进程。[CUDA 接口要求](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html)实际访问发生在导出方分配完成之后。另做的临时实验在父进程分配后把下标 263 的字节写成 42，并显式同步该流。子进程导入后读到 42，随后执行原核函数写入进程编号 0。父进程等子进程退出后，通过自己的指针读到 0。这次额外的初始化、同步和前后回读只用于演示。
+
+### 子进程轮流写哪一块显存
+
+[子进程](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L161)用 `shm->devices[id]` 选定自己的 GPU，随后遍历所有池。假设进程 0 使用 GPU 0，当前导入的是池 1。[查询权限](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L187)时，`pools[1]` 是要访问的池，`location.id = 0` 表示发起访问的 GPU。若没有读写权限，就向 `cudaMemPoolSetAccess` 传入一条访问描述。再用 [cudaMemPoolImportPointer](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L207) 逐个尝试导出记录，成功后保存本进程里的设备指针。此时可以关闭用于传递池的文件描述符。
+
+[写入循环](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L247)里，`i` 已经改为轮次，从 0 开始。进程 `id` 选中 `bufferId = (i + id) % procCount`，把自己的编号写满这块 64 MiB 缓冲区。两个进程各用一张卡时，按源码推演如下。
+
+| 轮次 | 进程 0 | 进程 1 | B0[263] | B1[263] |
+| --- | --- | --- | --- | --- |
+| 0 | 写 B0 | 写 B1 | 0 | 1 |
+| 1 | 写 B1 | 写 B0 | 1 | 0 |
+
+单卡 T400 实测启动 48 个块，每块 128 个线程。[simpleKernel](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L83) 中块 2 的线程 7 从 `2 × 128 + 7 = 263` 开始，每次跳过 `48 × 128 = 6144` 个字节，依次向下标 263、6407、12551 等写入 0。下标从 0 开始。
+
+双卡时只看 B1。第 0 轮进程 1 要先写完 1，第 1 轮进程 0 才能写 0。[cudaStreamSynchronize](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L254) 让每个 CPU 调用线程等自己的 GPU 流写完。[barrierWait](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L263) 再让所有计算子进程等齐，防止快进程提前覆盖慢进程还在写的缓冲区。这里的参与数为 `procCount`，只有[启动屏障](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L154)还要加上父进程。循环旁的英文注释提到 Event，这段实现实际使用主机共享内存里的计数和标志位。
+
+最后一轮 `i = N - 1`，进程 `w` 写的是编号 `(w + N - 1) % N` 的缓冲区。因此编号为 `id` 的缓冲区最后由进程 `(id + 1) % N` 写入。每个进程把 [ptrs[id] 拷回主机并等待完成](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L271)，按这个编号逐字节比对。子进程先[释放导入的分配并同步](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L297)，父进程[等所有子进程退出](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L532)后再释放原分配、同步并销毁池。[交互图](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.html) · [NVIDIA 导入与释放规则](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY__POOLS.html)

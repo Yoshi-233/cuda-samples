@@ -6,15 +6,15 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-22 · 第 2 章 streamOrderedAllocation，90%，一讲和源码注释已完成。** 从 [basicStreamOrderedAllocation](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L78) 的三次释放，读到 [streamOrderedAllocationPostSync](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L171) 在第 20 轮同步后的计时、校验和资源清理。已运行原版并用临时副本观察池的容量。可通过[实测回放](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.html)和[自测](questions.md#释放后池里还有多少显存)确认能否独立区分流内释放与池归还底层显存。[PR #491](https://github.com/NVIDIA/cuda-samples/pull/491) 单独修正阈值宽度和计时事件清理。
+**2026-12-22 · 第 2 章 streamOrderedAllocationIPC，75%，第 2/2 次。** 已讲到 [childProcess](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L161) 导入池、[轮流写入](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L247)、[回读校验](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L271)和[父进程回收](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L532)。T400 单卡运行过原例，用临时副本观察了下标 263 的变化。双卡和三卡按源码推演，可用[轮转图](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.html)和[自测](questions.md#只等自己的流够不够)确认两处等待各自保护什么。已给主程序、公共辅助函数和构建规则添加中文注释。
 
-**下次继续**　按索引进入 [streamOrderedAllocationIPC](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.cu#L465)，先报学习预期。从 `main` 的父子进程分支切入，区分内存池的共享句柄与单个分配的导出信息。若想复习本节，先看[输入和输出各自何时释放](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L128)及[默认池的释放阈值](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.cu#L189)。
+**下次继续**　按目录进入 [streamOrderedAllocationP2P.cu](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L192)。从第一张卡分配并上传输入开始，跟到第二张卡[取得访问权限](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L209)和[等待输入就绪](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L214)。跟踪 [copyP2PAndScale](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationP2P/streamOrderedAllocationP2P.cu#L51) 的一个线程从哪张卡读、往哪张卡写。区分单卡环境能验证的内容和双卡推演。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
 **讲解习惯**　优先回答指定的代码片段。读完整示例时按最容易理解的顺序选入口，多数可以从 `main()` 开始。涉及多个文件或回调时，可以先看数据流和关键对象，再沿一次调用走完，标明从哪里进入、返回到哪里。已讲过的语句简述作用即可。按内容决定是否画图，代码和数值能讲清时就省略。需要离线交互图时，放在对应用例的源码目录，按“示例名.html”命名。源码注释写同目录文件名，笔记用相对链接。
 
-**后续示例**　遇到多版本、跨线程传值等需要反复推演的例子，配同目录的离线 HTML，把课堂算例和源码对应起来。写完注释和笔记后按约定提交到个人学习分支。同步检查原例的代码与说明，发现能核实的问题时先查已有 issue 和 PR，再按需从干净的上游分支单独提英文 PR，保持学习注释独立。
+**后续示例**　遇到多版本、跨线程传值等需要反复推演的例子，配同目录的离线 HTML，把课堂算例和源码对应起来。写完注释和笔记后按约定提交到个人学习分支。学习者要求提交时，推送并核对后直接接着讲下一个示例，除非另有安排。上游 PR 只考虑能复现的 bug 或影响明显的重要改进，普通注释、格式调整和零散小优化留在学习分支。确有必要时先查已有 issue 和 PR，再从干净的上游分支单独提英文 PR。
 
 **注释范围**　讲解时跟进了哪些仓库源码，写注释时就一起覆盖对应段落。包括主程序、核函数、实际读过的公共头文件和构建规则。例如从 `vectorAdd.cpp` 进入 `Common/nvrtc_helper.h` 后，调用处写清输入和返回值，辅助函数内解释实现、资源归属和回到主程序的位置。保留原逻辑，按需校正笔记的源码行号，保持示例索引不变。
 
@@ -63,6 +63,7 @@
 | 已讨论、运行并加注释 | [radixSortThrust](knowledge.md#排序后怎样找回原来的数据) 跟踪原下标如何随键移动，对照粒子按网格分组后的位置重排。[交互图](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.html) · [自测](questions.md#排好序后应该读哪个粒子) |
 | 已讨论、运行并加注释 | [sortingNetworks](knowledge.md#双调排序中八项怎样合并) 从 8 项的六轮比较到 [2048 项的跨段合并](knowledge.md#从全局内存合并切回共享内存)，对照奇偶归并、结果校验和[实际选型](knowledge.md#实际排序怎么选)。[交互图](../cpp/2_Concepts_and_Techniques/sortingNetworks/sortingNetworks.html) · [下标自测](questions.md#双调排序中线程负责哪两个位置) · [边界自测](questions.md#步长只剩一时还会跨段吗) |
 | 已讨论、运行并加注释 | [streamOrderedAllocation](knowledge.md#流里的释放和池里的保留) 跟踪下标 263 的计算，比较两个函数在释放并同步后的在用量和池持有量。[逐步回放](../cpp/2_Concepts_and_Techniques/streamOrderedAllocation/streamOrderedAllocation.html) · [自测](questions.md#释放后池里还有多少显存) |
+| 已讨论、单卡已运行并加注释 | [streamOrderedAllocationIPC](knowledge.md#跨进程共享池和池中的分配) 从父进程导出池和分配，跟到[子进程轮转和回收](knowledge.md#子进程轮流写哪一块显存)。[轮转图](../cpp/2_Concepts_and_Techniques/streamOrderedAllocationIPC/streamOrderedAllocationIPC.html) · [导入自测](questions.md#跨进程共享显存要传哪两样东西) · [同步自测](questions.md#只等自己的流够不够) |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -90,6 +91,7 @@
 | 临时目录运行 `sortingNetworks` | 原版双调排序的 15 种长度均通过键和键值对应校验，均报告不稳定。另以 1 块 × 512 线程直接调用原版短数组核函数处理 128 组长度为 8 的输入。临时副本逐轮记录了第一组的比较位置、键和原下标，全部 1024 项的最终结果与原版一致。图解的六轮结果和 24 对位置已在浏览器核对。 |
 | T400 单独核对长数组和奇偶归并 | 临时程序调用两个原版排序入口，单组 2048 项的升序、降序和键值对应均通过。临时核函数副本跟踪了最大键在共享内存的十轮移动，另用 256 组 8 项记录奇偶归并中第一组的六轮结果。已用浏览器核对交互图的 11 个步长和奇偶归并后四轮，检查了 375 像素宽度。原工程目标仅包含双调排序。学习分支加注释后未重新编译。 |
 | 临时目录运行 `streamOrderedAllocation` | 在 T400 运行 Release 原例，两个函数均通过，第二个函数的 20 轮事件计时为 30.225056 ms。临时副本在原有同步点读到默认阈值下池持有 0 MiB，高阈值下第 1、2、20 轮结束后池均持有 32 MiB，应用在用量均为 0。额外同步采样的副本用于观察中间值。浏览器核对了 12 个状态、浅色和深色显示及 375 像素宽度。学习分支加注释后只检查差异。 |
+| 临时目录运行 `streamOrderedAllocationIPC` | T400 单卡，1 个父进程和 1 个计算子进程。原例执行完成，未输出校验不匹配。系统调用记录显示共享内存大小为 2200 字节，父进程发送的池文件描述符为 40，子进程收到的为 5。临时副本由父进程先写入字节 42 并同步，子进程导入后读到 42，核函数写入 0，子进程退出后父进程回读到 0。核函数启动 48 个块，每块 128 个线程。轮转图在 1040 和 375 像素宽度下核对过单卡至三卡的六个轮次状态，多卡结果来自公式推演。加注释后只检查差异。 |
 | [上游修复 PR #491](https://github.com/NVIDIA/cuda-samples/pull/491) 的独立构建 | T400 上修复版两个示例都通过。临时程序在同一进程内连续调用第二个函数 3 次，原版创建 6 个事件、销毁 0 个，修复版创建和销毁各 6 个。两版校验了每次调用的输出和 60 次流同步后的池属性。Clang 18 分别针对 x86-64 Linux 和 Windows MSVC 目标检查了常量宽度，Windows 只做编译期检查。[修复说明](knowledge.md#释放阈值的宽度和计时事件的清理) |
 | [上游修复 PR #490](https://github.com/NVIDIA/cuda-samples/pull/490) 的独立构建 | [指数计数](knowledge.md#长度检查为何漏掉计数错误)单测覆盖 65553 个输入，修复前有 32783 个不符，修复后全部通过。T400 上运行修复版双调排序，原例 15 种长度全部通过。独立程序对两种排序分别测试 2～8192 的 13 种二次幂长度、升降序、互异键和重复键，共 104 组，每组 16384 项，核对顺序、分组、原下标排列和键值对应关系。 |
 | [上游修复 PR #488](https://github.com/NVIDIA/cuda-samples/pull/488) 的独立构建 | 在 T400 上通过了 9 种规模 × 4 种模式共 36 组输入。另用临时副本为整数和浮点键分别检查 7 种情况。相同键对调原下标仍然通过，配错键、重复下标、两种越界下标和无序键均被检出，程序返回 1。[为什么只验有序会漏错](knowledge.md#排序后怎样找回原来的数据) |
