@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>interval · 一个线程怎样找出两个根</title>
+<style>
+:root{color-scheme:light dark;--bg:#f2f5f9;--panel:#fff;--ink:#132e46;--muted:#496076;--line:#ccdae6;
+--a:#095c9b;--b:#00715c;--warn:#a34114;--soft:#e9f3ff;--mint:#ddf5ec;--peach:#fff0e6;--rail:#dce6ee;--root:#97364f}
+@media(prefers-color-scheme:dark){:root{--bg:#0c1724;--panel:#142536;--ink:#ecf4ff;--muted:#b3c9db;--line:#394e61;
+--a:#8cc9ff;--b:#81e4bd;--warn:#ffbd89;--soft:#1d3853;--mint:#163f36;--peach:#492f22;--rail:#2d4359;--root:#ff99a8}}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif;margin:0}
+main{max-width:980px;margin:auto;padding:22px 16px 34px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(23px,3.8vw,33px);margin:9px 0 3px}
+h2{font-size:19px}
+h3{font-size:15px;margin-bottom:6px}
+article,section{background:var(--panel);padding:16px 19px;border:1px solid var(--line);border-radius:16px;margin-top:14px}
+header,nav,footer,.row,.controls{display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+nav{margin-top:13px;gap:6px}
+header,small,.hint,footer,details{font-size:14px;color:var(--muted)}
+a,summary{color:var(--a);text-underline-offset:4px;cursor:pointer}
+a{overflow-wrap:anywhere}
+button{font:inherit;font-size:14px;cursor:pointer;border-radius:8px;border:1px solid var(--line);padding:6px 12px;color:var(--ink);background:var(--panel)}
+button[aria-pressed=true],button.primary{background:var(--a);border-color:var(--a);color:var(--panel)}
+button:disabled{opacity:.45;cursor:default}
+button:hover:not(:disabled),:focus-visible{outline:2px solid var(--a);outline-offset:2px}
+code,output,.num,.pill{font:600 14px/1.6 ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#problem{display:grid;grid-template-columns:1fr 1.15fr 1fr;gap:8px;padding:13px 18px}
+#problem>div{display:grid;gap:4px}
+#problem b{font-size:17px}
+#roots{color:var(--root)}
+#formula{font-size:18px}
+#stepText{color:var(--a)}
+.controls{gap:8px;margin-top:12px}
+input{min-width:50px;flex:1;accent-color:var(--a);height:28px;cursor:pointer}
+#jump{gap:6px;margin-top:10px}
+#jump button{font-size:13px;padding:4px 10px}
+.split{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:16px}
+#axisBox{background:var(--bg);border-radius:12px;padding:12px 16px;margin:14px 0}
+.legend{display:flex;gap:7px 15px;flex-wrap:wrap;font-size:13px;align-items:center;color:var(--muted)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--a);margin-right:5px}
+.dot.two{background:var(--b)}
+.dot.rt{background:var(--root);transform:rotate(45deg);border-radius:0}
+.dot.empty{background:var(--warn)}
+.legend[hidden]{display:none}
+#track{margin:26px 3px 5px;height:38px;position:relative;border-radius:4px;background:var(--rail)}
+.band{position:absolute;height:100%;top:0;min-width:2px;border-radius:4px}
+.p1{background:var(--a)}
+.p2{background:var(--b)}
+.hit{background:var(--b)}
+.fail{background:var(--warn)}
+.pin{position:absolute;width:2px;top:-8px;bottom:-5px;background:var(--root);transform:translateX(-1px)}
+.pin:before{content:"";position:absolute;width:10px;height:10px;transform:rotate(45deg);background:var(--root);left:-4px;top:-4px}
+#extent{display:flex;justify-content:space-between;gap:6px}
+#extent .num{font-size:13px}
+#axisBox .hint{margin-top:6px;font-size:13px}
+.pill{background:var(--soft);color:var(--a);border-radius:6px;padding:2px 7px;white-space:nowrap;display:inline-block}
+.card,.fact{padding:9px 12px;border:1px solid var(--line);border-radius:10px;margin:6px 0}
+.card{border-left:4px solid var(--a)}
+.card.second{border-left-color:var(--b)}
+.card.extra{border-left-color:var(--warn)}
+.card.extra b{color:var(--warn)}
+.card.neutral{border-left-color:var(--line)}
+.card small,.fact small{display:block}
+.card .num,.fact .num{display:block;margin-top:2px}
+.card.second b,.good{color:var(--b)}
+.card.first b{color:var(--a)}
+.warn{color:var(--warn)}
+#desc,#orderNote{background:var(--soft);border-radius:9px;padding:11px 13px;margin:11px 0 0}
+#desc.stop{background:var(--mint)}
+#desc.extra{background:var(--peach)}
+#states{margin-top:14px}
+#states ol{list-style:none;margin:0;padding:0}
+#states li{border-bottom:1px solid var(--line);padding:6px 0;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;justify-content:space-between}
+#states li:last-child{border-bottom:none}
+#states li small{font-size:13px}
+#states li .num{font-size:13px}
+#states h3{display:flex;gap:9px;align-items:center}
+#results{margin-top:10px;display:grid;gap:6px}
+.out{padding:9px 12px;border-radius:8px;background:var(--bg);display:grid;grid-template-columns:1fr 2fr 1fr;gap:4px 10px;align-items:center}
+.out span:last-child{text-align:right}
+.out .num{font-size:13px}
+details{margin:12px 0 0}
+details p{margin:6px 0 0}
+footer{margin-top:15px}
+@media(max-width:730px){
+  main{padding:14px 10px}
+  article,section{padding:13px}
+  #problem{grid-template-columns:1fr 1fr;padding:12px}
+  #problem>div:nth-child(2){grid-row:2;grid-column:1/-1}
+  #problem>div{gap:0}
+  .split{grid-template-columns:minmax(0,1fr);gap:10px}
+  .out{grid-template-columns:1fr 1fr}
+  .out span:nth-child(2){grid-column:1/-1;grid-row:2}
+  h2{font-size:17px}
+  .controls{gap:6px}
+  button{padding:6px 9px}
+  nav button{font-size:13px}
+  #axisBox{padding:11px}
+  #extent .num{font-size:11px}
+  .num{font-size:13px}
+}
+@media(max-width:430px){
+  body{font-size:15px}
+  #extent{display:grid}
+  #extent span:first-child:before{content:"左端 "}
+  #extent span:last-child:before{content:"右端 "}
+  #problem{grid-template-columns:1fr}
+  #problem>div:nth-child(2){grid-row:auto}
+  #problem>div{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}
+  #problem b,#formula{font-size:15px}
+  #states li .num,.out .num{font-size:12px}
+}
+</style>
+</head>
+<body>
+<main>
+<header><strong>CUDA Samples　/　interval</strong><a href="../../../notes/knowledge.md#一个线程怎样找出两个根">回到笔记</a></header>
+<h1>一个线程怎样找出两个根？</h1>
+<p>一次启动有 65,536 个方程。先看线程 32768 怎样分出两条路径，再切到线程 0，看一个重根为什么会留下两个候选区间。</p>
+<nav id="choose" aria-label="切换 GPU 线程"></nav>
+<article id="problem">
+  <div><small>线程位置</small><b id="who"></b></div>
+  <div><small>当前方程</small><b id="formula"></b></div>
+  <div><small>解析根 · 仅用于对照</small><b id="roots"></b></div>
+</article>
+<section>
+  <div class="row"><h2>01　跟踪一次出栈</h2><output id="stepText"></output></div>
+  <p class="hint">按基础版 --n=0 的真实出栈顺序回放。每一步放大当前区间，保留的区间会重新压入工作栈。</p>
+  <div class="controls">
+    <button id="prev">上一步</button>
+    <input id="step" type="range" min="0" step="1" aria-label="选择出栈步骤">
+    <button id="next" class="primary">下一步</button>
+  </div>
+  <nav id="jump" aria-label="跳到关键步骤"></nav>
+  <div id="axisBox">
+    <div class="row"><strong id="axisTitle"></strong>
+      <div id="branchKey" class="legend"><span><i class="dot"></i>part1</span><span><i class="dot two"></i>part2</span><span><i class="dot rt"></i>解析根</span></div>
+      <div id="resultKey" class="legend" hidden><span><i class="dot two"></i>含根候选</span><span><i class="dot empty"></i>无根候选</span><span><i class="dot rt"></i>解析根</span></div>
+    </div>
+    <div id="track" role="img" aria-label="当前区间中保留的子区间和解析根"></div>
+    <div id="extent"></div>
+    <div class="hint" id="scale"></div>
+  </div>
+  <div class="split">
+    <div><h3 id="leftTitle"></h3><div id="math"></div></div>
+    <div><h3 id="rightTitle"></h3><div id="parts"></div></div>
+  </div>
+  <p id="desc" aria-live="polite"></p>
+  <div class="split" id="states">
+    <div><h3>待处理 work　<span class="pill" id="pendingN"></span></h3><ol id="pending"></ol></div>
+    <div><h3>已写入 result　<span class="pill" id="doneN"></span></h3><ol id="done"></ol></div>
+  </div>
+  <details>
+    <summary>两段区间是怎样算出来的？</summary>
+    <p>取当前区间 I 的中点 m，计算 m − f(m) / f′(I)，再与 I 求交集。若导数范围跨过 0，而 f(m) 明确在 0 的一侧，商可能分成两段。先分别求交，再把非空部分压栈。</p>
+    <p>线程 32768 的第一步中，m ≈ 2.005，f(m) ≈ 0.007525。负导数部分产生 x ≥ 2.008034…，正导数部分产生 x ≤ 2.003632…。右边的候选稍后会被排空，两根仍在左边。第二步才把 0.5 和 2 分开。</p>
+    <p>若保留的区间宽度仍大于原宽度的 99%，代码允许退回中点二分。图中四个样例的基础版轨迹都没有触发这条分支。</p>
+  </details>
+</section>
+<section>
+  <div class="row"><h2>02　对比三种实现的最终写入顺序</h2><small>独立于上面的回放进度</small></div>
+  <nav id="modes" aria-label="选择实现"></nav>
+  <div id="results"></div>
+  <p id="orderNote"></p>
+  <details>
+    <summary>为什么相邻两项隔着 65,536 个位置？</summary>
+    <p>将结果想成 128 行、65,536 列的区间表。列号是线程号，行号是它的第几次写入，从 0 开始。第 k 次写入的下标为 k × 65,536 + thread_id。这样相邻线程写各自同一行时，地址也相邻。只有 nresults[thread_id] 指定的项数有效。</p>
+  </details>
+  <details>
+    <summary>原始数据与复现</summary>
+    <p>原例以 double 表示上下界，起点由 0.01f 转成 double。图中端点、函数值范围、分支与输出顺序取自 T400 上 CUDA 13.2 的临时记录。回放保留 GPU 端点，显示时会舍入。粉色标记按二次方程解析解计算，求解程序本身不使用它。</p>
+    <p>从构建目录分别运行 <code>./interval --n=0</code>、<code>./interval --n=1</code> 和 <code>./interval --n=2</code>。原例终端只列线程 0，其余线程的数据由独立测试读回。学习分支保留原代码，计时单位与校验范围的改动见 <a href="https://github.com/NVIDIA/cuda-samples/pull/496">上游修复提案 #496</a>。</p>
+  </details>
+</section>
+<footer>
+  <a href="interval.cu#L118">初始区间</a><a href="cuda_interval.h#L106">方程</a>
+  <a href="cuda_interval.h#L305">基础版</a><a href="cuda_interval.h#L207">优化版</a>
+  <a href="cuda_interval.h#L278">递归版</a><a href="cuda_interval.h#L126">停止条件</a>
+  <a href="cuda_interval.h#L85">写结果</a><a href="cpu_interval.h#L297">原例校验</a>
+</footer>
+<noscript>请启用 JavaScript 回放 GPU 的计算步骤。</noscript>
+</main>
+<script>
+'use strict';
+// 逐步读回时，每行保存下界、上界、函数值区间宽度、两个子区间对应的步骤、写入序号，
+// 以及未停止时的中点、函数值上下界和导数上下界。索引从 0 开始，null 表示该项不适用。
+// outputs 的三行分别记录基础、优化和递归实现的写入顺序，用同一组区间的步骤下标表示。
+const traces = [
+  {tid:32768, outputs:[[6, 11], [11, 6], [6, 11]], steps:[
+    [0.009999999776482582,4.0,10.995000000111759,12,1,null,2.0049999998882413,0.007524999831244328,0.00752499983124455,-2.480000000447035,5.5],
+    [0.009999999776482582,2.0036318181007426,2.0040927354663323,7,2,null,1.0068159089386126,-0.5033614978546469,-0.5033614978546468,-2.480000000447035,1.5072636362014853],
+    [0.009999999776482582,0.8038475630660672,1.3385480035722364,3,null,null,0.4069237814212749,0.1482775103330022,0.14827751033300238,-2.480000000447035,-0.8923048738678656],
+    [0.46671310009315964,0.573097378221509,0.15534120819507374,4,null,null,0.5199052391573343,-0.029461640190090843,-0.029461640190090815,-1.5665737998136808,-1.353805243556982],
+    [0.4981431427772941,0.5010988221257239,0.004435759531326272,5,null,null,0.499620982451509,0.0005686699770385273,0.0005686699770385828,-1.5037137144454118,-1.4978023557485522],
+    [0.4999991594752174,0.5000006520219674,2.238820406452735e-06,6,null,null,0.49999990574859243,1.4137712023298832e-07,1.4137712028849947e-07,-1.5000016810495653,-1.4999986959560652],
+    [0.49999999999990025,0.5000000000000879,2.816358257717866e-13,null,null,0],
+    [1.3407730785835912,2.0036318181007426,1.2225799049754396,8,null,null,1.672202448342167,-0.3842450926138799,-0.38424509261387985,0.18154615716718236,1.5072636362014853],
+    [1.9271313694579386,2.0036318181007426,0.18595447439265167,9,null,null,1.9653815937793406,-0.05072917528173049,-0.050729175281730376,1.3542627389158772,1.5072636362014853],
+    [1.999038065058363,2.002840481057256,0.009513183011037762,10,null,null,2.0009392730578095,0.0014097918205913107,0.0014097918205915327,1.498076130116726,1.5056809621145124],
+    [1.9999982048488916,2.0000029579578222,1.1882777853799986e-05,11,null,null,2.000000581403357,8.721053734728201e-07,8.721053736948647e-07,1.4999964096977831,1.5000059159156445],
+    [1.9999999999983828,2.000000000002068,9.213407814456787e-12,null,null,1],
+    [2.008034274013196,4.0,8.979849765408092,13,null,null,3.0040171370065982,2.514076116912823,2.514076116912824,1.516068548026392,5.5],
+    [2.008034274013196,2.5469123884769944,1.646243897270188,14,null,null,2.277473331245095,0.4932014464198926,0.49320144641989283,1.516068548026392,2.593824776953989],
+    [2.008034274013196,2.0873288578011047,0.2057982393156983,null,null,null,2.0476815659071503,0.0737958805880834,0.07379588058808362,1.516068548026392,1.6746577156022093]
+  ]},
+  {tid:0, outputs:[[15, 19], [19, 15], [15, 19]], steps:[
+    [0.009999999776482582,4.0,9.0,24,1,null,2.0049999998882413,1.010024999775365,1.0100249997753652,-1.9800000004470348,6.0],
+    [0.009999999776482582,1.8366624999256806,0.9801000004425645,5,2,null,0.9233312498510816,0.0058780972493972725,0.005878097249397273,-1.9800000004470348,1.6733249998513613],
+    [0.009999999776482582,0.9198184252354694,0.9736709155108446,3,null,null,0.464909212505976,0.2863221508609747,0.28632215086097484,-1.9800000004470348,-0.16036314952906117],
+    [0.6095163593728093,0.9198184252354694,0.14604838866574502,4,null,null,0.7646673923041394,0.055381436244933836,0.05538143624493384,-0.7809672812543813,-0.16036314952906117],
+    [0.8355812930196479,0.9198184252354694,0.020604426273370884,null,null,null,0.8776998591275587,0.014957324457418996,0.014957324457418998,-0.3288374139607042,-0.16036314952906117],
+    [0.9262999858349553,1.8366624999256806,0.7000041387818896,null,6,null,1.381481242880318,0.1455279386695122,0.14552793866951222,-0.14740002833008936,1.6733249998513613],
+    [0.9262999858349553,1.2945119221073427,0.08673727226336149,23,7,null,1.110405953971149,0.012189474672279483,0.012189474672279484,-0.14740002833008936,0.5890238442146853],
+    [0.9262999858349553,1.089711588552834,0.008048169120672959,20,8,null,1.0080057871938946,6.409262859392602e-05,6.409262859392604e-05,-0.14740002833008936,0.1794231771056678],
+    [0.9262999858349553,1.0076485723143689,0.005431692087927787,9,null,null,0.966974279074662,0.001090698242638305,0.0010906982426383053,-0.14740002833008936,0.015297144628737769],
+    [0.9743738586744418,1.0076485723143689,0.000656699119237481,11,10,null,0.9910112154944053,8.079824688801944e-05,8.079824688801945e-05,-0.051252282651116365,0.015297144628737769],
+    [0.9743738586744418,0.9857292985844855,0.0004530462003467148,null,null,null,0.9800515786294637,0.00039793951517647005,0.0003979395151764701,-0.051252282651116365,-0.028541402831028906],
+    [0.9925876964374694,1.0076485723143689,5.850065844813019e-05,16,12,null,1.0001181343759191,1.3955730773800225e-08,1.3955730773800227e-08,-0.014824607125061284,0.015297144628737769],
+    [0.9925876964374694,1.0001172220663928,5.494224410310445e-05,13,null,null,0.996352459251931,1.3304553508823357e-05,1.3304553508823358e-05,-0.014824607125061284,0.00023444413278550513],
+    [0.9972499234070742,1.0001172220663928,7.56292126695843e-06,14,null,null,0.9986835727367335,1.732980739471402e-06,1.7329807394714023e-06,-0.0055001531858516195,0.00023444413278550513],
+    [0.9989986513683485,1.0001172220663928,1.0026990821102642e-06,15,null,null,0.9995579367173706,1.9541994584909174e-07,1.9541994584909176e-07,-0.0020026972633029327,0.00023444413278550513],
+    [0.9996555150930092,1.0001172220663928,1.1866985114445602e-07,null,null,0],
+    [1.0001190757655056,1.0076485723143689,5.848647941019945e-05,17,null,null,1.0038838240399373,1.5084089173194546e-05,1.5084089173194548e-05,0.00023815153101125475,0.015297144628737769],
+    [1.0001190757655056,1.0028977518323923,8.38278664420201e-06,18,null,null,1.001508413798949,2.2753121888595993e-06,2.2753121888595997e-06,0.00023815153101125475,0.00579550366478454],
+    [1.0001190757655056,1.001115814238934,1.2308623778771822e-06,19,null,null,1.0006174450022198,3.8123833076624545e-07,3.812383307662455e-07,0.00023815153101125475,0.002231628477868064],
+    [1.0001190757655056,1.0004466108626904,1.852822247422921e-07,null,null,1],
+    [1.0084406081998334,1.089711588552834,0.007976925253889865,21,null,null,1.0490760983763336,0.0024084634318435774,0.002408463431843578,0.016881216399666776,0.1794231771056678],
+    [1.0084406081998334,1.0356527298311142,0.001199873277627328,22,null,null,1.0220466690154737,0.0004860556146778479,0.00048605561467784795,0.016881216399666776,0.07130545966222845],
+    [1.0084406081998334,1.0152301416839022,0.00016071334892864205,null,null,null,1.0118353749418678,0.00014007610001459257,0.0001400761000145926,0.016881216399666776,0.030460283367804486],
+    [1.1931025098020762,1.2945119221073427,0.04944869297150055,null,null,null,1.2438072159547096,0.05944195855158638,0.059441958551586384,0.38620501960415243,0.5890238442146853],
+    [2.5151136360232544,4.0,6.704430669936394,null,null,null,3.2575568180116274,5.096562786550784,5.096562786550785,3.030227272046509,6.0]
+  ]},
+  {tid:58, outputs:[[5, 13, 18], [18, 13, 5], [5, 13, 18]], steps:[
+    [0.009999999776482582,4.0,9.003531188965042,20,1,null,2.0049999998882413,1.0082505551953858,1.008250555195386,-1.9808850102126598,5.999114990234375],
+    [0.009999999776482582,1.8369334505994446,0.9817168543876899,6,2,null,0.9234667251879636,0.005040065083433602,0.005040065083433604,-1.9808850102126598,1.6729818914332641],
+    [0.009999999776482582,0.9204541013758101,0.9745782112257034,3,null,null,0.46522705057614633,0.2855703769524947,0.2855703769524948,-1.9808850102126598,-0.15997680701400485],
+    [0.6093900764359043,0.9204541013758101,0.1465238570986253,4,null,null,0.7649220889058572,0.05458466076576173,0.054584660765761746,-0.7821048568938165,-0.15997680701400485],
+    [0.8347140871074136,0.9204541013758101,0.021067763762738133,5,null,null,0.8775840942416118,0.014208983489085591,0.014208983489085595,-0.33145683555079786,-0.15997680701400485],
+    [0.9204523713898981,0.9204541013758101,2.7676061522922957e-07,null,null,0],
+    [0.9260110753432976,1.8369334505994446,0.7012637759301211,null,7,null,1.3814722629713712,0.1442984709728292,0.14429847097282925,-0.14886285907902974,1.6729818914332641],
+    [0.9260110753432976,1.2952200018370879,0.08748160299019309,19,8,null,1.1106155385901928,0.01125289178009124,0.011252891780091244,-0.14886285907902974,0.5895549939085507],
+    [0.9260110753432976,1.0915284442625062,0.008523940596988758,14,9,null,1.008769759802902,-0.000815862401692159,-0.0008158624016921588,-0.14886285907902974,0.18217187875938734],
+    [0.9260110753432976,1.0032891287929937,0.005542752803826653,10,null,null,0.9646501020681457,0.0003958905230510534,0.00039589052305105373,-0.14886285907902974,0.0056932478203624015],
+    [0.967309533208326,1.0032891287929937,0.0011005089125132085,null,11,null,0.9852993310006599,-0.0006558898609712048,-0.0006558898609712046,-0.06626594334897296,0.0056932478203624015],
+    [0.967309533208326,0.9754014886426764,0.00047074131764356336,12,null,null,0.9713555109255012,-3.91523587236494e-05,-3.915235872364918e-05,-0.06626594334897296,-0.05008203248027221],
+    [0.9705737463527659,0.9707646741133327,1.136909694434546e-05,13,null,null,0.9706692102330493,1.2434981053045628e-06,1.2434981053047797e-06,-0.059737517060093115,-0.05935566153895966],
+    [0.9706900262656951,0.9706901601824403,7.96869225889573e-09,null,null,1],
+    [1.0132482907773217,1.0915284442625062,0.008271217600883247,15,null,null,1.052388367519914,0.0018131670689162977,0.0018131670689162983,0.025611571789018406,0.18217187875938734],
+    [1.0132482907773217,1.0424353106526072,0.0016510691792819292,16,null,null,1.0278418007149646,-0.00013448416409852777,-0.00013448416409852755,0.025611571789018406,0.08398561153958939],
+    [1.0294430769530394,1.0330927148410627,0.00023146296026118772,17,null,null,1.031267895897051,6.499915498437781e-05,6.499915498437813e-05,0.058001144140453764,0.06530041991650037],
+    [1.030147242917741,1.0302725094191771,7.679433069963265e-06,18,null,null,1.030209876168459,8.908170612216592e-07,8.90817061221876e-07,0.059409476069856915,0.05966000907272928],
+    [1.0301948816403104,1.030194944607518,3.858305324430482e-09,null,null,2],
+    [1.1862078780743968,1.2952200018370879,0.052577952421822255,null,null,null,1.2407139399557423,0.0568451569358088,0.05684515693580881,0.3715307463831685,0.5895549939085507],
+    [2.5139899462996906,4.0,6.709149575912803,null,null,null,3.2569949731498453,5.09114383646584,5.091143836465842,3.0270948828337563,5.999114990234375]
+  ]},
+  {tid:65535, outputs:[[5, 10], [10, 5], [5, 10]], steps:[
+    [0.009999999776482582,4.0,12.989939117655155,6,1,null,2.0049999998882413,-0.9949444062408077,-0.9949444062408075,-2.9799847416579723,5.0000152587890625],
+    [0.009999999776482582,1.6711243285358939,2.641198982456237,null,2,null,0.8405621641561882,-0.8151289146968733,-0.8151289146968731,-2.9799847416579723,0.34226391586085025],
+    [0.009999999776482582,0.5670275707396595,1.3496539473399336,3,null,null,0.28851378525807103,0.21770325088071807,0.21770325088071824,-2.9799847416579723,-1.8659295997316185],
+    [0.36156894149339946,0.4051865959107511,0.09740821964638191,4,null,null,0.3833777687020753,-0.0031489426907401197,-0.0031489426907400087,-2.276846858224139,-2.189611549389435],
+    [0.38193964023969196,0.38199474081885787,0.0001232076698886586,5,null,null,0.3819671905292749,3.1914097916030393e-06,3.191409791825084e-06,-2.2361054607315536,-2.2359952595732215],
+    [0.38196861774719804,0.3819686178175387,1.5728529589864593e-10,null,null,0],
+    [2.203988273872383,4.0,9.346396557541336,7,null,null,3.1019941369361916,1.3164325474521412,1.3164325474521426,1.4079918065338282,5.0000152587890625],
+    [2.203988273872383,2.838708430929974,2.5659714023473685,8,null,null,2.521348352401178,-0.2068090703247365,-0.2068090703247356,1.4079918065338282,2.6774321206490104],
+    [2.598589926045482,2.668230649134038,0.2971434075115269,9,null,null,2.63341028758976,0.034659062666395624,0.03465906266639651,2.1971951108800267,2.3364765570571384],
+    [2.6176360568467674,2.618576386277243,0.0039834208857292275,10,null,null,2.6181062215620052,0.00020147182624130622,0.0002014718262421944,2.2352873724825972,2.2371680313435487],
+    [2.6180160891572313,2.6180161649263756,3.209593835151736e-07,null,null,1]
+  ]}
+];const $=id=>document.getElementById(id);
+const labels=['32768 · 两个根','0 · 一个重根','58 · 三个候选','65535 · 最后一个线程'];
+const implementations=['--n=0　基础版','--n=1　优化版','--n=2　递归版'];
+function setupButtons(id,names,handler){
+  $(id).replaceChildren();
+  names.forEach((name,i)=>{
+    const b=document.createElement('button');
+    b.type='button';
+    b.textContent=name;
+    b.onclick=()=>handler(i);
+    $(id).append(b);
+  });
+}
+function mark(id,i){
+  [...$(id).children].forEach((button,k)=>button.setAttribute('aria-pressed',k===i));
+}
+function number(v,n=8){return String(Number(v.toPrecision(n)));}
+function pair(l,h){
+  let n=8;
+  while(n<17 && l!==h && number(l,n)===number(h,n))n++;
+  return '['+number(l,n)+', '+number(h,n)+']';
+}
+const interval=s=>pair(s[0],s[1]);
+const span=(v,cls='num')=>'<span class="'+cls+'">'+v+'</span>';
+const size=v=>v===0?'0':Math.abs(v)>=1e-4?number(v,6):v.toExponential(3);
+const epsilon=Math.fround(1e-6);
+const threads=65536;
+let selected,roots,steps,frames,current,links,mode=0;
+function rootsIn(s){return roots.filter(r=>r>=s[0] && r<=s[1]);}
+function cover(s){
+  const hits=rootsIn(s);
+  return hits.length?'覆盖 '+hits.map(r=>number(r,9)).join(' 和 '):'未覆盖解析根';
+}
+function replay(){
+  const pending=[0],done=[];
+  return steps.map((s,k)=>{
+    if(pending.pop()!==k)throw Error('工作栈顺序与记录不一致');
+    for(const k2 of [s[3],s[4]])if(k2!==null)pending.push(k2);
+    if(s[5]!==null)done.push(k);
+    return {pending:pending.slice().reverse(),done:done.slice()};
+  });
+}
+function choose(which){
+  mark('choose',which);
+  selected=traces[which];
+  const t=selected.tid,ratio=t/threads,c=2+ratio,delta=Math.sqrt(c*c-4);
+  roots=t===0?[1]:[(c-delta)/2,(c+delta)/2];
+  steps=selected.steps;
+  frames=replay();
+  $('who').textContent='块 '+Math.floor(t/64)+'，块内线程 '+t%64;
+  $('formula').textContent='(x − 1)²'+(ratio?' − '+ratio+'x':'')+' = 0';
+  $('roots').textContent=roots.map(r=>number(r,9)).join(' 和 ')+(t===0?'（重根）':'');
+  $('step').max=steps.length-1;
+  links=[['开头',0]];
+  selected.outputs[0].forEach((k,i)=>links.push([rootsIn(steps[k]).length?'写入第 '+(i+1)+' 项':'多出的候选',k]));
+  if(links.at(-1)[1]!==steps.length-1)links.push(['最后一步',steps.length-1]);
+  setupButtons('jump',links.map(item=>item[0]),i=>seek(links[i][1]));
+  showResults(mode);
+  seek(0);
+}
+function showAxis(s){
+  const [l,h,,a,b,r]=s;
+  const left=x=>Math.min(100,Math.max(0,100*(x-l)/(h-l)));
+  const track=$('track');
+  $('branchKey').hidden=r!==null;
+  $('resultKey').hidden=r===null;
+  track.replaceChildren();
+  function band(x,y,kind,tip){
+    const div=document.createElement('div');
+    div.className='band '+kind;
+    div.style.left=left(x)+'%';
+    div.style.width=(left(y)-left(x))+'%';
+    div.title=tip;
+    track.append(div);
+  }
+  if(r!==null)band(l,h,rootsIn(s).length?'hit':'fail','写入候选区间 '+interval(s));
+  for(const [k,cls] of [[a,'p1'],[b,'p2']]){
+    if(k!==null)band(steps[k][0],steps[k][1],cls,interval(steps[k]));
+  }
+  for(const root of rootsIn(s)){
+    const pin=document.createElement('div');
+    pin.className='pin';
+    pin.style.left=left(root)+'%';
+    pin.title='解析根 '+number(root,14);
+    track.append(pin);
+  }
+  $('axisTitle').textContent=r===null?'当前区间与求交后保留的部分':'当前区间已写入候选表';
+  $('extent').innerHTML=span(number(l,16))+span(number(h,16));
+  $('scale').textContent='当前宽度 '+size(h-l)+'，'+cover(s)+'。'+
+    (r!==null?'整条色带表示本轮停止细分。':'灰色部分被排除。色带按本轮区间缩放，极窄段至少显示 2 像素。');
+}
+function showResults(i){
+  mode=i;
+  mark('modes',i);
+  $('results').innerHTML=selected.outputs[i].map((k,n)=>{
+    const s=steps[k];
+    return '<div class="out">'+span('buffer['+(n*threads+selected.tid)+']')+span(interval(s))+
+      span(cover(s),rootsIn(s).length?'good':'warn')+'</div>';
+  }).join('');
+  $('orderNote').textContent=[
+    '先压入 part1，再压入 part2。栈后进先出，所以两段都可用时先处理 part2。',
+    '当前区间直接保存在 ix 里，两个分支都还要细分时，继续处理 part1，只把 part2 暂存到工作栈。这里的写入顺序与基础版相反。',
+    '递归调用先进入非空的 part2，再进入 part1。函数调用栈保存返回位置。这里的输出顺序与基础版一致。'
+  ][i]+' 本线程写入 '+selected.outputs[i].length+' 个候选区间。';
+}
+function showStacks(frame){
+  const todo=frame.pending,done=frame.done;
+  $('pendingN').textContent=todo.length+' 项';
+  $('doneN').textContent=done.length+' 项';
+  $('pending').innerHTML=todo.map((k,j)=>'<li><small>'+(j===0?'栈顶 · 下一步':'稍后处理')+'</small>'+span(interval(steps[k]))+'</li>').join('')||
+    '<li class="hint">栈已空，本线程结束。</li>';
+  $('done').innerHTML=done.map((k,j)=>'<li><small class="'+(rootsIn(steps[k]).length?'good':'warn')+'">下标 '+
+    (selected.tid+threads*j)+'</small>'+span(interval(steps[k]))+'</li>').join('')||'<li class="hint">还没有写入结果。</li>';
+}
+function seek(k){
+  current=Math.max(0,Math.min(steps.length-1,k));
+  k=current;
+  const s=steps[k],frame=frames[k];
+  const [l,h,w,a,b,r,m,fmin,fmax,dmin,dmax]=s;
+  $('step').value=k;
+  $('prev').disabled=k===0;
+  $('next').disabled=k===steps.length-1;
+  $('stepText').textContent='第 '+(k+1)+' / '+steps.length+' 步';
+  mark('jump',links.findIndex(item=>item[1]===k));
+  showAxis(s);
+  showStacks(frame);
+  const fact=(label,value)=>'<div class="fact"><small>'+label+'</small>'+span(value)+'</div>';
+  const card=(label,value,role)=>'<div class="card '+role+'"><b>'+label+'</b>'+span(value)+'</div>';
+  const desc=$('desc');
+  desc.className='';
+  if(r!==null){
+    const limit=epsilon*Math.abs((l+h)/2);
+    const xOK=h-l<=limit;
+    const yOK=w<=epsilon;
+    $('leftTitle').textContent='满足任意一条即可停止';
+    $('math').innerHTML=fact('区间宽度与相对门槛',size(h-l)+(xOK?' ≤ ':' > ')+size(limit))+
+      fact('函数值区间宽度与绝对门槛',size(w)+(yOK?' ≤ ':' > ')+'1e−6');
+    $('rightTitle').textContent='result.push(ix)';
+    $('parts').innerHTML=card('buffer['+(r*threads+selected.tid)+']',interval(s),rootsIn(s).length?'second':'extra')+
+      '<p class="hint">解析解对照 · '+cover(s)+'</p>';
+    const match=rootsIn(s).length>0;
+    desc.className=match?'stop':'extra';
+    desc.textContent=(xOK&&yOK?'两条停止条件都满足。':xOK?'区间已经足够窄。':'函数值的变化范围已经足够小。')+
+      (match?'本步写入的区间覆盖了一个解析根。':'但函数值变化很小，并不能保证函数值能取到零。这个候选区间里没有解析根。')+
+      (frame.pending.length?'接着从工作栈顶取下一段。':'工作栈已空。');
+    return;
+  }
+  $('leftTitle').textContent='用中点与整个区间的导数做更新';
+  $('math').innerHTML=fact('中点 m 与函数值 f(m)','m ≈ '+number(m,10)+'，f(m) ≈ '+number((fmin+fmax)/2,8))+
+    fact('导数范围 f′(I)'+(dmin<0&&dmax>0?' · 跨过 0':''),pair(dmin,dmax));
+  $('rightTitle').textContent='求交后按顺序压栈';
+  $('parts').innerHTML=[a,b].map((j,n)=>card('part'+(n+1),j===null?'无区间入栈':interval(steps[j]),j===null?'neutral':n?'second':'first')).join('');
+  let line;
+  if(a!==null && b!==null)line='导数范围跨过 0，本轮保留了两段。先压 part1，再压 part2。下一步从栈顶取 part2。';
+  else if(a!==null||b!==null)line='本轮只保留一段。基础版先压栈，下一步再取出同一段继续收窄。';
+  else line='本轮没有留下非空区间。'+(frame.pending.length?'这条路径结束，继续检查先前压栈的分支。':'工作栈为空，本线程完成。');
+  if(selected.tid===32768 && k===0)line+='观察两个菱形，0.5 和 2 都留在 part2。';
+  if(selected.tid===32768 && k===1)line+='这一步才把 0.5 和 2 分开。';
+  desc.textContent=line;
+}
+setupButtons('choose',labels,choose);
+setupButtons('modes',implementations,showResults);
+$('prev').onclick=()=>seek(current-1);
+$('next').onclick=()=>seek(current+1);
+$('step').oninput=event=>seek(Number(event.target.value));
+choose(0);
+</script>
+</body>
+</html>

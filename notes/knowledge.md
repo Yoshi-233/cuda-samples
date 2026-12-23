@@ -2364,3 +2364,75 @@ cmake --build build/imageDenoising --parallel
 4. [清理时](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoisingGL.cpp#L458)才注销 CUDA 图形资源。窗口流程按源码跟踪，未实开 GL 窗口。无窗口模式用独立的 `cudaMalloc` 输出缓冲区，拷回 CPU 保存 PPM 后释放。
 
 按[上一讲的构建步骤](#如何复现降噪输出)准备好可执行文件后，从仓库根目录运行 `(cd build/imageDenoising && ./imageDenoising -kernel=3 -file=out_nlm2.ppm)`。可检查 RGB 下标 (219,219) 和 (71,229)，跳过 PPM 文件头并按数据行序读取。
+
+## 一个线程怎样找出两个根
+
+[interval 出栈回放](../cpp/2_Concepts_and_Techniques/interval/interval.html) · [方程和导数](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L106) · [核函数入口](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L367) · [基础版工作栈](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L301)
+
+上一个例子里，同块的线程要同步后才能读完整张权重表。本例把 65536 个独立方程交给 65536 个线程。每个线程都从相同的区间开始，但方程的系数取决于线程号。两个根可能落在哪段、哪一段先处理，都由该线程自己决定。这里没有块内交换数据的步骤。
+
+### 从块号找到具体方程
+
+[启动参数](../cpp/2_Concepts_and_Techniques/interval/interval.h#L34)为 1024 块，每块 64 线程。[主机](../cpp/2_Concepts_and_Techniques/interval/interval.cu#L118)传给每个线程的初始搜索区间都约为 [0.01, 4]。传入的 0.01f 先按 float 表示，再转换为 double，回放里能看到实际下界约 0.00999999977648。100 次启动用于重复计时，每次重新求同一批方程。
+
+第 t 个线程的方程为 `f(x) = (x−1)² − (t/65536)x`。取块 512 的线程 0，`t = 512×64+0 = 32768`，所以 `f(x) = (x−1)² − 0.5x = (x−0.5)(x−2)`。已知解析根 0.5 和 2，可用来对照每步记录。GPU 的求解代码没有使用求根公式。
+
+[interval_gpu<double>](../cpp/2_Concepts_and_Techniques/interval/cuda_interval_lib.h#L38) 只存上下界，`I(m)` 表示 [m,m]，`I(l,u)` 表示 [l,u]。例如 [1,2] 减 [3,5]，下界用 1−5，上界用 2−3，得到 [−4,−1]。[减法运算符](../cpp/2_Concepts_and_Techniques/interval/cuda_interval_lib.h#L122)分别向下和向上舍入，尽量把精确结果包在区间里。[双精度实现](../cpp/2_Concepts_and_Techniques/interval/cuda_interval_rounded_arith.h#L110)中，例如 `__dadd_rd` 向负无穷方向舍入，`__dadd_ru` 向正无穷方向舍入。向下舍入对负数也同样遵循这个方向。
+
+### 线程 32768 的两次分叉
+
+[基础版](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L305)先把起始区间放入私有的 `work` 栈。每轮弹出一个区间 I，检查停止条件。需要继续时，[取中点 m](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L322)，计算点上的函数值 `f([m,m])` 和整段的导数范围 `f′(I)`。用 `m − f(m)/f′(I)` 更新候选，再与原区间求交。
+
+| 出栈步骤 | 当前区间 I | 中点 m | 中点函数值 | 导数范围 |
+| --- | --- | ---: | ---: | --- |
+| 第 1 步 | [0.01, 4] | 2.005 | 0.007525 | [−2.48, 5.5] |
+| 第 2 步 | [0.01, 2.003632] | 1.006816 | −0.503361 | [−2.48, 1.507264] |
+
+第一轮导数可能为正也可能为负，不能把整个范围当作一个普通非零数去除。对正的分子 0.007525，[负分母一侧](../cpp/2_Concepts_and_Techniques/interval/cuda_interval_lib.h#L285)的商不大于约 −0.003034，[正分母一侧](../cpp/2_Concepts_and_Techniques/interval/cuda_interval_lib.h#L303)的商不小于约 0.001368。从中点分别减去这两段商，再做[求交](../cpp/2_Concepts_and_Techniques/interval/cuda_interval_lib.h#L164)，得到以下工作栈。
+
+| 步骤 | 先压 part1 | 后压 part2，下一步先处理 |
+| --- | --- | --- |
+| 第 1 步 | [2.008034, 4]，没有解析根 | [0.01, 2.003632]，两个根都在这里 |
+| 第 2 步 | [1.340773, 2.003632]，含 2 | [0.01, 0.803848]，含 0.5 |
+
+[入栈顺序](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L352)决定后进先出。第二步结束后栈里还有三项，第一步的右侧区间仍在栈底。T400 回放中，第 7 步写入覆盖 0.5 的区间，第 12 步写入覆盖 2 的区间。最后三步处理栈底那段，求交变空后不再入栈，至第 15 步结束。分叉数、候选数和不同实根的数量各有含义。
+
+[should_bisect](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L138) 的 0.99 是收缩门槛。只要有一段仍比原区间宽度的 99% 更宽，当前步就改用中点二分。它与方程中随线程号变化的 alpha 用途不同。回放的四个线程都未触发此分支。
+
+### 为什么用两种栈
+
+[local_stack](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L40) 是每线程独立的工作栈，用来保存稍后还要继续细分的区间。[global_stack](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L67) 借用主机事先分配的全局内存保存结果，线程各有自己的写入位置。递归版另外用设备函数调用栈管理尚未返回的调用。
+
+| 选项 | 待处理分支怎么存 | 线程 32768 的实际写入顺序 |
+| --- | --- | --- |
+| [--n=0 基础版](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L291) | 两个非空分支依次压栈，先弹出 part2 | 0.5，2 |
+| [--n=1 优化版](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L207) | 尽量让当前区间留在 ix，两个分支都待处理时只把 part2 压栈，继续 part1 | 2，0.5 |
+| [--n=2 递归版](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L278) | 先递归处理 part2，返回后再进入 part1 | 0.5，2 |
+
+[主机配置](../cpp/2_Concepts_and_Techniques/interval/interval.cu#L105)请求优先使用 L1，并设置每线程设备调用栈上限为 8192 字节。缓存偏好无法保证工作栈始终命中 L1。优化版把当前区间单独放在变量中，有机会减少来回读写栈数组的次数，实际寄存器分配由编译器决定。
+
+[结果表](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L85)可看成 128 行 × 65536 列。每个元素是两个 double，共分配 128 MiB。列号是线程号，行号是结果序号，从 0 开始。线程 32768 的两个下标为 32768 和 98304，线程 32769 的为 32769 和 98305。相邻线程写相同行时地址连续。最终 [nresults[thread_id]](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L399) 记录本线程写入项数，未写入的行不读。
+
+### 候选区间和实根有什么区别
+
+[停止条件](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L126)要求区间非空，且以下两项满足任一项。第一项是区间宽度不超过 `10⁻⁶ × |中点|`，第二项是函数值区间的宽度不超过 `10⁻⁶`。第二项只约束变化范围，没有检查该范围是否包含 0。
+
+[控制台](../cpp/2_Concepts_and_Techniques/interval/interval.cu#L143)只显示线程 0 的结果。它的方程为 `(x−1)² = 0`，只有一个不同的实根 1。基础版写出 [0.999655515093009, 1.00011722206639] 和 [1.00011907576551, 1.00044661086269]。第二段完全大于 1，但其函数值范围宽度仅约 1.85×10⁻⁷，触发第二项。线程 58 也多保留一段 [0.9204523714, 0.9204541014]，其函数值范围宽度约 2.77×10⁻⁷。可以在回放中点“多出的候选”查看判定。
+
+[CPU 参考](../cpp/2_Concepts_and_Techniques/interval/cpu_interval.h#L259)遍历所有线程号，[原版校验](../cpp/2_Concepts_and_Techniques/interval/cpu_interval.h#L297)只检查线程 0，允许结果顺序颠倒。独立测试按相同的端点容差 10⁻⁶ 比对全部线程，三种实现都与 CPU 匹配。再用 60 位十进制精度计算各方程的解析根并检查区间覆盖，每种实现的 131073 个候选覆盖全部 131071 个实根（按方程分别计数，重根计一次），另有上面两个无根候选。CPU 和 GPU 一致只能说明两份实现结果吻合。
+
+### 复现区间求根和核对计时
+
+在仓库根目录执行以下命令。75 对应本次测试的 T400，工具链为 CUDA 13.2。
+
+```bash
+cmake -S cpp/2_Concepts_and_Techniques/interval -B build/interval -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=Release
+cmake --build build/interval --parallel
+./build/interval/interval --n=0
+./build/interval/interval --n=1
+./build/interval/interval --n=2
+```
+
+[计时代码](../cpp/2_Concepts_and_Techniques/interval/interval.cu#L155)中，`cudaEventElapsedTime` 返回毫秒。除以 `65536×100` 后乘 1000 才是微秒，原版乘 1000000，数值为纳秒，标签却写成了 us。本次三个模式折算后分别约 85.0、57.9、58.6 ns/方程。它们表示整批并发计算的总时间摊到每个方程上的值，无法据此推出单个线程从开始到结束的延迟。计时段不含回读或 CPU 参考计算。
+
+[上游修复提案 #496](https://github.com/NVIDIA/cuda-samples/pull/496) 保持屏幕只展示第一个方程的做法，把端点与数量检查扩展到所有列，并修正微秒换算。以一次独立运行的事件读数为例，379.304 ms × 1000 ÷ (65536×100) ≈ 0.05788 µs/方程。测试时分别扰动线程 0、1、58、32768 和 65535 的计数及区间，包含线程 58 的中间项，修复版都能检出，整列顺序颠倒仍可通过。学习分支保留原版逻辑以便复现。

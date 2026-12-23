@@ -6,9 +6,9 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-23 · 第 2 章 imageDenoising，70%，第 2/2 次。** 两讲已讲完。第一讲对照 [KNN 和 NLM](knowledge.md#一个像素怎样给邻居打分)。第二讲从 [NLM2 写表与同步](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm2_kernel.cuh#L104) 跟到 [读表混色](knowledge.md#64个线程怎样共用一张权重表)，用 (71,229) 分开看[扩大窗口和共享权重](knowledge.md#窗口和权重分别改变了什么)，最后读到 [displayFunc 交给 GL 显示](knowledge.md#从-cuda-写入到-gl-显示)。[交互图](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.html#nlm2) · [自测](questions.md#同一个权重乘的是同一个像素吗)。四种无窗口模式已运行，GL 窗口仅阅读源码。已为主程序、图像加载、纹理、核函数及构建规则添加中文注释。NLM2diag 的修复单独见 [NVIDIA PR #495](https://github.com/NVIDIA/cuda-samples/pull/495)。
+**2026-12-23 · 第 2 章 interval，50%，第 1/1 次。** 上一例 imageDenoising 已提交，诊断图单独见 [NVIDIA PR #495](https://github.com/NVIDIA/cuda-samples/pull/495)。本次从[线程 32768 的方程](knowledge.md#一个线程怎样找出两个根)讲到[两次分叉](knowledge.md#线程-32768-的两次分叉)、工作栈和结果布局，最后读到 [is_minimal](../cpp/2_Concepts_and_Techniques/interval/cuda_interval.h#L126)、[计时](../cpp/2_Concepts_and_Techniques/interval/interval.cu#L155)与[原版只校验线程 0](../cpp/2_Concepts_and_Techniques/interval/cpu_interval.h#L297)。三种实现已在 T400 运行。已写[出栈回放](../cpp/2_Concepts_and_Techniques/interval/interval.html)和[自测](questions.md#第一次分叉能把两个根分开吗)，主程序、两种栈、三种求解器、区间运算、定向舍入、CPU 参考校验及构建规则已加中文注释。校验和计时修复独立见 [NVIDIA PR #496](https://github.com/NVIDIA/cuda-samples/pull/496)。
 
-**下次继续**　按索引下一例是 [interval](../cpp/2_Concepts_and_Techniques/interval/interval.cu#L102)。先报学习预期，从搜索区间 [0.01, 4.0] 和 test_interval_newton 的启动看起。
+**下次继续**　按索引下一例是 [particles](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L139)，先报学习预期，从粒子位置到网格编号及邻域碰撞讲起。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -74,6 +74,7 @@
 | 已讲三次、运行并加注释 | [dct8x8](knowledge.md#从灰度到余弦系数) 从 CPU Gold 1 到 [两种 GPU 线程分工](knowledge.md#两种线程分工怎样算出同一个系数)、[定点数与同步](knowledge.md#定点变换中的三次同步) 和 [PSNR](knowledge.md#怎样读最后的测试结果)。[交互图](../cpp/2_Concepts_and_Techniques/dct8x8/dct8x8.html) · [自测](questions.md#谁把整数系数搬回显存) |
 | 已讲两次、运行并加注释 | [eigenvalues](knowledge.md#二分时一个线程负责什么) 跟踪单块二分和[多块分组](knowledge.md#大矩阵怎样把区间分给多个块)，对照输入、临时输出和有序下标。[4 阶图](../cpp/2_Concepts_and_Techniques/eigenvalues/eigenvalues.html#small) · [2048 阶图](../cpp/2_Concepts_and_Techniques/eigenvalues/eigenvalues.html#large) · [自测](questions.md#为什么读入和写出的位置不同) |
 | 已讲两次、运行并加注释 | [imageDenoising](knowledge.md#一个像素怎样给邻居打分) 比较 KNN、NLM 和 [NLM2 的共享权重](knowledge.md#64个线程怎样共用一张权重表)。[前两种算法](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.html) · [共享权重交互图](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.html#nlm2) · [自测](questions.md#右邻权重很小还有贡献吗) |
+| 已讨论、加注释并运行三种实现 | [interval](knowledge.md#一个线程怎样找出两个根) 对照一个线程的两次分叉、[两种栈](knowledge.md#为什么用两种栈)和[候选区间](knowledge.md#候选区间和实根有什么区别)。[回放](../cpp/2_Concepts_and_Techniques/interval/interval.html) · [自测](questions.md#第一次分叉能把两个根分开吗) |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -117,6 +118,8 @@
 | eigenvalues 的两种输入 | T400、CUDA 13.2，计时参数设为 1。4×4 跳过自检，临时副本复核 20 轮共 71 次计数，四项结果对 LAPACK 的最大绝对误差约 3.70 × 10⁻⁶。默认 2048×2048 通过参考文件校验，复核 354 个区间和全部结果名次，对 LAPACK 的最大绝对误差约 5.61 × 10⁻⁶。[命令](knowledge.md#新区间为什么交给线程三) · [多块结果核对](knowledge.md#从输入下标到临时下标再到名次) |
 | imageDenoising 无窗口路径 | T400、CUDA 13.2，在临时目录提供 GLUT 依赖。原例四种输出与各自参考图的 RGB 逐通道比较，最大差 1。网页 3 个样点的 294 个候选权重与 GPU 记录的绝对差均小于 10⁻⁶。[复现与对照](knowledge.md#如何复现降噪输出) |
 | imageDenoising 的 NLM 和 NLM2 | T400、CUDA 13.2，320×408 原图，两种核函数单次耗时中位数约 15.026 和 0.501 ms。交互图中两个完整块的输出与 GPU 一致，128 个共享权重的最大绝对差小于 10⁻⁷。单独核对了 NLM2diag 在块 (8,28) 的诊断颜色。[测量范围与结果](knowledge.md#比较次数和实测耗时) |
+| interval 三种实现 | T400、CUDA 13.2，原例三个模式均正常退出。独立程序对照每种实现的 65536 个方程与 CPU 参考，端点按原容差匹配。用解析解核对后，线程 0、58 各有一个多余候选。回放四线程共 72 步。[结果与计时](knowledge.md#复现区间求根和核对计时) |
+| [上游修复 PR #496](https://github.com/NVIDIA/cuda-samples/pull/496) 的独立构建 | 在三个模式下分别修改线程 0、1、58、32768、65535 的结果数和区间，原版漏报所有非零编号。修复后全部检出，合法的反向写入仍通过。另用 CUDA 事件的原始毫秒数复算，确认每方程微秒数。[计时与检查方法](knowledge.md#复现区间求根和核对计时) |
 | [上游修复 PR #495](https://github.com/NVIDIA/cuda-samples/pull/495) 的独立构建 | 默认参数下 NLM2diag 有 191 个块的红蓝标记与正常分支不符。独立修复后在五种噪声参数下均逐像素匹配，正常 NLM2 默认输出未变。另运行四种无窗口输出，和参考图逐通道最大差 1。[图块范围与诊断](knowledge.md#窗口和权重分别改变了什么) |
 | [上游修复 PR #494](https://github.com/NVIDIA/cuda-samples/pull/494) 的独立构建 | 原版用 -filename-result=four.dat 指定输出文件时异常退出。单独修复文件名的使用方式后，4 阶和 1024 阶的默认输出、自定义文件名和带空格的路径均与原例相应尺寸的默认输出逐字节一致。2048 阶默认输入通过参考校验。[文件名的归属](knowledge.md#输出文件名由谁管理) |
 | [上游修复 PR #492](https://github.com/NVIDIA/cuda-samples/pull/492) 的独立构建 | 两个半径各验证 1、2、3 轮。原版多轮在本机输出全黑，修复后六张图均与连续执行单轮的结果逐字节相同。另用 128×64 输入预填临时数组，分别检查两种封装连续调用两次的结果。浮点封装用独立的单通道纹理验证，额外试用 initTexture(..., false) 在本机创建归一化读取纹理时报错，未包含在本次修复中。 |
