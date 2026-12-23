@@ -2239,3 +2239,128 @@ cmake --build build/eigenvalues --parallel
 [main.cu](../cpp/2_Concepts_and_Techniques/eigenvalues/main.cu#L256) 默认使用字符串常量 `eigenvalues.dat`。如果传了 `-filename-result=four.dat`，[getCmdLineArgumentString](../Common/helper_string.h#L262) 把指针指向命令行原字符串中的 `four.dat`，它的有效期覆盖整个求解过程。接收指针不意味着接管这段存储的释放责任。
 
 学习分支保留了上游原版。这里复制字符串时少留了结尾空字符的位置，随后还会对借用的指针调用 `free`。本机原版在正常指定文件名时异常退出，复习时省略这一选项即可。独立的 [NVIDIA PR #494](https://github.com/NVIDIA/cuda-samples/pull/494) 直接借用只读文件名。小矩阵、大矩阵的输出函数都只在返回前用它打开文件，无须额外复制或释放。
+
+## 一个像素怎样给邻居打分
+
+[imageDenoising 第 1/2 讲交互图](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.html) · [选择算法](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoisingGL.cpp#L145) · [KNN](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_knn_kernel.cuh#L33) · [NLM](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm_kernel.cuh#L34)
+
+前面学过均值滤波和固定卷积核。在这个例子里，每个输出像素会根据输入图像重新计算一套权重。两种算法都有一个 7×7 的搜索窗口，含中心在内共 49 个候选。KNN 比较两点的 RGB，NLM（非局部均值）比较以这两点为中心的两个 7×7 图块。此处 KNN 按连续权重混色，没有排序选前 K 项。
+
+### 跟踪肖像图里的一个线程
+
+从 [main](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoisingGL.cpp#L542) 传 `-file` 进入 [runAutoTest](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoisingGL.cpp#L471)。输入固定为 `data/portrait_noise.bmp`，`-file` 设置输出名。`-kernel=0` 直通，1 是 KNN，2 是 NLM，3 是快速 NLM2。无窗口路径拷回并保存结果，源码这里没有自动对比参考文件。
+
+[读 BMP](../cpp/2_Concepts_and_Techniques/imageDenoising/bmploader.cpp#L125) 时按文件中的行序，把 BGR 转成 RGB，装进 `uchar4` 的前三个分量。此图的高度为正，纹理第 0 行对应正常显示时的底行。[CUDA_MallocArray](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.cu#L108) 按行拷入 CUDA 数组并创建纹理对象。位置按像素计，颜色在读出时归一化。用 (219.5, 219.5) 正好采到下标 (219, 219) 的像素中心。
+
+[启动配置](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm_kernel.cuh#L119)和[半径](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.h#L40)要分开读。320×408 的图用 40×51 个线程块，每块 8×8 个线程。块 (27,27) 的线程 (3,3) 得到 `ix = iy = 27×8+3 = 219`，最后写 `dst[219×320+219]`，即 `dst[70299]`。线程块的 8×8 决定由谁写像素，图像窗口的 7×7 决定写入前要比较哪些颜色。线程可以从纹理中读到自己线程块所负责区域之外的输入。
+
+### 同样离一格为什么选择不同
+
+本机原图中心的 RGB 是 (167,133,53)。固定两个距离相同的候选，让空间项都等于 1/49。所有坐标、线程号、下标从 0 开始。
+
+| 候选 | RGB | 两点平方距离 | 两图块的累计平方距离 | KNN 权重 | NLM 权重 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 自身 (219,219) | (167,133,53) | 0 | 0 | 1 | 1 |
+| 右邻 (220,219) | (172,137,59) | 0.001184 | 5.491565 | 0.968533 | 0.071911 |
+| 上邻 (219,220) | (167,136,123) | 0.075494 | 2.847075 | 0.468765 | 0.252954 |
+
+[KNN 的 vecLen](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_knn_kernel.cuh#L61) 调用[三个通道的差值平方和](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.cu#L65)，没有开平方。右邻只差 (5,4,6)，归一化的平方距离为 `(25+16+36)/255²`。默认 [knnNoise 和 nlmNoise](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoisingGL.cpp#L101) 分别是 0.32 和 1.45。主机传给内核的是这两个数的平方的倒数。两种算法都用 `exp(-(颜色距离 × Noise + 空间项))`，距离越大，候选的权重越小。
+
+[NLM 的外层循环](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm_kernel.cuh#L55)用 (j,i) 选候选，内层用 (m,n) 比较图块里的对应位置。选右邻 (1,0) 时，两个中心只差 77 个平方单位。但取 (m,n) = (−2,1)，就要比较 (217,220) 和 (218,220)。这一对 RGB 为 (112,124,98) 和 (252,186,177)，差值平方和为 29685。把 49 对全加起来，右邻为 357089/255²，上邻为 185131/255²。两个候选的优先顺序就反过来了。
+
+每个输出像素有 49 个候选。KNN 做 49 次 RGB 距离计算，普通 NLM 做 49×49 = 2401 次。两层半径各为 3，采样位置合起来最多落在 13×13 的区域内，许多输入会被重复读取。2401 是源码中的比较次数，不能直接当作访问显存的次数或性能倍数。
+
+### 权重很小的像素还会不会参与
+
+[累加颜色](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm_kernel.cuh#L79)只使用候选中心的 RGB。候选周围的图块用于确定权重。即使右邻权重 0.071911 低于 0.10，它仍贡献颜色和权重，只是不会增加 `fCount`。按权重和归一化后，右邻分别占 KNN 和 NLM 两个均值的约 5.71% 和 1.74%。
+
+[混色](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm_kernel.cuh#L104)时，`fCount` 表示过阈值的项数占 49 项的比例。KNN 要求至少 39 个权重大于 0.02，NLM 要求至少 5 个权重大于 0.10。满足时取 0.2，反之取 0.8。[lerpf](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.cu#L60) 的第二个参数是原始颜色，所以这个数是保留原色的比例。
+
+| (219,219) 的中间量 | KNN | NLM |
+| --- | ---: | ---: |
+| 权重和 | 16.947773 | 4.129010 |
+| 过阈值的项数 | 46 | 7 |
+| 保留原色 | 20% | 20% |
+| 加权均值，换回 0～255 | (178.518,137.640,92.156) | (186.395,142.951,101.676) |
+| 最终输出 | (176,136,84) | (182,140,91) |
+
+NLM 红色通道约为 `0.8×186.395 + 0.2×167 = 182.516`。[make_color](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.cu#L72) 把归一化值乘 255 后转成整数，正数截掉小数得到 182。同样计算绿色和蓝色，写成一个 32 位 TColor。另一个样点 (195,347) 的原色为 (255,165,118)，NLM 只有中心过阈值，保留 80% 原色，输出 (249,157,113)。交互图中可以切换这两种情形。
+
+### 如何复现降噪输出
+
+已配置 CMake、CUDA、OpenGL 和 GLUT 开发文件时，从仓库根目录执行。75 是本机 T400 的目标架构。即使选无窗口路径，[这个构建目标](../cpp/2_Concepts_and_Techniques/imageDenoising/CMakeLists.txt#L34)也会链接图形库。
+
+```bash
+cmake -S cpp/2_Concepts_and_Techniques/imageDenoising -B build/imageDenoising -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=Release
+cmake --build build/imageDenoising --parallel
+(cd build/imageDenoising && ./imageDenoising -kernel=1 -file=out_knn.ppm)
+(cd build/imageDenoising && ./imageDenoising -kernel=2 -file=out_nlm.ppm)
+```
+
+只比较 PPM 的 RGB 像素数据，跳过文件头中的注释。T400、CUDA 13.2 上原例的直通、KNN、NLM 和 NLM2 与自带参考图分别有 0、3、6、2 个通道值不同，最大差为 1。另用临时副本记录 GPU 中间量。网页的 3 个样点共 294 个候选权重与记录的绝对差均小于 10⁻⁶，输出 RGB 都和原例一致。加记录后的 NLM 输出与原例完全相同，KNN 在样点之外的 (235,131) 绿色通道由 136 变为 135。以上参考图比较均采用原例输出。
+
+## 64个线程怎样共用一张权重表
+
+[imageDenoising 第 2/2 讲交互图](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.html#nlm2) · [启动 cuda_NLM2](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm2_kernel.cuh#L177) · [算权重](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm2_kernel.cuh#L87) · [读表混色](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm2_kernel.cuh#L120)
+
+普通 NLM 给每个输出像素单独计算 49 个权重。NLM2 选定块里的一个像素作为参考，64 个线程各算一个权重，所有线程共用这张表。可以把表看成对着输入图像算出来的滤波核。在同一个块里，核的系数固定，采样中心随输出像素移动。下一个块会根据自己的参考点重新算表。
+
+### 跟踪 fWeights 的第 28 项
+
+所有下标从 0 开始。块 (27,27) 覆盖 x、y 各 216～223。每个线程有自己的 `(x,y)`，而 [cx 和 cy](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm2_kernel.cuh#L75) 全块相同。半径为 3，参考点选在线程 (3,3) 的位置，像素下标 (219,219)，纹理中心 (219.5,219.5)。原例计算 cy 时也用 blockDim.x，在这里两个方向都是 8。
+
+1. 线程 (4,3) 负责输出 (220,219)。写表阶段比较以 (219,219) 和 (220,219) 为中心的两张 7×7 图块。按[上一讲的输入](#同样离一格为什么选择不同)，49 对 RGB 的平方距离和约 5.491565，空间距离平方为 1。权重 `exp(−5.491565 / 1.45² − 1/49) ≈ 0.071911`，写到 `fWeights[3×8+4]`。
+2. [共享数组](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm2_kernel.cuh#L64)每块 64 个 float，占 256 字节。第一个 warp 写 0～31，第二个写 32～63。[cg::sync(cta)](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm2_kernel.cuh#L108) 让本块所有线程完成写入再读表。例如线程 (0,0) 属于第一个 warp，也得读第二个 warp 写的第 63 项。之后只读表，块结束前不再覆盖，故无须第二道屏障。
+3. 读表时每个线程都从自己的 `idx = 0` 开始，外层 i、内层 j 都从 −3 走到 +4。下标等于 `(i+3)×8+(j+3)`，所以第 28 项永远代表右邻 (j,i) = (1,0)。[纹理取色](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm2_kernel.cuh#L134)用的是线程自己的 `(x+j,y+i)`。
+
+| 读表线程 | 输出像素 | 第 28 项乘谁的 RGB | 自己算的右邻权重 | 共享的右邻权重 | NLM2 写回 |
+| --- | --- | --- | ---: | ---: | --- |
+| (3,3) | (219,219) | (220,219) 的 (172,137,59) | 0.071911 | 0.071911 | `dst[70299]` = (183,142,92) |
+| (0,0) | (216,216) | (217,216) 的 (136,113,136) | 0.021592 | 0.071911 | `dst[69336]` = (178,139,106) |
+
+例如线程 (0,0) 累加红色时，这一项贡献 `136×0.071911 ≈ 9.780`，按 0～255 表示。累加完 64 项，除以权重和约 4.646516 得 183.614。再混回 20% 原色，`183.614×0.8 + 159×0.2 ≈ 178.691`，截断写 178。全块的权重和、过阈值项数、保留原色的比例相同。每个线程读取的颜色和写回地址各自独立。
+
+**两个分母。** [fCount](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm2_kernel.cuh#L146) 仍按[头文件的 1/49](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.h#L44) 累加，64 项中每有一项权重大于 0.10 就加一次，达到 5 项就保留 20% 原色。本块有 8 项通过，`fCount = 8/49 ≈ 0.163265`。NLM2 中它可以超过 1。归一化颜色时用的是实际权重和。
+
+本例图像 320×408 恰好分成 40×51 个完整块。若换成宽高不能被 8 整除的输入，要注意[边界判断](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm2_kernel.cuh#L80)也包住了写表和块同步，边缘块可能缺少写表线程。只把网格向上取整不能保证表完整。
+
+### 窗口和权重分别改变了什么
+
+普通 NLM 候选偏移是 −3 到 +3，NLM2 是 −3 到 +4，新增一行一列共 15 项。两种正常路径给一个候选打分时都比较 7×7 对 RGB。交互图中增加一列对照，保持每个像素自己算权重，只把候选改为 8×8。下表中间一列由网页推算，两边是 T400 实测 RGB。
+
+| 输出像素 | 普通 NLM，自己算 49 项 | 只扩大窗口，自己算 64 项 | NLM2，共用 64 项 |
+| --- | --- | --- | --- |
+| (219,219) | (182,140,91) | (183,142,92) | (183,142,92) |
+| (216,216) | (177,138,101) | (178,139,103) | (178,139,106) |
+| (71,229) | (253,179,100) | (253,179,100) | (124,100,58) |
+
+参考点 (219,219) 使用自己的表，差异来自新增的候选。再看块 (8,28) 的线程 (7,5)。它负责的 (71,229) 是亮色 (255,181,101)，参考点 (67,227) 却是暗色 (0,34,26)。前者自己算 64 项时仅一项过阈值，保留 80% 原色。改用后者的权重后有 26 项通过，加权均值红色通道约 92.394，只保留 20% 原色，最终 `92.394×0.8 + 255×0.2 ≈ 124.915`。在明暗交界处，一套权重难以同时代表两侧的邻域。
+
+**诊断图有一处差异。** 窗口按 [4](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoisingGL.cpp#L298) 选择快速 NLM，再按 `*` 切换诊断。对照 [NLM2](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm2_kernel.cuh#L87) 和 [NLM2diag](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising_nlm2_kernel.cuh#L213)，后者连比较图块的两层循环也多走一格，每个权重比较 64 对。按原图重算，块 (8,28) 从 26 项通过变成 3 项。单独运行诊断核函数确实得到蓝色 (0,0,255)，正常路径实测 `lerpQ ≈ 0.2`。诊断颜色在这里不能直接代表正常混色分支。
+
+[上游修复提案 #495](https://github.com/NVIDIA/cuda-samples/pull/495) 只让诊断版打分时也使用 7×7 图块。后面遍历权重表的两重循环仍各走 8 步。独立测试在普通 NLM2 的临时副本中记录了每个像素实际选择的混色分支，并核对副本与原版 RGB 完全一致。默认参数下，原诊断图有 191 个块、12224 个像素与实际分支不符。修复版在噪声参数 1.0、1.25、1.45、1.6、1.8 下逐像素核对均无差异。默认参数下普通 NLM2 输出逐字节不变。学习分支保留原始实现，便于复现。
+
+### 比较次数和实测耗时
+
+| 完整 8×8 线程块 | 普通 NLM | NLM2 |
+| --- | ---: | ---: |
+| 图块内的 RGB 比较次数 | 64×49×49 = 153664 | 64×49 = 3136 |
+| 求指数的次数 | 64×49 = 3136 | 64 |
+| 混色阶段的候选项数 | 64×49 = 3136 | 64×64 = 4096 |
+
+图块比较降为原来的 1/49。混色项数有所增加，还有共享内存读写和同步开销。实际耗时要单独测。在 T400、CUDA 13.2、`-O3 -arch=sm_75` 下，用临时程序直接调用两个原始启动函数，输入及参数与[原例](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoisingGL.cpp#L164)一致。预热后用 CUDA 事件计时，每种 21 组，每组连续启动 20 次，交替安排两种方法的先后顺序。取每组单次平均耗时的中位数，NLM 约 15.026 ms，NLM2 约 0.501 ms，本次约 30 倍。计时不含文件、主机拷贝和 GL 显示。
+
+两种输出逐通道绝对差的全图均值为 2.118，最大值 129 出现在 (71,229) 的红色通道。这个指标衡量两种输出相差多少，无法单凭它判断谁更接近干净原图。另在临时副本中记录两个块的 128 个权重，加入记录前后整幅 NLM2 输出完全一致。网页重算的权重与 GPU 记录最大绝对差小于 10⁻⁷，两个块的 128 个像素在两种算法下都与 GPU 输出一致。
+
+### 从 CUDA 写入到 GL 显示
+
+从 [initOpenGLBuffers](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoisingGL.cpp#L408) 看清三个对象。`texImage` 读取原始带噪图，`gl_PBO` 装滤波后的像素，`gl_Tex` 用于绘制。GL 在初始化时绑定 `GL_PIXEL_UNPACK_BUFFER_ARB`，为 PBO 分配 `320×408×4 = 522240` 字节，并向 CUDA 注册一次。
+
+每帧在 [displayFunc](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoisingGL.cpp#L194) 执行以下操作。
+
+1. 映射已注册的 PBO，获取本次映射的设备指针 `d_dst` 和字节数。这里的指针随映射使用，不交给 `cudaFree`。
+2. [runImageFilters](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoisingGL.cpp#L175) 在 `g_Kernel = 3` 且关闭诊断时启动 `cuda_NLM2`，结果直接写进 PBO。解除映射后由 GL 使用。
+3. [glTexSubImage2D](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoisingGL.cpp#L226) 的 `BUFFER_DATA(0)` 表示从当前 PBO 的第 0 字节开始读，更新显示纹理。再画一个覆盖视口的大三角形，交换前后缓冲。这条路径没有把整帧拷回 CPU。
+4. [清理时](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoisingGL.cpp#L458)才注销 CUDA 图形资源。窗口流程按源码跟踪，未实开 GL 窗口。无窗口模式用独立的 `cudaMalloc` 输出缓冲区，拷回 CPU 保存 PPM 后释放。
+
+按[上一讲的构建步骤](#如何复现降噪输出)准备好可执行文件后，从仓库根目录运行 `(cd build/imageDenoising && ./imageDenoising -kernel=3 -file=out_nlm2.ppm)`。可检查 RGB 下标 (219,219) 和 (71,229)，跳过 PPM 文件头并按数据行序读取。

@@ -32,6 +32,8 @@
 #pragma warning(disable : 4996) // disable deprecated warning
 #endif
 
+// 随例 BMP 的文件头与信息头紧密排列。这里按 1 字节对齐读取结构体，避免编译器插入填充。
+// 这个简化读取器面向已知格式的示例图片，按 24 位、未压缩、正高度的 BMP 来走下面的循环。
 #pragma pack(1)
 
 typedef struct
@@ -64,6 +66,8 @@ typedef struct
     unsigned char x, y, z, w;
 } uchar4;
 
+// 两个入口都传入 &h_Src、&imageW、&imageH。函数在 CPU 上分配像素数组并回填地址和尺寸。
+// 调用方把数据复制给 CUDA，窗口路径还用它初始化 GL 对象，最后由调用方 free(h_Src)。
 extern "C" void LoadBMPFile(uchar4 **dst, int *width, int *height, const char *name)
 {
     BMPHeader     hdr;
@@ -84,6 +88,7 @@ extern "C" void LoadBMPFile(uchar4 **dst, int *width, int *height, const char *n
         exit(EXIT_SUCCESS);
     }
 
+    // 按文件顺序读两个头。小端读取文件开头的 B、M 两字节得到 0x4D42，hdr.offset 指向像素区。
     fread(&hdr, sizeof(hdr), 1, fd);
 
     if (hdr.type != 0x4D42) {
@@ -105,20 +110,28 @@ extern "C" void LoadBMPFile(uchar4 **dst, int *width, int *height, const char *n
 
     *width  = infoHdr.width;
     *height = infoHdr.height;
+    // 原图 320×408，文件中每像素 3 字节。内存里每像素按 uchar4 留 4 字节，共 522240 字节。
+    // 下方只给 x、y、z 赋值，w 未初始化。滤波只计算 RGB，写结果时显式传入 alpha = 0。
     *dst    = (uchar4 *)malloc(*width * *height * 4);
 
     printf("BMP width: %u\n", infoHdr.width);
     printf("BMP height: %u\n", infoHdr.height);
 
+    // 当前位置已越过两个头。相对当前位置只需再跳过尚未读到的部分，不能重复跳过整个 offset。
     fseek(fd, hdr.offset - sizeof(hdr) - sizeof(infoHdr), SEEK_CUR);
 
+    // 文件里的行序直接成为内存行序。这张 BMP 高度为正，第一行对应显示图的最下方，
+    // 所以内存里 y 增大，在 imageDenoising.html 的图上向上走。
     for (y = 0; y < infoHdr.height; y++) {
         for (x = 0; x < infoHdr.width; x++) {
+            // BMP 依次存 B、G、R。填到 z、y、x 后，纹理的 x、y、z 分量依次就是 R、G、B。
+            // 例如内存像素 (219,219) 在第 219×320+219 = 70299 项，读到 53、133、167。
             (*dst)[(y * infoHdr.width + x)].z = fgetc(fd);
             (*dst)[(y * infoHdr.width + x)].y = fgetc(fd);
             (*dst)[(y * infoHdr.width + x)].x = fgetc(fd);
         }
 
+        // 每行 BMP 数据补齐到 4 字节边界。宽 320 时 3×320 = 960，补 0 字节。宽 321 则要跳过 1 字节。
         for (x = 0; x < (4 - (3 * infoHdr.width) % 4) % 4; x++)
             fgetc(fd);
     }

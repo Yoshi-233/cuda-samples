@@ -25,20 +25,26 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+// 直通模式对应命令行 -kernel=0 或窗口按键 1。先用这条路径看清输入与输出的对应关系。
+// 与后面的滤波器共用输入纹理、启动布局和打包函数，只取当前像素，不访问周围候选。
 __global__ void Copy(TColor *dst, int imageW, int imageH, cudaTextureObject_t texImage)
 {
     const int ix = blockDim.x * blockIdx.x + threadIdx.x;
     const int iy = blockDim.y * blockIdx.y + threadIdx.y;
     // Add half of a texel to always address exact texel centers
+    // 例如块 (27,27) 的线程 (3,3) 负责 (219,219)，用 (219.5,219.5) 采到该像素中心。
     const float x = (float)ix + 0.5f;
     const float y = (float)iy + 0.5f;
 
+    // 网格向上取整，多余线程不写输出。tex2D 把三个颜色通道转成 0～1 的浮点数，
+    // make_color 再打包到 dst[219×320+219] 即 dst[70299]，对应原图 RGB (167,133,53)。
     if (ix < imageW && iy < imageH) {
         float4 fresult        = tex2D<float4>(texImage, x, y);
         dst[imageW * iy + ix] = make_color(fresult.x, fresult.y, fresult.z, 0);
     }
 }
 
+// 从 runImageFilters 的 case 0 进入。返回主机只表示已发起工作，输出使用时机由调用路径控制。
 extern "C" void cuda_Copy(TColor *d_dst, int imageW, int imageH, cudaTextureObject_t texImage)
 {
     dim3 threads(BLOCKDIM_X, BLOCKDIM_Y);

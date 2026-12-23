@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>imageDenoising · 从图块比较到共享权重</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--bg:#f0f4f8;--ink:#162f45;--muted:#465f75;--line:#c5d2df;
+  --blue:#14599e;--sheet:#e4effe;--green:#006249;--in:#d8f4ea;--red:#a3380f;--out:#ffebdc}
+@media(prefers-color-scheme:dark){
+  :root{--paper:#152738;--bg:#0d1926;--ink:#e4f1fe;--muted:#b2c9da;--line:#39546c;
+    --blue:#94c9ff;--sheet:#1b3a59;--green:#87e2c5;--in:#103d34;--red:#ffb892;--out:#542d22}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1060px;margin:auto;padding:24px 20px}
+header,.line,nav,footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+header,.line,footer{justify-content:space-between}
+header,.small,footer,small{font-size:14px;color:var(--muted)}
+a{color:var(--blue);text-underline-offset:4px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,3vw,30px);letter-spacing:.02em;margin:10px 0 2px}
+h2{font-size:18px}
+code,output,.step,.term,.label,.track b,input{font:600 15px/1.6 Consolas,monospace;font-variant-numeric:tabular-nums}
+button,input{color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:8px}
+button{cursor:pointer;font:inherit;font-size:14px;padding:6px 12px}
+button:hover,button:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+button[aria-pressed=true]{color:var(--paper);background:var(--blue);border-color:var(--blue)}
+nav{margin:16px 0;gap:6px}
+label{font-size:15px}
+input{width:84px;padding:4px 6px;margin-right:5px}
+section{border-radius:16px;padding:16px;background:var(--paper);border:1px solid var(--line);margin:12px 0}
+
+main{max-width:960px}
+h2 span{font-size:14px;color:var(--blue);margin-right:10px}
+p{margin:6px 0}
+a{overflow-wrap:anywhere}
+.intro{display:grid;grid-template-columns:110px 1fr;align-items:center;gap:18px}
+.portrait{position:relative;line-height:0}
+.portrait img{width:100%;border-radius:8px;aspect-ratio:320/408}
+#marker{position:absolute;transform:translate(-50%,-50%);width:12px;height:12px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 2px #002b51;background:#f1742f}
+#source{font-size:14px;color:var(--muted)}
+.pair,.maps,.explain{display:grid;gap:14px;grid-template-columns:1fr 1fr}
+.maps{margin:12px 0}
+.map,.patch{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+.map{margin-top:6px}
+.map button,.patch button{border:0;min-width:0;text-align:center;border-radius:4px;padding:0}
+.map button{padding:7px 0;font:600 13px/1.5 ui-monospace,monospace}
+.map button[aria-pressed=true],.patch button[aria-pressed=true]{box-shadow:inset 0 0 0 2px #fff,0 0 0 2px #cf4c11;position:relative;z-index:1}
+.map button.origin,.patch button.origin{outline:1px dashed currentColor;outline-offset:-4px}
+.patch button.origin{color:white}
+.map button:focus-visible,.patch button:focus-visible{outline:3px solid var(--blue);outline-offset:2px;z-index:2}
+.map button:hover,.patch button:hover{outline:2px solid var(--red);outline-offset:0;z-index:2}
+.focus{padding:8px 11px;border-left:3px solid var(--blue);background:var(--sheet);border-radius:0 8px 8px 0}
+#offset{text-align:center;color:var(--red);font-weight:650}
+#offset span:last-child{white-space:nowrap}
+#showPass{width:auto;accent-color:var(--blue);vertical-align:middle}
+.maps.filtered button[data-pass="false"]{opacity:.34}
+.maps.filtered button[aria-pressed=true]{opacity:1}
+.controls{display:flex;gap:5px;flex-wrap:wrap;margin:9px 0}
+#thread,#weights,#resultTable,#pairText,.caption{font-variant-numeric:tabular-nums}
+.groupHead{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.groupHead strong{font-size:19px}
+.explain{align-items:center;margin:12px 0;grid-template-columns:1.15fr 1fr}
+.patch button{aspect-ratio:1}
+.pair{gap:10px;text-align:center}
+.caption{font-size:14px;margin:4px auto}
+#pairText{font-size:14px}
+.badge{height:1em;width:1em;display:inline-block;border:1px solid #8889;border-radius:3px;vertical-align:-.1em;margin-right:5px}
+table{border-collapse:collapse;width:100%;font-size:14px;text-align:center;font-variant-numeric:tabular-nums}
+th,td{padding:7px 3px;border-bottom:1px solid var(--line)}
+thead th{color:var(--muted)}
+tbody th{text-align:left;font-weight:500}
+tbody tr:last-child{color:var(--green);font-weight:650;background:var(--in)}
+#resultTable{margin:8px 0}
+details{color:var(--muted);font-size:14px;margin:10px 0}
+summary{cursor:pointer;color:var(--blue)}
+footer{margin:12px 0}
+@media(max-width:730px){
+  main{padding:12px}
+  section{padding:12px}
+  .intro{grid-template-columns:82px 1fr;gap:12px}
+  .maps,.explain{grid-template-columns:1fr}
+  .pair{max-width:440px;margin:auto;width:100%}
+  #source{grid-column:1 / -1}
+  .map button{font-size:12px;padding:6px 0}
+  table{font-size:12px}
+  td,th{padding:6px 2px}
+  #inputs{grid-column:1 / -1}
+  button{padding:6px 9px}
+  .caption{font-size:13px}
+}
+@media(max-width:415px){
+  main{padding:10px 7px}
+  section{padding:10px}
+  #resultTable{font-size:11px}
+  .map button{font-size:11px}
+  .intro{gap:8px}
+  .groupHead strong{font-size:17px}
+}
+#nlm2{scroll-margin-top:10px}
+.back,.chooseThread{font-size:14px}
+.chooseThread{padding:5px 10px;border-radius:8px;background:var(--sheet);gap:4px}
+.chooseThread label{white-space:nowrap}
+.chooseThread select{color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:6px;font:inherit;padding:3px 5px}
+#shareMaps .map{grid-template-columns:repeat(8,minmax(0,1fr))}
+#shareMaps button{padding:6px 0}
+#shareMaps .caption{text-align:left}
+#shareMaps button:focus-visible{outline:3px solid var(--blue);outline-offset:1px;z-index:3}
+#sharedStory,#contrast{margin-top:12px}
+#modeTable .badge{margin-right:4px}
+#modeTable td,#modeTable th{white-space:nowrap}
+@media(max-width:500px){
+  #nlm2 h2{font-size:16px}
+  #modeTable{font-size:11px}
+  #modeTable td,#modeTable th{padding:6px 1px}
+  #modeTable .badge{display:block;width:40px;height:10px;margin:0 auto 3px}
+  #shareMaps button{font-size:11px}
+}
+@media(max-width:360px){
+  #modeTable td,#modeTable th{white-space:normal}
+  #modeTable tbody tr:last-child td{font-size:10px}
+  #nlm2 h2{font-size:14px}
+}
+</style>
+</head>
+<body>
+<main>
+<header id="nlm"><strong>CUDA Samples　/　imageDenoising</strong><a href="#nlm2">第 2 讲 · NLM2 共享权重 ↓</a><a href="../../../notes/knowledge.md#一个像素怎样给邻居打分">回到笔记</a></header>
+<h1>颜色相近，周围的图案也相近吗？</h1>
+<p>同一张图、同一个线程、同一组候选像素。KNN 比较两个像素的颜色，NLM 比较两片小图的对应位置。</p>
+<nav id="presets" aria-label="选择输出像素"></nav>
+<section>
+  <div class="intro">
+    <div class="portrait"><img src="data/portrait_noise.bmp" alt="示例的原始带噪图像"><i id="marker"></i></div>
+    <div>
+      <h2><span>01</span>定位一个输出线程</h2>
+      <p id="thread"></p>
+      <p id="source"></p>
+    </div>
+  </div>
+</section>
+<section>
+  <h2><span>02</span>外层循环选哪一个邻居</h2>
+  <p class="small">点任意一个权重，两个窗口会同时选中这个候选。虚线标出原点，橙框表示当前选择。数字越大，候选颜色在平均值中的影响越大。</p>
+  <div class="controls" id="moves" aria-label="常用偏移"></div>
+  <p id="offset"></p>
+  <div class="maps">
+    <div>
+      <div class="groupHead"><strong>KNN · 比较两个像素</strong><small id="ks"></small></div>
+      <div class="map" id="kmap" role="group" aria-label="KNN 权重"></div>
+    </div>
+    <div>
+      <div class="groupHead"><strong>NLM · 比较两个图块</strong><small id="ns"></small></div>
+      <div class="map" id="nmap" role="group" aria-label="NLM 权重"></div>
+    </div>
+  </div>
+  <p class="focus" id="weights" aria-live="polite"></p>
+  <label><input type="checkbox" id="showPass">淡化未过阈值的候选，保留当前选中项</label>
+  <p class="small">所有权重都参与累加。过阈值的数量决定最后的混色比例。表中保留两位小数，判断时使用未舍入的值。</p>
+</section>
+<section>
+  <h2><span>03</span>内层循环比较哪些位置</h2>
+  <p>两张 7×7 图块的中心相差 (j,i)。点其中一个色块，在另一边找到同样的 (m,n)。图像向右为 +x，向上为 +y。</p>
+  <div class="explain">
+    <div class="pair">
+      <div><div class="caption">以输出像素为中心</div><div id="patchA" class="patch" role="group" aria-label="基准图块"></div></div>
+      <div><div class="caption">以候选像素为中心</div><div id="patchB" class="patch" role="group" aria-label="候选图块"></div></div>
+    </div>
+    <div>
+      <div class="controls"><button id="centers">看中心点</button><button id="largest">找差异最大的一对</button></div>
+      <div id="pairText" aria-live="polite"></div>
+    </div>
+  </div>
+  <p class="focus" id="sumNote"></p>
+</section>
+<section>
+  <h2><span>04</span>49 个候选如何写出一个像素</h2>
+  <p>每个候选都贡献一份颜色乘权重。最后除以总权重，再根据过阈值的数量混回原像素。</p>
+  <div id="resultTable"></div>
+  <p id="blendNote" class="focus"></p>
+  <p class="small">默认 lerpC = 0.2。KNN 需要至少 39 项权重大于 0.02，NLM 需要至少 5 项大于 0.10。超过门槛时保留 20% 原色，否则保留 80%。</p>
+</section>
+<section id="nlm2">
+  <div class="line">
+    <h2><span>05</span>NLM2 · 64 个线程怎样共用一张权重表</h2>
+    <a class="back" href="#nlm">回看 KNN 和 NLM ↑</a>
+  </div>
+  <p>先选参考点，再选同块的另一个像素。留意哪些数字没变，哪些颜色跟着移动。最后切到边缘，看看共用权重的代价。</p>
+  <div id="blockCases" class="controls" role="group" aria-label="切换输出示例"></div>
+  <div class="line chooseThread">
+    <p id="blockTitle"></p>
+    <div>
+      <label>线程 x <select id="readX"></select></label>
+      <label>y <select id="readY"></select></label>
+    </div>
+  </div>
+  <div class="controls" id="slotMoves" role="group" aria-label="常用权重下标"></div>
+  <div class="maps" id="shareMaps">
+    <div>
+      <div class="groupHead"><strong>写表 · 每个线程算一项</strong><small id="slotLabel"></small></div>
+      <div id="sharedMap" class="map" role="group" aria-label="共享权重，按图像方向排列"></div>
+      <p class="caption" id="writer"></p>
+    </div>
+    <div>
+      <div class="groupHead"><strong>读表 · 每个线程用整张表</strong><small id="readerLabel"></small></div>
+      <div id="textureMap" class="map" role="group" aria-label="当前线程读取的颜色，格内为红色通道"></div>
+      <p class="caption" id="reader"></p>
+    </div>
+  </div>
+  <p class="small">点任一格切换偏移。橙框标记选中项，虚线标记偏移 (0, 0)。权重只显示两位小数，0.00 也可能有贡献。色块标出红色通道。图中 +y 向上，下标 0 在左下角。</p>
+  <p class="focus" id="sharedStory" aria-live="polite"></p>
+  <details>
+    <summary>为什么写表和读表之间要有 cg::sync(cta)？</summary>
+    <p>同一块的两个 warp 分别写第 0～31 项和第 32～63 项。每个线程随后都要读完 64 项。同步让所有线程写完才能开始读。直到块结束也没有下一轮写表，所以这里一道屏障就够了。</p>
+  </details>
+</section>
+<section id="compareNLM">
+  <h2><span>06</span>把扩大窗口和共用权重分开看</h2>
+  <p id="targetColor"></p>
+  <div id="modeTable"></div>
+  <p class="small">普通 NLM 和 NLM2 的输出取自 T400。中间一列是网页推算的对照实验，仍由每个像素独立算权重。三个方案比较图块时都用 7×7 对 RGB。</p>
+  <p id="contrast" class="focus" aria-live="polite"></p>
+  <details>
+    <summary>窗口有 64 项，为什么仍用 1/49？</summary>
+    <p>源码保留了 INV_NLM_WINDOW_AREA = 1/49。每有一项权重大于 0.10，fCount 就增加 1/49。达到 5 项时，5/49 已大于 0.10，因此保留 20% 原色。fCount 在 NLM2 中可以超过 1。颜色归一化另用权重和。</p>
+  </details>
+  <details>
+    <summary>颜色比较降到原来的 1/49，为什么实测加速约 30 倍？</summary>
+    <p>一个完整块的图块比较从 64×49×49 对 RGB 降到 64×49 对。但后续参与混色的项数从 64×49 增至 64×64，还要读写共享内存并同步。T400 上同一幅 320×408 的图，普通 NLM 和 NLM2 的核函数分别约 15.03 和 0.50 毫秒。结果仅代表本次测量，不含图形显示。</p>
+  </details>
+  <details>
+    <summary>窗口中按 4 和 * 各显示什么？</summary>
+    <p>按 4 选择 NLM2，按 * 切换红蓝诊断图。当前版本的 <a href="imageDenoising_nlm2_kernel.cuh#L213">NLM2diag</a> 每个权重比较 8×8 对像素，正常路径只比较 7×7 对。边缘点 (71, 229) 所在块分别有 3 项和 26 项过阈值。诊断图在这里显示蓝色，正常路径仍保留 20% 原色。<a href="https://github.com/NVIDIA/cuda-samples/pull/495">上游修复提案 #495</a> 只调整诊断图的图块比较范围，学习分支保留原始实现。</p>
+  </details>
+</section>
+<details><summary>数据与复现</summary>
+  <p>本页用随例的 320×408 图像，默认参数为 knnNoise = 0.32 和 nlmNoise = 1.45。在构建目录用 <code>./imageDenoising -kernel=2 -file=out_nlm.ppm</code> 导出 NLM 结果，把 2 换成 1 可运行 KNN，换成 3 可运行 NLM2。请使用不同文件名，避免覆盖参考图。</p>
+  <p>附图按 BMP 正常显示方向定位。此例从文件第一行开始存纹理，内存 y = 0 落在显示图底部。图块取自原始 RGB 字节，网页用双精度重算权重，KNN、NLM 和 NLM2 的输出来自 T400 上的示例核函数。仅扩大窗口一列由网页推算。样本都位于内部，无须处理越界采样。</p>
+</details>
+<footer>
+  <a href="imageDenoisingGL.cpp#L145">选择滤波器</a><a href="imageDenoising.h#L40">窗口参数</a>
+  <a href="imageDenoising.cu#L65">颜色距离</a><a href="imageDenoising_knn_kernel.cuh#L56">KNN</a>
+  <a href="imageDenoising_nlm_kernel.cuh#L55">NLM</a><a href="imageDenoising_nlm_kernel.cuh#L104">最后混色</a>
+  <a href="imageDenoising_nlm2_kernel.cuh#L104">NLM2 写表与同步</a><a href="imageDenoising_nlm2_kernel.cuh#L123">逐项混色</a>
+  <a href="imageDenoisingGL.cpp#L194">交给 GL</a><a href="../../../notes/knowledge.md#64个线程怎样共用一张权重表">第 2 讲笔记</a>
+</footer>
+</main>
+<script>
+'use strict';
+// 每个样点的两层半径都是 3，合起来最多访问中心左右、上下各 6 格。
+// rows 是按显存行号递增的 13×13 RGB，每个像素 6 个十六进制字符，最后两项是实测结果。
+const samples = [
+  {x:219, y:219, rows:[
+    'e6a97dd6cc5bf097a084554ddb8e58ffbcd4a79666ee8f86d3a3cfc6be66e9957edcc5a8ffc9db',
+    'ef9b5de7bb85deddb09f552bb77491dfbaecad735aff8a9bd9c354baa4a7e7c79fd7cfffeadbd9',
+    'f78284e699a4ffc0f49d7640a1854bc5a0aba87d41d4914faaaa7db99a86edab9cffd4b4ffd9ff',
+    'f5d394da8d8be0bdd59f8353887188ffcdd0cb8a9ac39a4a969585bb937bcbdf8b9a9ad4d8d0cc',
+    'f7db95dbb8afffb7a7a28462a5a5c5ccb79ec79794c78e34cc8b7dceb0d0ffe7f5d5c34ee3ccb8',
+    'bf999ea98da3febcaae08f6ca17958e9a7a5a6783aa0814ecfb470bda7b7ede29feab0c0f5dca7',
+    'd2aaa0f2bca2fec593888455b77fb3baa494a78535ac893be5b6a9c3d5c0fff1bee1d1f4f8e5ef',
+    'f2bbb0c39dabf4cc78a78e90707c62fcbab1a7887bd79065d68474e8d48fcab289d6d3cfd2dac8',
+    'dda369dda5c4cd98c3df89b6b26e3dd8c280e17e68ba8d51d8aa99f3c17ec9b89ee4eddbd8b38e',
+    'd6b5a2bad5b0e69f58c4a46f9e884de59a87a78a5cd5736fe4cda1c9c796d7a9d0f4deb6a1c09b',
+    'efb1a5c5d187f8c394d8b2b58d8857db9d51bb8a2eae6a4de3e89cd5afb7b0bda7ffffffbdacc2',
+    'd4afa3ebaf9de3ba81efb4a49d70a2ca9d91be8156946a79d7bbbfd4ae5bd4e6ccfff2f4d0d38c',
+    'd5978ffda790ecaa9be09b999b6b66b69b389e9973ad8a3fe7c4a1c3c5b3bec0a6e8ffb5c7d174'
+  ], knn:[176,136,84], nlm:[182,140,91]},
+  {x:195, y:347, rows:[
+    'fc7170e72b4dc00018df484cc63200db8584d58052e4a36dc55e03bb442cf17869d64139b93f00',
+    'e36d3dc4843da551376b1300ef642fef8b6ac7252ac03123f7b3bcd26164d6633ed5a48ff1a55d',
+    '8c0030992c00e97362ffdb96c37d53a65a18de6722e37489b92d21cc4533f95851ac4428ab422c',
+    'c2ad32cb7d4dff889e5c0007c52a8ea53c32ff7936e54803af1f4b9d4713d2412dffa796c1734e',
+    'c9682cb13f32c42245f27eaca84a30f38668d75152d8946ef58451da7759df4e02a81015df5472',
+    'ab1a4cff97a2fe83937b002bcf5c4cc18843aa2742be434aeb7e42930007ff4184821f03993019',
+    'a3360eab1f0af88050dc5446d9465aab4707ffa576eda463ac6235fda946ff9d7be28a2cffca7f',
+    'b62f39ec8681de545de52164e341339c6f2da90136df4964c05259bc5063b83112ffa367edb036',
+    'c42300e89c7dbf7762955300cc9a76d9934ceb5264d48391f1694ddb6a64dd4e00f0794ccb3c5e',
+    'ad352fbd660be8740ad87019b75b6acd644df290499d6b05d07a6cc86a70ff9869fdbc6d6e0f00',
+    'de3e5193411dee6351873f3bbe3613cc9558d23831a6170fbc5a26ac4531d1483bea5d15a74120',
+    'ffbb9f9b3f2bdf5423f25d8386270dfe8562670027fb75a0ff7c6bd8660fc22975e7465ef6ab9e',
+    'be2c009e1624c5350bc9825d8e1b00c55531d8715ec45e4db90c36ad5675c57434d7574db44918'
+  ], knn:[231,135,99], nlm:[249,157,113]},
+  {x:80, y:160, rows:[
+    '01040051113720382a2800001b181c10000c2a201a150024091c00132d21473d470420091f261a',
+    '221c363f094c211f5c19084b403b62280c102e3525321c680a0b0f172d27260538252029383b00',
+    '211503381617281f193c282748322f203138253823020000380d48220f363b3a1118183b331e3b',
+    '070d0a2b1c28223a42310024002f0019230b2f314036100015062f441e163a2e6b2c1c11160029',
+    '24044f1227001a13221a1a2619000a191b000a0d00000d000d2910280b19553b5a162400002436',
+    '141500211711280e4416281a0d1423000000350d4f3a0f38130f392a090d3d2c44453830001e0f',
+    '2a200310000d0020002c16221d1f001c1d00000f352e11000003181d1f002b000000002b203b4e',
+    '0c110d30120e00000000262018121c070f2235013f001c1d14052809000d12080012001b250b5b',
+    '23155c0000061f0f0d4a1d3607032e201e151214170003000f1e191600190c1c07071200413b13',
+    '03001a000015050b31090b0c0000004f3530191929061c002f2c0d1700350016000000011c1b0f',
+    '0001133d1404000000121e211828112c0e360a130700294300101100220026091b1e221f2f1a04',
+    '0000001e200400090613000027302b070000161b00182500251e09200000190000150a00000921',
+    '240e100007000c01260200000414001f1c002d1426152b000e0c2c0f1b1726090c00030310001d'
+  ], knn:[17,17,32], nlm:[19,18,32]}
+];
+const el=id=>document.getElementById(id);
+const offsets=Array.from({length:49},(_,k)=>[k%7-3,3-Math.floor(k/7)]);
+const index=(j,i)=>(3-i)*7+j+3;
+const rgb=p=>'('+p.join(', ')+')';
+const swatch=p=>'<span class="badge" style="background:rgb'+rgb(p)+'"></span>'+rgb(p);
+const pairDist=(a,b)=>a.reduce((s,c,k)=>s+(c-b[k])**2,0);
+const coords=(x,y)=>'('+x+', '+y+')';
+const rounded=(x,n=4)=>x.toFixed(n);
+const names=['颜色相近的右邻','NLM 仅中心过阈值','平坦区域'];
+const moves=[['右邻',1,0],['上邻',0,1],['中心',0,0],['右上角',3,3]];
+let current,grid,checks,kResult,nResult,candidate;
+function pixel(x,y) {return grid[6+y][6+x];}
+function buttons(group,texts,fn){
+  texts.forEach((caption,k)=>{
+    const b=document.createElement('button');
+    b.type='button';
+    b.textContent=caption;
+    b.onclick=()=>fn(k);
+    el(group).append(b);
+  });
+}
+function mark(group,k){
+  [...el(group).children].forEach((b,t)=>b.setAttribute('aria-pressed',t===k));
+}
+function score([j,i]) {
+  const other=pixel(j,i);
+  const patch=offsets.map(([m,n])=>pairDist(pixel(m,n),pixel(m+j,n+i)));
+  const center=patch[24];
+  const total=patch.reduce((sum,d)=>sum+d,0);
+  const space=(j*j+i*i)/49;
+  const knn=Math.exp(-center/65025/0.32**2-space);
+  const nlm=Math.exp(-total/65025/1.45**2-space);
+  return {j,i,other,patch,center,total,space,knn,nlm};
+}
+function blend(key,limit,cut) {
+  const sum=checks.reduce((s,c)=>s+c[key],0);
+  const count=checks.filter(c=>c[key]>limit).length;
+  const q=count/49>cut ? 0.2 : 0.8;
+  const average=[0,1,2].map(n=>checks.reduce((s,c)=>s+c[key]*c.other[n],0)/sum);
+  const mixed=average.map((x,k)=>x+(pixel(0,0)[k]-x)*q);
+  return {sum,count,q,average,mixed};
+}
+function tint(v,nlm) {
+  const hue=nlm?164:210;
+  return 'hsl('+hue+' 68% '+(96-69*Math.sqrt(v))+'%)';
+}
+function renderMap(container,key) {
+  [...el(container).children].forEach((btn,k)=>{
+    const c=checks[k],w=c[key];
+    btn.classList.toggle('origin',k===24);
+    btn.style.background=tint(w,key==='nlm');
+    btn.style.color=w>0.42?'white':'#071b30';
+    btn.dataset.pass=w>(key==='nlm'?0.10:0.02);
+    btn.textContent=rounded(w,2);
+    btn.title=coords(c.j,c.i)+'　权重 '+rounded(w,7);
+    btn.setAttribute('aria-label',btn.title);
+  });
+}
+function pickExample(n) {
+  current=samples[n];
+  const {x,y}=current;
+  grid=current.rows.map(row=>row.match(/.{6}/g).map(hex=>hex.match(/../g).map(s=>parseInt(s,16))));
+  checks=offsets.map(score);
+  kResult=blend('knn',0.02,0.79);
+  nResult=blend('nlm',0.1,0.1);
+  mark('presets',n);
+  el('marker').style.left=(x+0.5)/320*100+'%';
+  el('marker').style.bottom=(y+0.5)/408*100+'%';
+  el('thread').innerHTML='块 '+coords(x>>3,y>>3)+' 的线程 '+coords(x%8,y%8)+' 负责 <b>'+coords(x,y)+
+    '</b>，原色 '+swatch(pixel(0,0))+'。<br>纹理中心 '+coords(x+.5,y+.5)+'，写入 dst['+(320*y+x)+']。';
+  el('source').textContent='原图 320 × 408，网格 40 × 51，每块 8 × 8。橙点按原图显示方向定位。';
+  renderMap('kmap','knn');
+  renderMap('nmap','nlm');
+  pickCandidate(index(1,0));
+  showResult();
+}
+function pickCandidate(k){
+  candidate=checks[k];
+  const {j,i,other,space,knn,nlm}=candidate;
+  mark('moves',moves.findIndex(([,u,v])=>u===j && v===i));
+  mark('kmap',k);
+  mark('nmap',k);
+  el('offset').innerHTML='(j, i) = '+coords(j,i)+'　候选 '+coords(current.x+j,current.y+i)+' <span>'+swatch(other)+'</span>';
+  el('ks').textContent='当前权重 '+rounded(knn,6);
+  el('ns').textContent='当前权重 '+rounded(nlm,6);
+  el('weights').textContent='空间项都是 '+(i*i+j*j)+' / 49 ≈ '+rounded(space,5)+'。除以各自的权重和后，这个候选在加权均值中占 KNN 的 '+
+    rounded(100*knn/kResult.sum,2)+'% 和 NLM 的 '+rounded(100*nlm/nResult.sum,2)+'%。';
+  for(const side of ['patchA','patchB']){
+    [...el(side).children].forEach((btn,t)=>{
+      const [m,n]=offsets[t];
+      const dx=m+(side==='patchB'?j:0),dy=n+(side==='patchB'?i:0);
+      const color=pixel(dx,dy);
+      btn.classList.toggle('origin',t===24);
+      btn.style.background='rgb'+rgb(color);
+      btn.title=coords(current.x+dx,current.y+dy)+'　RGB '+rgb(color);
+      btn.setAttribute('aria-label',btn.title);
+    });
+  }
+  el('sumNote').textContent='KNN 取中心这一对的差值平方和 '+candidate.center+' / 255² ≈ '+
+    rounded(candidate.center/65025,6)+'。NLM 累加 49 对，得到 '+candidate.total+' / 255² ≈ '+
+    rounded(candidate.total/65025,6)+'。最后参与颜色累加的仍然只有候选中心像素。';
+  biggest();
+}
+function biggest() {
+  pickPair(candidate.patch.indexOf(Math.max(...candidate.patch)));
+}
+function pickPair(t){
+  mark('patchA',t);
+  mark('patchB',t);
+  const {x,y}=current,{j,i,patch}=candidate;
+  const [m,n]=offsets[t];
+  const a=pixel(m,n),b=pixel(m+j,n+i);
+  const diff=b.map((v,u)=>v-a[u]);
+  el('pairText').innerHTML='<p>内层偏移 (m, n) = '+coords(m,n)+'</p>'+
+    '<p>基准 '+coords(x+m,y+n)+' '+swatch(a)+'<br>候选 '+coords(x+j+m,y+i+n)+' '+swatch(b)+'</p>'+
+    '<p>RGB 差值 '+rgb(diff)+'，平方和 <b>'+patch[t]+'</b>。'+
+    (t===24?'两个方法都用到这一对。':'这一对只参与 NLM 的图块比较。')+'</p>';
+}
+function showResult() {
+  const row=(title,a,b)=>'<tr><th scope="row">'+title+'</th><td>'+a+'</td><td>'+b+'</td></tr>';
+  const format=p=>p.map(x=>rounded(x,1)).join(' / ');
+  const k=kResult,n=nResult;
+  el('resultTable').innerHTML='<table><thead><tr><th>统计量</th><th>KNN</th><th>NLM</th></tr></thead><tbody>'+
+    row('权重和',rounded(k.sum),rounded(n.sum))+
+    row('过阈值',k.count+' / 49',n.count+' / 49')+
+    row('保留原色',k.q*100+'%',n.q*100+'%')+
+    row('均值 RGB',format(k.average),format(n.average))+
+    row('GPU 输出',swatch(current.knn),swatch(current.nlm))+'</tbody></table>';
+  el('blendNote').textContent='以 NLM 红色通道为例，'+rounded(n.average[0],3)+' × '+rounded(1-n.q,1)+' + '+
+    pixel(0,0)[0]+' × '+n.q+' ≈ '+rounded(n.mixed[0],3)+'，写入整数 '+current.nlm[0]+'。';
+}
+buttons('presets',samples.map((v,k)=>names[k]+' '+coords(v.x,v.y)),pickExample);
+buttons('moves',moves.map(v=>v[0]),k=>pickCandidate(index(moves[k][1],moves[k][2])));
+for(const id of ['kmap','nmap'])buttons(id,offsets.map(()=>''),pickCandidate);
+for(const id of ['patchA','patchB'])buttons(id,offsets.map(()=>''),pickPair);
+el('centers').onclick=()=>pickPair(24);
+el('largest').onclick=biggest;
+el('showPass').onchange=e=>document.querySelector('.maps').classList.toggle('filtered',e.target.checked);
+pickExample(0);
+
+// 第二讲使用独立的样点。两个块都保存原图 RGB 和两个原核函数的输出。
+// 8×8 个输出需要的输入在两侧各扩展 6 格，正方向再留一格，合计 21×21。
+{
+const blocks = [
+  {
+    'x': 216,
+    'y': 216,
+    'source': [
+      'c19586e7b867ecaf82ecc9b2ffcebc7d3820ae5836caaa64dbb8d3b49780db9670cfa8b5ceb16bfdc2acd4c8aaeee5c6dfcca1edbbb5e0e9feeaffffdadcde',
+      'dac0a1eaad99d2a093fe8786e4c990826b189a313ab86e42cbc4a3a6a427e992acd28f5edbb685d8a599ffccd7fde1c1bab583b8996fe7efc4f8e2d8ffd4c9',
+      'daa64ae2a14ce5d776a39c6de9c8bcca7548b35452ae9055e7becba09653b59e2ecab991e4b9b8baa580cfc2b2f7dcead9d2b2b6b87bffece5edf0e7ffe0d7',
+      'e3b479eba37bffbb6be6a97dd6cc5bf097a084554ddb8e58ffbcd4a79666ee8f86d3a3cfc6be66e9957edcc5a8ffc9dbd1c7b3d0cc8fffcabaf0eafdffeeff',
+      'd2884df1bf75dcb281ef9b5de7bb85deddb09f552bb77491dfbaecad735aff8a9bd9c354baa4a7e7c79fd7cfffeadbd9c5b6a2dcb59cf4fa8ef8fff7cce0ee',
+      'cdb375cc967fd6b38ff78284e699a4ffc0f49d7640a1854bc5a0aba87d41d4914faaaa7db99a86edab9cffd4b4ffd9ffc4ae9cd8d7d1e0f8d4fffff5d6d3b2',
+      'e9b8acc5a67ed2cf94f5d394da8d8be0bdd59f8353887188ffcdd0cb8a9ac39a4a969585bb937bcbdf8b9a9ad4d8d0ccd2cd89f8a4a8ffe3fffffde5c2c9cf',
+      'daab84c093b6ea96acf7db95dbb8afffb7a7a28462a5a5c5ccb79ec79794c78e34cc8b7dceb0d0ffe7f5d5c34ee3ccb8cdc0a1fdcbf7f4fffdfffcf4d1b0a5',
+      'eec3bae7baaae7b86dbf999ea98da3febcaae08f6ca17958e9a7a5a6783aa0814ecfb470bda7b7ede29feab0c0f5dca7b9af92e6e3aeedf9e8ecf3f9dbb2af',
+      'dfad8affce82fbc18fd2aaa0f2bca2fec593888455b77fb3baa494a78535ac893be5b6a9c3d5c0fff1bee1d1f4f8e5efd5b6aee7aaeff6ffd6ede4bb7597c9',
+      'c79f92ba9d94e4cd88f2bbb0c39dabf4cc78a78e90707c62fcbab1a7887bd79065d68474e8d48fcab289d6d3cfd2dac89fb6c9ffd6b1fff4fff3c2b07f9f99',
+      'fabd99eaa6e2d7a494dda369dda5c4cd98c3df89b6b26e3dd8c280e17e68ba8d51d8aa99f3c17ec9b89ee4eddbd8b38eefb2e3ffdaf7ffffe7e0f2ad629698',
+      'dfa7a9d09897f5b5b4d6b5a2bad5b0e69f58c4a46f9e884de59a87a78a5cd5736fe4cda1c9c796d7a9d0f4deb6a1c09be8d0c4f0e59afbc7ffbbb790408976',
+      'eca0a9cc94a1dda975efb1a5c5d187f8c394d8b2b58d8857db9d51bb8a2eae6a4de3e89cd5afb7b0bda7ffffffbdacc2e5dac4fffff3faffff869c8482969f',
+      'e6afbaebcb9eeeb65ed4afa3ebaf9de3ba81efb4a49d70a2ca9d91be8156946a79d7bbbfd4ae5bd4e6ccfff2f4d0d38cc9e4a7ffeccfffdbd8655a4da69caf',
+      'eb8c74f1a5a3d8a1b1d5978ffda790ecaa9be09b999b6b66b69b389e9973ad8a3fe7c4a1c3c5b3bec0a6e8ffb5c7d174ffedfdfffed7f7ecdf64775862ab85',
+      'ffa1c1fcbaadf9bab8c1ba65b1b272ffc9b6f8d1d6a97268b79d8aac7e66c3ac72e5b4c8f49b99ebd9ecf0e0c2c4ccbeffede2ffecf4bdd6ab82b1567e60c7',
+      'f2ad52d9a378ffc0a7e8b9baeeb585d7b0a6d8bc989d515fd2969db48865cd9192ceb9bdc9daccebd1ffc5b87aced5a9ffffc7d8dfe8b1b1827f9bbb597db1',
+      'c5c1a9f9cbade29b90fd98a3c4ae6ee3bc7bf7b893732e38bb8279ba7e42c98b56b4af8ad5b999e7ffb8d3acd2ffebafffd2ffffe5cb96c3a23794712f607f',
+      'd4a59ef8b59de69d8ae5a6b6f3b0cce0c0d6ccb59f5f3d509f9957b98f2eb28b2fd0919afbe9e4ebf5f4d9c4c4cfd2e4fffaeaf0d8e5a09583857bb37370ad',
+      'ffc7c2db9984d79c6df0a57bcdb98fffdef6bda683784920ba9257ad822cb2891dc3b4a3f9ffbaf2f1d5c1c4a2f6d3c1ece2eedbf1cc58756b4f6e86798e98'
+    ],
+    'nlm': [
+      'b18a65a68285e5b8b4bf8c7dc59864b5a189c8a68fd5c99e',
+      'b48e6faf979dd0ae9cbe907bc49359cb9d85d0b2aee6cec3',
+      'cf947bae8772daa699b4865ab48f61cdab80cbb0a4e0cca3',
+      'b19375b88b92c9a38eb68c5bba925dd7ad96cdc2a7e3d0ad',
+      'bd9989a18d74dfa991b68e70cb956ed4a086ddc59ad3bc9d',
+      'd09896b88768d2ab7fca8b6abf9267d4ae94debd91d0bca4',
+      'c9a181b3906dd49c7fb79068c88b73d7ba96d0bf98d2b9b5',
+      'd3a89aae9070d09d6cbf915cbb8869d8c396d3b4a1c7bfa9'
+    ],
+    'nlm2': [
+      'b28b6aaa8785deb0a9c18e80c59967baa28bc6a58ed6c99b',
+      'b58d72b3979acda995c1937dc4955dcca088cdb1abe6cebf',
+      'ca9377b08972d6a393b5895eb69064ceae84c9b0a4e0cca3',
+      'ae9172b78c8fc7a28ab78e5cba935fd8b099ccc0a8e4d1ae',
+      'bb9688a08b74dda890b78f72c9946fd5a289d9c297d3bd9f',
+      'cf9494b68463d0aa7cca8c6bbe9368d6b195dcbc8fd0bea5',
+      'c89f80b08e6ad39d7fb89169c78b74dabd9ad0be99d5bbba',
+      'd1a599ab8d6dd09c6dbf915ebb886cd9c69ad3b6a5c8c1ae'
+    ]
+  },
+  {
+    'x': 64,
+    'y': 224,
+    'source': [
+      '368416ceb92e081d2d7c643f8e9b7a6461427b83831a260a091800132d0f0015007a7d5188820098a153a9bc5fbe2a795c0008ca47235c1100b416409e3600',
+      '75803796ca21232d2d738934817c275d602d474e5e30541e2c424c302c4c04251e0f264d8e863879a63797b93bb89663a0280be32f477e2d35b00c50e04343',
+      '747628b3cd2a262b66a7932b7a952a59473c2a344d66463a0a1e021b4a00024b270b03003e3448a2810eae766e7a9958b75f68780a286c1d2a6f337ddf5924',
+      '867d38b7cb130b1700a4b234487700472840002211365615240a23152600264f52332b00110031154c00815c6c7173704674017b2037891a2a430633b03432',
+      '587b2e8f8b960f0633978b1b64754e304a4a01110e254f15383a6125261c253d1b4041001612200b100774811e5e6f26494e2d4e61003d371d741a558f3b4b',
+      '848c7b597d57000a008f6d5f767a561a464e00051e442a735c6650001d002b4e001d18403f58560224001a293852823f5f3543143200494b307427323e1419',
+      '002b00183c10514b2c44340028364c1d48491124151b350b19492b4a412c24671e223a4b06444100473a2d34183324434f8040447300021547044300371600',
+      '0d22201c1e132237244e514239562e02270012191a174b102f57115251102e5e1e0f2e2f00122727472731412b0a352b482b1557690f31442a323d27423b44',
+      '2f2b1d15311b0027001926082210352d48461d5516002a1830503b2b472a4c384e32352c002422002e0023344c4b48672f23160b303f11383134355c133732',
+      '111518213603142039004f3419130000170000124217327c03194c00221a1133520632000016001e170e00070000140d21033d0000000011193a1e5b003370',
+      '1b35130a402d0012001424061b1f4b001b0e0f28250024202c29291c0f0b001f330021140008000d0015be9b1affff78f57d4964443c2b170008001e1a110a',
+      '170438002413450900090000273100000207231f0d130a12002100230f0900182317000a090c00ffb565e7e143a68420852c00ffe6a0001500061500251010',
+      '0018201f2937082a4e000829251905001e00000c00111837002200190f08002108110d17965535ffd67ef6b7724b0c17461200f0ff6f82635f000b00000b00',
+      '3d551f223a35001900010c2422182208100e0c31431c115d060a3b0d1901333348caaf6ed9de58db775b42373b360043c78544e8ff729e8184010017000a19',
+      '24161a3c10242e1700ffc8a80812001f201700153a04280814130000000a798f626b5a295e672c8e4e0e603c4f5d2b15a5600dc0d200a75d470e00050a093f',
+      '5a0e31170e001d0016211c16d482db2a390000270000061a000000082d00fada7467221f5e4416ffc39465480d812368af4860ffc8355c5a0000000000034b',
+      'b643397266951500393a00460006054a484c262528000600211362ffe7b9ffb24d4e14004b180ccd746afeb988b36c3ee38c53e78500713b0b0b1a00032300',
+      '7c31439e80483c3100af7d7b4b0e202c42278a7b40502f4c5c662effeb67ef623a7c4246774f0c9b3a73801b3ad0b91cfcb255ce6f48eeab921700000b1829',
+      '2a0c00934d405a0a2edd81848a311a2d002f483a0e3a0f00ffc259f3c61fb77f28660503e58530df9b624900458c4b17b8923acebe45d7a4382a253f000509',
+      '4f432d8540597f3c748b5d41ce92444016132c131c755d01ffec69ffff3c5d052a232400eca73bf9aa2caa4b493d0738d88a00edb81addc90194ae45203111',
+      '2f2924251f33965c8b16002bc39a4c52234703221bffff94ffffadfbd47b691c214c0b3ca35316ffd590cd9c1b7c2f00b35e13e39107edb63bffbf7564104e'
+    ],
+    'nlm': [
+      '1c2f211f371f203f292f3d2a244a26233b33193e31174230',
+      '1a2b241c3c222442222f41232647271d362d122529264527',
+      '1b3a21133021213c2d223b2b2d3537243229022421012d02',
+      '10252c172f3c122a30132c26162d360b2b0f0016011d170e',
+      '1127210f26231b2826181e1d0720250020130008000d0014',
+      '18211a131b1f0c211616191401182116010a090c00fdb364',
+      '010e03111a2c012103170f09002008110d17955535fed57d',
+      '0c2f401a1157060b370c1801323246c9ae6dd8dd57da765a'
+    ],
+    'nlm2': [
+      '2434272136221e3b262e3b24284922283e311e3f2f1b402e',
+      '1f2e241d3c2023411f3042202847251f392b182e29223d26',
+      '1d3c20143021223e2e223d2b2c383623362b132f2513311b',
+      '102629172f3d122a31122c26173135132f1b0f25171a261b',
+      '1327200f26211a272418211d0e24260e241a101b1320211d',
+      '171f19131a1b0b2017151b190c1c1e1517141e21157c643a',
+      '0e1815101b25081c161017170d1c151f211b634b2d9b8249',
+      '1b272e15192f0b1523101914292a2a6e633d918540a17044'
+    ]
+  }
+];
+const decode=rows=>rows.map(row=>row.match(/.{6}/g).map(h=>h.match(/../g).map(c=>parseInt(c,16))));
+for(const b of blocks){
+  b.source=decode(b.source);
+  b.nlm=decode(b.nlm);
+  b.nlm2=decode(b.nlm2);
+}
+const cases=[
+  ['参考点 (219, 219)',0,3,3],
+  ['同块 (216, 216)',0,0,0],
+  ['边缘 (71, 229)',1,7,5],
+  ['边缘所在块的参考点 (67, 227)',1,3,3]
+];
+const slots=[['右邻 · 28',28],['自身 · 27',27],['右上角 · 63',63]];
+// 数组按 CUDA 的下标顺序保存。屏幕上 y 轴向上，所以顶部先画第 7 行。
+const indices=Array.from({length:64},(_,k)=>k);
+const order=indices.map(k=>(7-Math.floor(k/8))*8+k%8);
+const shift=k=>[k%8-3,Math.floor(k/8)-3];
+let blockID,block,slot=28;
+const sampleAt=(x,y)=>block.source[y+6][x+6];
+function makeWeights(tx,ty){
+  return indices.map(k=>{
+    const [j,i]=shift(k);
+    const distance=offsets.reduce((sum,[m,n])=>
+      sum+pairDist(sampleAt(tx+m,ty+n),sampleAt(tx+j+m,ty+i+n)),0);
+    return Math.exp(-distance/65025/1.45**2-(j*j+i*i)/49);
+  });
+}
+function evaluate(tx,ty,weights,side){
+  const color=[0,0,0];
+  let sum=0,count=0;
+  for(const k of indices) {
+    const [j,i]=shift(k);
+    if(side===7 && (j===4 || i===4))continue;
+    const w=weights[k],p=sampleAt(tx+j,ty+i);
+    sum+=w;
+    if(w>0.10)count++;
+    for(let c=0;c<3;c++)color[c]+=w*p[c];
+  }
+  const q=count/49>0.10?0.2:0.8;
+  const out=color.map((v,c)=>Math.trunc(v/sum*(1-q)+q*sampleAt(tx,ty)[c]));
+  return {sum,count,q,out};
+}
+function refreshBlock(){
+  const tx=+el('readX').value,ty=+el('readY').value;
+  const x=block.x+tx,y=block.y+ty;
+  const [j,i]=shift(slot);
+  const u=block.x+3,v=block.y+3;
+  const shared=block.table, own=makeWeights(tx,ty);
+  const orig=evaluate(tx,ty,own,7), wide=evaluate(tx,ty,own,8), quick=evaluate(tx,ty,shared,8);
+  mark('blockCases',cases.findIndex(([,id,a,b])=>id===blockID && a===tx && b===ty));
+  mark('slotMoves',slots.findIndex(([,s])=>s===slot));
+  el('blockTitle').textContent='块 '+coords(block.x/8,block.y/8)+'　参考点 '+coords(u,v)+'　输出 '+coords(x,y);
+  el('slotLabel').textContent='fWeights['+slot+']';
+  el('readerLabel').textContent='偏移 '+coords(j,i);
+  for(const [t,k] of order.entries()){
+    const [a,b]=shift(k),w=shared[k],p=sampleAt(tx+a,ty+b);
+    const left=el('sharedMap').children[t],right=el('textureMap').children[t];
+    left.textContent=rounded(w,2);
+    left.style.background=tint(w,true);
+    left.style.color=w>0.42?'white':'#071b30';
+    left.title='线程 '+coords(a+3,b+3)+' 写 fWeights['+k+'] = '+rounded(w,7);
+    right.textContent=p[0];
+    right.style.background='rgb'+rgb(p);
+    right.style.color=0.299*p[0]+0.587*p[1]+0.114*p[2]>137?'#071b30':'white';
+    right.title='偏移 '+coords(a,b)+' 读取 '+coords(x+a,y+b)+'　RGB '+rgb(p);
+    for(const btn of [left,right]){
+      btn.classList.toggle('origin',k===27);
+      btn.setAttribute('aria-pressed',k===slot);
+      btn.setAttribute('aria-label',btn.title);
+    }
+  }
+  el('writer').textContent='warp '+Math.floor(slot/32)+' 的线程 '+coords(j+3,i+3)+' 比较以 '+coords(u,v)+' 和 '+
+    coords(u+j,v+i)+' 为中心的两个图块，写入权重 '+rounded(shared[slot],6)+'。';
+  const p=sampleAt(tx+j,ty+i);
+  el('reader').innerHTML='线程 '+coords(tx,ty)+' 从 '+coords(x,y)+' 走到 '+coords(x+j,y+i)+'，读取 '+swatch(p)+'。';
+  el('sharedStory').textContent='同步后，全块都用第 '+slot+' 号权重 '+rounded(shared[slot],6)+' 乘各自偏移 '+
+    coords(j,i)+' 处的颜色。当前线程给红色累加值贡献 '+p[0]+' × '+rounded(shared[slot],6)+' ≈ '+
+    rounded(p[0]*shared[slot],3)+'（按 0～255 计），再和其他项一起除以权重和 '+rounded(quick.sum)+'。';
+  el('targetColor').innerHTML='输入 '+coords(x,y)+' 的颜色为 '+swatch(sampleAt(tx,ty))+'，最终写入 <b>dst['+(320*y+x)+']</b>。';
+  const row=(label,...values)=>'<tr><th scope="row">'+label+'</th>'+values.map(value=>'<td>'+value+'</td>').join('')+'</tr>';
+  const stats=[orig,wide,quick];
+  const originalWeight=(j===4 || i===4)?'范围外':rounded(own[slot],6);
+  el('modeTable').innerHTML='<table><thead><tr><th>方案</th><th>普通 NLM</th><th>仅扩大窗口</th><th>NLM2</th></tr></thead><tbody>'+
+    row('权重来源','自己算 49 项','自己算 64 项','共用 64 项')+
+    row('所选权重',originalWeight,rounded(own[slot],6),rounded(shared[slot],6))+
+    row('权重和',...stats.map(r=>rounded(r.sum)))+
+    row('大于 0.10',...stats.map(r=>r.count+' 项'))+
+    row('保留原色',...stats.map(r=>r.q*100+'%'))+
+    row('输出 RGB',...[block.nlm[ty][tx],wide.out,block.nlm2[ty][tx]].map(p=>swatch(p).replaceAll(', ',',')))+'</tbody></table>';
+  const delta=block.nlm2[ty][tx][0]-block.nlm[ty][tx][0];
+  el('contrast').textContent=(tx===3 && ty===3
+    ?'当前像素就是参考点。自己计算 64 项和读共享表得到相同的权重。与普通 NLM 相比，多出的 15 个候选也参与了混色。'
+    :'对照中间列和右列，窗口都是 8×8。换成参考点的权重后，过阈值的项数从 '+wide.count+' 变为 '+quick.count+'，保留原色的比例'+
+      (wide.q===quick.q?'仍为 '+quick.q*100+'%。':'从 '+wide.q*100+'% 变为 '+quick.q*100+'%。'))+
+    '与普通 NLM 相比，NLM2 的红色通道'+(delta===0?'不变。':(delta>0?'增加 ':'减少 ')+Math.abs(delta)+'。');
+}
+function setCase(k){
+  const [,id,tx,ty]=cases[k];
+  blockID=id;
+  block=blocks[id];
+  if(!block.table)block.table=makeWeights(3,3);
+  el('readX').value=tx;
+  el('readY').value=ty;
+  refreshBlock();
+}
+function selectSlot(k){slot=k;refreshBlock();}
+for(const id of ['readX','readY']){
+  for(let n=0;n<8;n++)el(id).add(new Option(n,n));
+  el(id).onchange=refreshBlock;
+}
+buttons('blockCases',cases.map(c=>c[0]),setCase);
+buttons('slotMoves',slots.map(s=>s[0]),k=>selectSlot(slots[k][1]));
+for(const id of ['sharedMap','textureMap'])buttons(id,order.map(()=>''),k=>selectSlot(order[k]));
+setCase(0);
+}
+</script>
+</body>
+</html>
