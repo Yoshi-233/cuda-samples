@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>同一张 CUDA 图为什么能算出不同的和？ · simpleCudaGraphs</title>
+<style>
+:root{--ink:#122e39;--muted:#47606a;--accent:#006759;--paper:#fafbf9;--line:#c6d6d4;--pale:#e0f4ed;--focus:#a13b08}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+main{max-width:1060px;margin:auto;padding:30px 20px 60px}
+h1,h2,p,ol{margin:0}
+h1{font-size:clamp(1.58rem,4vw,2.3rem);line-height:1.3;margin:10px 0}
+h2{font-size:1.18rem;margin-bottom:10px}
+small,header strong{letter-spacing:.08em;color:var(--accent);font-size:.85rem;font-weight:700}
+a{color:#115583;text-underline-offset:.22em}
+nav,.bar,.runs{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+nav,footer,.muted{color:var(--muted);font-size:.92rem}
+nav{margin-top:12px}
+section{border-top:1px solid var(--line);margin-top:22px;padding-top:16px}
+button{cursor:pointer;font:inherit;font-weight:600;border:1px solid #afc6c1;border-radius:9px;padding:7px 12px;background:white;color:var(--ink);min-height:44px}
+button:focus-visible,a:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+button:hover{border-color:var(--accent);background:var(--pale)}
+button[aria-pressed=true]{background:var(--accent);color:white;border-color:var(--accent)}
+.runs{margin-top:9px}
+.runs span{display:flex;gap:4px;align-items:center}
+.runs button{min-width:45px;padding:5px 9px}
+#chain{display:grid;grid-template-columns:repeat(5,1fr);gap:24px;padding:0;margin:18px 0 14px;list-style:none}
+#chain li{position:relative;min-width:0}
+#chain li+li:before{content:"→";position:absolute;right:100%;width:24px;top:50%;transform:translateY(-50%);text-align:center;font-size:1.1rem;color:var(--accent);font-weight:700}
+#chain button{display:grid;gap:3px;align-content:start;text-align:left;width:100%;height:100%;padding:11px}
+#chain i,#chain span{font-weight:500;font-style:normal;font-size:.86rem}
+#chain button[aria-pressed=true] i{color:#d9fff6}
+#chain b{font-family:ui-monospace,monospace;font-size:.98rem}
+.box{padding:14px 16px;background:white;border:1px solid var(--line);border-radius:10px}
+#summary{border-left:4px solid var(--accent);background:var(--pale);padding:12px 15px;margin-top:15px}
+.box p,.muted{margin-top:6px}
+#code,#manualCode{background:#15343c;color:#f0fcf9;font: .94rem/1.6 ui-monospace,monospace;white-space:pre-wrap;padding:10px 12px;border-radius:7px;margin:12px 0 0}
+#manual .bar{margin:12px 0}
+#cursor{accent-color:var(--accent);flex:1 1 10em;max-width:26em}
+#manual button:disabled{opacity:.5;cursor:default}
+#manualWarning{color:var(--focus)}
+#variant{max-width:100%;padding:8px;font:inherit;color:var(--ink);background:white;border:1px solid #93b2ac;border-radius:8px}
+#wiring{overflow-x:auto}
+#wires{width:100%;min-width:660px;display:block}
+#manualPath{color:var(--accent);font: .95rem/1.6 system-ui,"Microsoft YaHei",sans-serif}
+#manual :focus-visible{outline:3px solid var(--focus);outline-offset:1px}
+#numbers{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:10px 0}
+#numbers div{border-top:2px solid var(--accent);padding:9px 0}
+#numbers strong{display:block;font-size:1.3rem}
+footer{margin-top:20px}
+@media(max-width:760px){
+  main{padding:18px 14px 40px}
+  #chain{grid-template-columns:1fr;gap:19px}
+  #chain button{grid-template-columns:1fr 1.2fr 1fr;align-items:center;padding:7px 10px}
+  #chain li+li:before{content:"↓";right:calc(50% - 12px);height:19px;top:-19px;line-height:19px;transform:none}
+  #numbers{grid-template-columns:1fr;gap:3px}
+  #numbers div{display:flex;justify-content:space-between;flex-wrap:wrap;align-items:center;gap:8px}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<strong>CUDA 03　/　simpleCudaGraphs　·　流捕获与显式建图</strong>
+<h1>同一张图为什么能算出不同的和？</h1>
+<p>先选「捕获」和「实例化」，再点第 1 次、第 2 次启动。观察两个地方，哪些地址一直沿用，哪些数值每次重算。</p>
+<nav><a href="#manual">跳到手动建图演示 ↓</a><a href="simpleCudaGraphs_capture.cu#L55">simpleCudaGraphs_capture.cu</a>
+<a href="simpleCudaGraphs_explicit.cu#L97">simpleCudaGraphs_explicit.cu</a>
+<a href="simpleCudaGraphs.cuh#L57">simpleCudaGraphs.cuh</a>
+<a href="../../../notes/knowledge.md#同一张图为什么能算出不同的和">课堂笔记</a></nav>
+</header>
+<section id="steps">
+<h2>一条流负责记录，另一条流负责提交</h2>
+<div class="bar" id="build" role="group" aria-label="准备阶段">
+<button>① 捕获 · stream1</button><button>② 实例化 · graphExec</button>
+</div>
+<div class="runs" id="runs" role="group" aria-label="回放一次已完成的启动">
+<b>③ 启动 · streamForGraph</b>
+<span>原图 <button>1</button><button>2</button><button>3</button></span>
+<span>克隆图 <button>4</button><button>5</button><button>6</button></span>
+</div>
+<div id="summary" aria-live="polite"></div>
+<p class="muted">下面五个节点和四条依赖来自本机导出的 CUDA 图。点击节点可看对应代码和读写。箭头表示完成依赖，不表示耗时。</p>
+<ol id="chain" aria-label="五个节点">
+<li><button><i>01 · CPU → GPU</i><b>H2D</b><span>64 MiB 输入</span></button></li>
+<li><button><i>02 · GPU</i><b>reduce</b><span>512 个块</span></button></li>
+<li><button><i>03 · GPU</i><b>reduceFinal</b><span>1 个块</span></button></li>
+<li><button><i>04 · GPU → CPU</i><b>D2H</b><span>8 字节结果</span></button></li>
+<li><button><i>05 · CPU</i><b>callback</b><span>打印并清零</span></button></li>
+</ol>
+<div class="box" aria-live="polite">
+<strong id="caption"></strong>
+<p id="explain"></p>
+<pre id="code"></pre>
+<nav id="refs" aria-label="对应源码"></nav>
+</div>
+</section>
+<section id="manual">
+<h2>手动建图时，clear() 清掉了什么？</h2>
+<p>演示定位在刚创建 B 的位置。点两次「下一步」，比较 CPU 上的列表和图里的箭头。再切换清空策略，观察添加 C 时的变化。</p>
+<div class="bar"><label for="variant">建图方式</label>
+<select id="variant">
+<option value="normal">原例 · 每次清空</option>
+<option value="first">只跳过第一次 clear()</option>
+<option value="all">跳过全部三次 clear()</option>
+<option value="omit">漏掉 A → B 的依赖</option>
+</select><span class="muted">点「看完整图」比较最终边数</span></div>
+<div class="bar">
+<button id="firstStep">从空图开始</button><button id="prevStep">上一步</button>
+<input id="cursor" type="range" min="0" max="12" step="1" value="3" aria-label="选择手动建图步骤">
+<button id="nextStep">下一步</button><button id="lastStep">看完整图</button>
+</div>
+<div class="box" aria-live="polite">
+<strong id="manualTitle"></strong>
+<pre id="manualCode"></pre>
+<p>CPU 临时列表　<code id="deps"></code></p>
+<p id="edgeCount"></p>
+<div id="wiring" tabindex="0" aria-label="依赖图，可横向滚动">
+<svg id="wires" viewBox="0 0 900 194" role="img">
+<defs>
+<marker id="direct" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#006759"/></marker>
+<marker id="indirect" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#a13b08"/></marker>
+</defs>
+<g id="wiresContent"></g>
+</svg>
+</div>
+<p id="manualPath"></p>
+<p id="manualNote"></p>
+<nav><a id="manualLine">查看源码</a><a href="simpleCudaGraphs_explicit.cu#L218">实例化</a><a href="simpleCudaGraphs_explicit.cu#L235">提交执行</a></nav>
+</div>
+<p id="manualWarning" role="status"></p>
+<p class="muted">这里只建图，尚未启动任务。原例和漏边版的 13 个步骤已在 T400 临时副本中查过节点、边和起点，漏边版未启动。两种跳过 clear() 的情况按列表操作推演。字母代表句柄，代码框省略参数结构体的赋值。</p>
+</section>
+<section id="thread">
+<h2>跟着第 1 块的 5 号线程算一遍</h2>
+<p>下标从 0 开始。线程的全局编号为 1 × 512 + 5 = 517。全网格有 512 × 512 = 262,144 个线程，它每隔这么多个元素读一次。</p>
+<div id="numbers" aria-live="polite">
+<div>线程 5 的局部和<strong id="local"></strong></div>
+<div>outputVec_d[1]<strong id="part"></strong></div>
+<div>CPU 回调打印<strong id="result"></strong></div>
+</div>
+<p id="math"></p>
+<nav><a href="simpleCudaGraphs.cuh#L89">线程编号与步长</a>
+<a href="simpleCudaGraphs.cuh#L100">块内求和</a>
+<a href="simpleCudaGraphs.cuh#L123">最后 512 项</a></nav>
+</section>
+<section>
+<h2>为什么每轮还要同步？</h2>
+<p>CPU 调用 cudaGraphLaunch 后可以继续执行。若马上重新填写 inputVec_h，就可能覆盖还没拷完的这一轮输入。示例让 CPU 等到本轮整条流完成，包含回调，才开始下一轮。图内四条边只约束五个节点，管不到图外的 CPU 循环。</p>
+<nav><a href="simpleCudaGraphs_capture.cu#L132">原图的循环</a><a href="simpleCudaGraphs_capture.cu#L146">克隆图的循环</a><a href="simpleCudaGraphs_capture.cu#L154">销毁与释放</a></nav>
+</section>
+<footer>这是离线回放。T400 上的临时副本在同一地址先填 0 建图，六次启动前依次全填 1～6，验证了块和与回调结果。线程局部和由代码推算。原版 <a href="simpleCudaGraphs.cuh#L71">init_input</a> 填伪随机数，首次实测总和为 0.996214。</footer>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const fmt=n=>n.toLocaleString("en-US");
+const buttons=s=>Array.from(document.querySelectorAll(s));
+const phases=buttons("#build button, #runs button"), nodes=buttons("#chain button");
+let step=0,node=0;
+const parts=[
+  ["沿用输入的地址和长度","cudaMemcpyAsync(inputVec_d, inputVec_h, sizeof(float) * inputSize, cudaMemcpyDefault, stream1);",80,
+   "此节点将从同一块 CPU 锁页内存读取 16,777,216 个 float。cudaMemcpyDefault 让运行时根据指针判断拷贝方向。",188,"分配输入"],
+  ["每个块写一个部分和","reduce<<<numOfBlocks, THREADS_PER_BLOCK, 0, stream1>>>(inputVec_d, outputVec_d, inputSize, numOfBlocks);",84,
+   "每个线程先累加 64 项。CUB 将块内 512 个局部和合并，块内 0 号线程把结果写到 outputVec_d[blockIdx.x]。",81,"reduce"],
+  ["把 512 项合成一项","reduceFinal<<<1, THREADS_PER_BLOCK, 0, stream1>>>(outputVec_d, result_d, numOfBlocks);",87,
+   "一个块的 512 个线程各读一个部分和。这里的 1 号线程读本轮第一层第 1 块写入的 outputVec_d[1]，0 号线程写总和。",111,"reduceFinal"],
+  ["只取回一个 double","cudaMemcpyAsync(&result_h, result_d, sizeof(double), cudaMemcpyDefault, stream1);",89,
+   "上一节点完成后才从 result_d 拷回一个 double。CPU 变量 result_h 在回调返回之前必须仍然有效。",67,"主机结果变量"],
+  ["最后在 CPU 上打印","cudaLaunchHostFunc(stream1, myHostNodeCallback, &hostFnData);",98,
+   "hostFnData.data 保存 &result_h。回调在回拷完成后读取它，打印数值，再清零 CPU 变量。栈上的两个对象都要活到回调结束。",57,"myHostNodeCallback"]
+];
+function render(){
+  const n=Math.max(step-1,0),a=fmt(n*64),b=fmt(n*32768),total=fmt(n*16777216);
+  phases.forEach((el,k)=>el.setAttribute("aria-pressed",String(k===step)));
+  nodes.forEach((el,k)=>el.setAttribute("aria-pressed",String(k===node)));
+  $("summary").textContent=step===0 ?
+    "EndCapture 已生成 graph。五步已记录，回调 0 次，尚未读取输入。" : step===1 ?
+    "原图和克隆图都已实例化，得到两个可以提交的对象。回调仍是 0 次，两个对象指向同一批缓冲区。" :
+    `第 ${n} 次已完成。CPU 将输入全填 ${n}，提交 ${n<=3?"graphExec":"clonedGraphExec"}，等到这条流完成。累计回调 ${n} 次。`;
+  const [cap,code,line,info,ref,label]=parts[node];
+  $("caption").textContent=cap;
+  const readings=[`这次读到的每项都是 ${n}。`,`第 1 块写入 ${b}。`,`本次 result_d[0] = ${total}。`,
+    `此时 result_h = ${total}。`,`打印 ${total} 后，result_h 回到 0。`];
+  $("explain").textContent=info+" "+(n?readings[node]:"这时还没有执行该节点。");
+  $("code").textContent=code;
+  $("refs").replaceChildren();
+  const link=(file,ln,name)=>{
+    const a=document.createElement("a");a.href=file+"#L"+ln;a.textContent=name;$("refs").append(a);
+  };
+  link("simpleCudaGraphs_capture.cu",line,"记录这个节点");
+  link([1,2,4].includes(node)?"simpleCudaGraphs.cuh":"simpleCudaGraphs_capture.cu",ref,label);
+  link("simpleCudaGraphs_capture.cu",[103,115][step]||(n<=3?138:149),"当前阶段");
+  ["local","part","result"].forEach((id,k)=>$(id).textContent=n?[a,b,total][k]:"尚未执行");
+  $("math").textContent=n?
+    `下标 517、262,661、524,805、…、16,515,589 的 64 项都是 ${n}。线程先算 64 × ${n} = ${a}，块内合并为 512 × ${a} = ${b}。再把全部 512 个块的结果相加，得到 ${total}。`:
+    "这些线程会在图启动后运行。点上方任意一次启动，对照 64 项、512 个线程和 512 个块的三层求和。";
+}
+phases.forEach((el,k)=>el.onclick=()=>{step=k;render()});
+nodes.forEach((el,k)=>el.onclick=()=>{node=k;render()});
+render();
+// 按源码顺序回放。add 将当时的前驱写入图，push 和 clear 只修改下一次要传的数组。
+const checkpoints=[
+  [97,"create"],[108,"add"],[112,"push"],
+  [134,"add"],[140,"clear"],[142,"push"],
+  [159,"add"],[161,"clear"],[162,"push"],
+  [185,"add"],[188,"clear"],[189,"push"],[207,"add"]
+];
+const names=["H2D","reduce","reduceFinal","D2H","CPU 回调"];
+const handles=["memcpyNode","kernelNode","kernelNode","memcpyNode","hostNode"];
+const cursor=$("cursor");
+const letter=k=>"ABCDE"[k];
+const list=ids=>"["+ids.map(letter).join(", ")+"]";
+function replay(last,mode){
+  const deps=[],edges=[];
+  let n=0,skipped=false,incoming=[];
+  for(let k=0;k<=last;k++){
+    const action=checkpoints[k][1];
+    skipped=action==="clear" && (mode==="all" || (mode==="first" && n===2));
+    if(action==="push") deps.push(n-1);
+    if(action==="clear" && !skipped) deps.length=0;
+    if(action==="add"){
+      incoming=mode==="omit" && n===1?[]:deps.slice();
+      for(const src of incoming) edges.push([src,n]);
+      n++;
+    }
+  }
+  return {deps,edges,n,incoming,skipped};
+}
+function drawEdges(n,edges){
+  const svg=$("wires");
+  const x=i=>87+180*i;
+  const shapes=[];
+  for(const [a,b] of edges){
+    const extra=b>a+1;
+    const port=(b-a-3)*32;
+    const curve=extra?`M ${x(a)-port} 130 Q ${(x(a)+x(b))/2} ${130-(b-a-1)*74} ${x(b)+port} 130`:
+      `M ${x(a)+70} 158 H ${x(b)-72}`;
+    const color=extra?"#a13b08":"#006759";
+    shapes.push(`<path d="${curve}" fill="none" stroke="${color}" stroke-width="2.5" marker-end="url(#${extra?'indirect':'direct'})"/>`);
+  }
+  names.forEach((name,j)=>{
+    const on=j<n;
+    shapes.push(`<g transform="translate(${x(j)},158)"><rect x="-69" y="-27" width="138" height="54" rx="8" stroke="${on?'#006759':'#c6d6d4'}" fill="${on?'#e0f4ed':'#f5f7f8'}"/>
+      <text text-anchor="middle" y="6" font-size="15.5" font-weight="600" fill="${on?'#123e34':'#667681'}">${letter(j)} · ${name}</text></g>`);
+  });
+  $("wiresContent").innerHTML=shapes.join("");
+  svg.setAttribute("aria-label",$("edgeCount").textContent+"。"+$("manualPath").textContent);
+}
+function manual(){
+  const i=Number(cursor.value),[line,action]=checkpoints[i],mode=$("variant").value;
+  const {deps,edges,n,incoming,skipped}=replay(i,mode);
+  const roots=n-new Set(edges.map(e=>e[1])).size;
+  const extra=edges.filter(([a,b])=>b>a+1);
+  const labels={create:"创建空图",add:"加入 "+names[n-1],push:"准备下一个节点的前驱",clear:skipped?"跳过清空列表":"清空 CPU 临时列表"};
+  $("manualTitle").textContent="第 "+line+" 行　"+labels[action];
+  $("deps").textContent="nodeDependencies = "+list(deps);
+  $("edgeCount").textContent="CUDA 图　"+n+" 个节点 · "+edges.length+" 条边 · "+roots+" 个起点";
+  $("manualPath").textContent=edges.length?"图中依赖　"+edges.map(([a,b])=>letter(a)+" → "+letter(b)).join("，"):"尚未添加依赖";
+  drawEdges(n,edges);
+  let snippet,note;
+  if(action==="create"){
+    snippet="cudaGraphCreate(&graph, 0);";
+    note="创建空图。浅灰色节点表示下一步还要添加的工作。";
+  }else if(action==="push"){
+    snippet="nodeDependencies.push_back("+handles[n-1]+");";
+    note="把 "+letter(n-1)+" 加进临时列表。下一次调用 cudaGraphAddNode 时，才会把依赖写入图里。";
+  }else if(action==="clear"){
+    snippet=(skipped?"// 此次跳过　":"")+"nodeDependencies.clear();";
+    note=skipped?"保留 "+list(deps)+"。下一步还会追加 "+letter(n-1)+" 的句柄。":"清空了 CPU 上的列表。已经加进图里的节点和依赖都保留。";
+  }else{
+    const drop=mode==="omit" && n===2;
+    const count=n===1||drop?"0":"nodeDependencies.size()";
+    snippet="cudaGraphAddNode(&"+handles[n-1]+", graph, "+(n===1?"NULL":"nodeDependencies.data()")+", NULL, "+count+", &nodeParams);";
+    note=n===1?"A 没有前驱。图启动后，它可以先开始。":drop?"列表中仍有 A，传入的数量却是 0。B 可以独立开始。":
+      letter(n-1)+" 等 "+incoming.map(letter).join("、")+" 完成。这一步加了 "+incoming.length+" 条边。";
+  }
+  $("manualCode").textContent=snippet;
+  $("manualNote").textContent=note;
+  $("manualWarning").textContent=mode==="omit" && n>=2?
+    "漏了 A → B，reduce 可能读到还没拷完的输入。将整张图提交到同一条流不会补上这条依赖。":
+    extra.length?"橙色的 "+extra.length+" 条边可由原来的链间接保证。箭头始终朝后续节点，没有形成环。"+
+      (extra.length===6?"直接前驱数相加为 0 + 1 + 2 + 3 + 4 = 10。":""):"";
+  $("manualLine").href="simpleCudaGraphs_explicit.cu#L"+line;
+  $("manualLine").textContent="查看第 "+line+" 行";
+  $("prevStep").disabled=i===0;
+  $("nextStep").disabled=i===checkpoints.length-1;
+}
+function go(i){cursor.value=i;manual()}
+$("firstStep").onclick=()=>go(0);
+$("lastStep").onclick=()=>go(checkpoints.length-1);
+$("prevStep").onclick=()=>go(Number(cursor.value)-1);
+$("nextStep").onclick=()=>go(Number(cursor.value)+1);
+$("variant").onchange=()=>go(Math.max(Number(cursor.value),$("variant").value==="omit"?3:6));
+cursor.oninput=manual;
+manual();
+</script>
+</body>
+</html>

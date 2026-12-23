@@ -3209,11 +3209,94 @@ cmake --build "build/$sample" --target "$sample" --parallel
 
 | 建议投入 | 重点看哪一例 | 要能说清的问题 |
 | --- | --- | --- |
-| 95% | [simpleCudaGraphs 流捕获](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L65) 与 [显式建图](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L81) | 把输入拷贝、两级归约、结果回读和主机回调连起来，何时记录、实例化和重复提交？ |
+| 95% | [simpleCudaGraphs 流捕获](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L76) 与 [显式建图](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L97) | 把输入拷贝、两级归约、结果回读和主机回调连起来，何时记录、实例化和重复提交？ |
 | 95% | [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L112) | 此处导出的是页对齐的锁页主机内存，和 EGLStream 的 fd 有何区别？ |
 | 90% | [memMapIPCDrv](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L195) 和 [ptxjit](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L129) | 跨进程共享分配时各自怎么映射？驱动怎样链接 PTX？ |
 | 90% | [globalToShmemAsyncCopy](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L136) 和 [cudaTensorCoreGemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L423) | 分别追踪下一块数据的搬运与当前块的计算，以及一个 warp 怎样合作完成矩阵乘加。其余精度先看差异。 |
 | 70%～80% | [jacobiCudaGraphs](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L310) 和 [warpAggregatedAtomicsCG](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L42) | 原图参数变化了怎样复用？同一个 warp 可以怎样减少原子更新？ |
 | 30%～50% 起步 | 动态并行先读 [cdpSimplePrint](../cpp/3_CUDA_Features/cdpSimplePrint/)，其余递归算法与专用硬件示例按需回看 | 先认出谁启动了子任务、依赖什么设备条件，暂时跳过重复算法的实现细节。 |
 
-[CUDA Graphs](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html) 适合多次提交相似的工作流，尤其是大量短核函数的启动开销已经可见时。图本身不会改写归约算法。T400 的计算能力为 7.5，部分示例有更高硬件门槛，例如 [BF16 示例](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L684) 要求 SM 8.0。可先读思路。此处仅规划学习顺序，未运行第 3 章。
+[CUDA Graphs](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html) 适合多次提交相似的工作流，尤其是大量短核函数的启动开销已经可见时。图本身不会改写归约算法。T400 的计算能力为 7.5，部分示例有更高硬件门槛，例如 [BF16 示例](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L684) 要求 SM 8.0。可先读思路。本章的第一组实测见下方流捕获笔记。
+
+## 同一张图为什么能算出不同的和
+
+[离线回放捕获、实例化和六次启动](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.html) · [主程序](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L163) · [流捕获](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L76) · [两级归约与回调](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.cuh#L57)
+
+对照 `reduction`，这次多学一层。前面关心单个核函数内部谁负责相加，这里关心 CPU 能否把前后两次拷贝、两次归约和一次回调一起提交。图的节点表示操作，边表示依赖。这个例子只有一条链，后一步依赖前一步完成。
+
+| 从左到右依次完成 | 本轮读写 | 线程和数据量 |
+| --- | --- | --- |
+| [H2D](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L80) | 锁页主机内存 `inputVec_h` → 显存 `inputVec_d` | `1 << 24` 个 float，64 MiB。`cudaMemcpyDefault` 根据指针推断方向 |
+| [reduce](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.cuh#L81) | `inputVec_d` → `outputVec_d` | 512 块，每块 512 线程。每块写一个 double，共 4 KiB |
+| [reduceFinal](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.cuh#L111) | `outputVec_d` → `result_d[0]` | 1 块 512 线程，每线程读一个块和，最后由 0 号线程写 8 字节 |
+| [D2H](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L89) | `result_d` → CPU 变量 `result_h` | 回传 1 个 double，8 字节 |
+| [主机回调](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.cuh#L57) | `hostFnData.data` 指向 `result_h` | CPU 读取、打印后把该变量清零。后续查看这个变量会看到 0 |
+
+### 哪些语句会被反复执行
+
+1. [捕获](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L76)。对 `stream1` 调用 `cudaStreamBeginCapture`，提交到它的五项操作会记录下来。`cudaStreamCaptureModeGlobal` 约束捕获期间其他线程也可能发出的不安全调用，不会把所有流自动录进去。`hostFnData.data = &result_h` 这种普通的 CPU 赋值当场执行。`cudaLaunchHostFunc` 在这里登记回调，回调函数本身到执行时才运行。
+2. [结束捕获与实例化](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L103)。`cudaStreamEndCapture` 写出描述节点和依赖的 `cudaGraph_t`。`cudaGraphInstantiate` 校验并准备可执行的 `cudaGraphExec_t`。这里各个 CUDA API 的返回值是状态码，对象通过输出参数写回。此时尚未求和。
+3. [提交](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L132)。每轮 CPU 先填数据，再用 `cudaGraphLaunch(graphExec, streamForGraph)` 提交整条链。捕获用的流和执行用的流可以不同。示例让它们分开，便于认清两个阶段。图保存了拷贝地址与长度，每次执行 H2D 时读取地址处的内容。
+4. [再运行三次](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L146)。原图用三次，[克隆并单独实例化](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L124)的图也用三次。克隆没有复制那几块输入输出内存，本例两组用同一条执行流，逐轮完成。若只想跑六次，原来的 `graphExec` 也能直接复用六次。
+
+**谁在等谁。** 图内的四条边保证顺序。图外的 CPU 循环可以在提交后马上向下走。如果去掉 `cudaStreamSynchronize(streamForGraph)`，下一轮 `init_input` 可能在上一轮 H2D 读完之前覆盖 `inputVec_h`。示例让发起调用的 CPU 线程等本轮整条流做完，包括回调。这样 `result_h` 和 `hostFnData` 也不会在回调使用前离开作用域。最后[销毁可执行图、图和流](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L154)，回到 [main 释放四块内存](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L199)。
+
+### 跟踪一个线程并验证结果
+
+第一层取 `blockIdx.x=1`、`threadIdx.x=5`。[全局编号](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.cuh#L89)为 517，网格步长为 262144。该线程读下标 517、262661、524805，一直读到 16515589，共 64 项。全 1 时局部和为 64。第 1 块的 0 号线程把 512 × 64 写到 `outputVec_d[1]`。第二层只有一个块，块内 1 号线程读这个 32768，最终 0 号线程写出 512 × 32768。
+
+从仓库根目录运行，以下命令假定 CMake 和 nvcc 已在 PATH 中，架构 75 对应本机 T400。
+
+```bash
+cmake -S cpp/3_CUDA_Features/simpleCudaGraphs -B build/simpleCudaGraphs -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/simpleCudaGraphs --parallel 3
+./build/simpleCudaGraphs/simpleCudaGraphs_capture
+./build/simpleCudaGraphs/simpleCudaGraphs_explicit
+```
+
+- 原版在 T400、CUDA 13.2 上均报告 5 个节点。两版各自的六个结果是 `0.996214、0.996187、0.996120、0.996150、0.996184、0.996056`，和 CPU 单独求和打印到小数点后六位的结果一致。[初始化](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.cuh#L71)只取随机数最低 8 位，再除以本机 `RAND_MAX = 2147483647`，因此一千多万项加起来仍接近 1。其他平台的伪随机序列可能不同。
+- 临时副本用 `cudaGraphGetEdges` 和 `cudaGraphDebugDotPrint` 核对了 4 条边。捕获前全填 0，结束捕获和完成两次实例化时，回调次数仍为 0。在同一地址依次全填 1 到 6 后再启动，六轮 `outputVec_d[1]` 均等于填充值 × 32768，CPU 回调打印填充值 × 16777216。每轮同步后 `result_h` 已清零。原始示例未改动。
+
+经常重跑、含多个短核函数的处理过程，有机会通过建图分摊 CPU 准备和提交开销。本例每轮还有 CPU 填数、64 MiB 拷贝、打印和等待，未测加速比。[CUDA Graphs 指南](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html) · [流捕获模式](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__STREAM.html) · [主机回调的限制](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__EXECUTION.html)
+
+### 哪些场合用流捕获或显式建图
+
+- 已有一段可以捕获、能反复运行的流操作，优先试流捕获，原来的拷贝、核函数和库调用可以保留。例子有 [PyTorch 的 torch.cuda.graph](https://docs.pytorch.org/docs/stable/generated/torch.cuda.graph.html) 和 [TensorRT 的 enqueueV3](https://docs.nvidia.com/deeplearning/tensorrt/11.5.0/performance/optimization.html)。这是一条选型建议，不能从两个例子推算行业使用比例。
+- 程序本来就有任务依赖表，需要单独管理某些节点时，可以直接用显式 API。多条流通过事件也能捕获分支和汇合，两种建图方式还可以[混用](https://developer.nvidia.com/blog/constructing-cuda-graphs-with-dynamic-parameters)。
+- 两版都复用可执行图。只统计每轮提交任务的 API 调用，逐项提交需要五次，建图后只需一次 `cudaGraphLaunch`。这不含图外的填数、同步和一次性建图准备。图内仍会发生两次拷贝、两次核函数执行和一次 CPU 回调。底层有多少次 ioctl 或硬件交互需要另行观测。
+- 可以借 TensorFlow 1.x 的建图再运行来记忆。[Session.run](https://www.tensorflow.org/api_docs/python/tf/compat/v1/Session) 会按所请求的输出执行所需的子图。本例的 CUDA 图记录已经选定的拷贝、核函数、回调和依赖，执行时通过同一批缓冲区传入数据。
+
+### 手动建图时谁在等谁
+
+[逐步查看节点和前驱列表](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.html#manual) · [cudaGraphsManual](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L54) · [cudaGraphAddNode 接口](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__GRAPH.html)
+
+[第一个节点](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L97)从空图起步。`cudaGraphAddNode(&新节点, graph, 前驱数组, 边属性, 前驱数, &nodeParams)` 返回状态码，第一个实参接收新节点的句柄。这里的边属性传 `NULL`，使用默认的完成依赖。`nodeParams = {}` 清零联合体未使用的部分，再用 `type` 选择拷贝、核函数或回调。描述拷贝的 `extent` 是 64 MiB × 1 × 1 或 8 字节 × 1 × 1，实际使用一维连续内存。
+
+| 加入节点的语句 | 这次传入的直接前驱 | 要保护的读写 |
+| --- | --- | --- |
+| [H2D](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L108) | 空 | 图启动后可把主机输入拷入 `inputVec_d` |
+| [reduce](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L133) | H2D | 第 1 块 5 号线程开始读 `inputVec_d[517]` 前，输入要拷完 |
+| [reduceFinal](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L158) | reduce | 唯一一块的 1 号线程要读取上一步第 1 块写入的 `outputVec_d[1]` |
+| [D2H](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L185) | reduceFinal | `result_d[0]` 写完再回拷 8 字节 |
+| [CPU 回调](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L207) | D2H | `result_h` 收到本轮的值再打印 |
+
+把 [reduce 的启动配置](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L116) 对照 [流捕获版](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L84)。`func` 是函数，`gridDim` 和 `blockDim` 分别为 512 个块和每块 512 个线程。`kernelArgs` 放的是主机上各实参变量的地址，CUDA 据此复制参数值。`&inputVec_d` 让 CUDA 取得设备指针值，真正的 64 MiB 输入由拷贝节点搬运。`streamForGraph` 在[提交整张图](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L235)时才指定。
+
+**为什么可以清空列表？** `nodeDependencies` 是 CPU 端给下一次调用准备的前驱数组。[push_back](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L112) 只改数组。`cudaGraphAddNode` 成功后，依赖已经存入图。随后 [clear 和 push_back](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L140) 把数组从 `[H2D]` 改为 `[]` 再改为 `[reduce]`。复用 `kernelNode` 变量时只覆盖变量里保存的句柄。前面创建的节点仍在图里，最后由[销毁图的代码](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L249)一起清理。
+
+**T400 实测。** 在临时副本的 13 个位置查询节点、边和无前驱的起点。第 134、140、142 行之后始终是 2 个节点和 1 条边。最终有 5 个节点、4 条边，起点只有 H2D。另一份对照只将第 134 行传入的前驱数改成 0，最后 5 个节点只剩 3 条边，H2D 和 reduce 都可先开始。即使代码先写拷贝，也无法保证 reduce 读到完整输入。缺边版仅检查图结构，未启动。
+
+### 跳过 clear 会产生循环依赖吗
+
+在[手动建图演示](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.html#manual)里选建图方式，再点「看完整图」。图中的 A、B、C、D、E 分别是 H2D、reduce、reduceFinal、D2H、CPU 回调。只保留链上相邻的边，已经保证后面的任务能看到前面写好的数据。
+
+| 建图方式 | 创建 C 时传入的列表 | A 到 E 各自的直接前驱数 | 总边数 |
+| --- | --- | --- | --- |
+| 原例 | `[B]` | 0、1、1、1、1 | 4 |
+| 只跳过[第一次 clear](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L140) | `[A, B]` | 0、1、2、1、1 | 5 |
+| 跳过所有三次 clear | `[A, B]` | 0、1、2、3、4 | 10 |
+| 添加 B 时把前驱数改为 0，其他步骤照常 | `[B]` | 0、0、1、1、1 | 3 |
+
+表中两种省略清空的结果按源码推导。只跳过第一次时，先保留 A，再压入 B，创建 C 时会多出 A → C。原有 A → B → C 已经保护同样的顺序。每条边都从先建好的节点指向后加的节点，没有箭头从 C 返回 A，所以仍是有向无环图。全部跳过时，原链上的 4 条边都还在，只多了 6 条冗余边。漏掉 A → B 则会丢失必要的读写顺序。
+
+多前驱也有必要的场景。比如相机帧交给两条独立路径，一路缩放后推理，另一路做直方图统计和曝光分析。合并节点依赖两个结果时，应把推理和曝光分析两个句柄放进同一个列表。若它们互不依赖，少等任何一路都可能读到未完成的输出。

@@ -1407,10 +1407,46 @@ CPU 遍历了所有编号，原版检查却只读第 0 列。线程 32768 的第
 
 </details>
 
+## 图什么时候读取输入
+
+查看 [捕获时的拷入](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L80)和[图外的循环](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L132)。捕获时缓冲区全是 0，第一次启动前全改为 1，等流结束后全改为 2 再启动。两次分别打印多少？为什么图里已经规定了先拷入后计算，仍不宜直接删掉循环里的同步？
+
+<details>
+<summary>核对两次回放</summary>
+
+第一次打印 16777216，第二次打印 33554432。拷贝节点引用同一地址，每次运行时读取那一轮的数据。图内的依赖只约束图中的操作。若 CPU 提前执行下一轮 `init_input`，会有覆盖上一轮 H2D 正在读取的数据的风险。见[两层依赖与回调](knowledge.md#哪些语句会被反复执行)和[交互演示](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.html#steps)。
+
+</details>
+
+## 清空前驱列表会删掉图里的边吗
+
+在[手动建图演示](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.html#manual)中单步走过 `cudaGraphAddNode`、`clear` 和 `push_back`。哪一步会改变边数？如果创建 `reduce` 时传入前驱数 0，再把整张图交给同一个流，能保证先拷入后计算吗？
+
+<details>
+<summary>核对第一条边</summary>
+
+添加 `reduce` 节点并传入一个前驱时，图中增加 H2D → reduce。后两步只更新主机列表。若传入数量为 0，图中缺少这条边。提交整张图的流不会补上图内漏掉的依赖。见[两个版本的实测](knowledge.md#手动建图时谁在等谁)。
+
+</details>
+
+## 不清空列表时 C 要等谁
+
+按[交互图](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.html#manual)里的顺序建 A、B、C、D、E。只跳过第一次 clear 时，列表里有哪些前驱？把三次 clear 都跳过，C 会和 A 相互等待吗？
+
+<details>
+<summary>核对直接依赖与间接依赖</summary>
+
+两种情况下创建 C 时都传入 `[A, B]`。A 已经在 B 前面，新增的 A → C 只重复保证顺序。图中没有从 C 回到 A 的路径。只跳过一次得到 5 条边，全部跳过得到 10 条。见[四种建图结果](knowledge.md#跳过-clear-会产生循环依赖吗)。
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
 | --- | --- |
+| 流捕获和手动建图怎样选？五次提交变一次怎么算？和 TensorFlow 1.x 有什么相似之处？ | [选型、开销与执行层次](knowledge.md#哪些场合用流捕获或显式建图) |
+| 没有 clear 会不会让三个节点相互等待？ | [多出直接依赖和成环的区别](knowledge.md#跳过-clear-会产生循环依赖吗) |
+| push_back 和 clear 会修改已经建好的图吗？ | [图的依赖和 CPU 临时列表](knowledge.md#手动建图时谁在等谁) |
 | 直接用 EGL 建 GLES 上下文，还需要 GLFW 吗？ | [区分窗口库、上下文和绘制入口](knowledge.md#嵌入式-linux-从一帧像素看图形栈) |
 | GLES、EGL、GBM、Gallium、Vulkan 和 DRM 分别管什么？用 GBM 写色条为什么能省掉 GLES？ | [从三角形到硬件命令](knowledge.md#同一个三角形怎样走到-adreno) · [五种显示和离屏路径](knowledge.md#gbm-用例究竟测到了什么) |
 | 第 3 章的高级特性要全部精读吗？ | [按学习目标选择代表例](knowledge.md#第-3-章哪些值得精读) |
