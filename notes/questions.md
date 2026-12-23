@@ -1363,10 +1363,33 @@ CPU 遍历了所有编号，原版检查却只读第 0 列。线程 32768 的第
 
 </details>
 
+## 消费者释放了帧为什么生产者还要收回
+
+在[交接回放](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/EGLStream_CUDA_Interop.html#handoff)里切换第一帧和最后一帧。消费者释放的是哪一种权利？原例为什么只有 7 次成功的 ReturnFrame？
+
+<details>
+<summary>看调用端和下一次提交的位置</summary>
+
+消费者用 ReleaseFrame 结束本次访问。生产者通过 ReturnFrame 确认收回了哪一帧，之后才能安排对应缓冲区的复用。原例把收回放在下一次 cudaProducerTest 中，第 8 帧之后直接清理。不能根据消费者释放成功就断定显存已经释放。[交接顺序与复用限制](knowledge.md#提交和归还一帧的顺序)
+
+</details>
+
+## 为什么宽度 720 却会读到 2880
+
+将[偏移图](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/EGLStream_CUDA_Interop.html#layout)切换到 ARGB。坐标 (101, 51) 在紧密排列的文件中对应哪 4 个字节？能否直接把该偏移加到 CUarray 上？
+
+<details>
+<summary>区分像素坐标、字节与数组句柄</summary>
+
+一行 720 个像素，每个像素 4 字节，所以首字节偏移是 `51 × 2880 + 101 × 4 = 147284`，占 147284～147287。这个结果可用于紧密排列的原始文件。线性设备地址要考虑实际 pitch，CUarray 是不透明句柄，不能对它做这样的指针运算。[四种布局与单位](knowledge.md#四种图像传输与像素偏移)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
 | --- | --- |
+| GL 和 ES 都要经过 EGL 吗？ISP 与显示共享图像时，dma-buf、GEM、PRIME 和 EGLImage 分别负责什么？ | [接口层次、直显路径与 T400 实测](knowledge.md#eglmesa-和-linux-图像共享) |
 | 游戏里的碰撞检测也会先查附近的物体吗？物理计算会用到 CUDA 吗？ | [粗检测、精检测、响应与 CPU/GPU 分工](knowledge.md#游戏里的碰撞检测也会用到-cuda-吗) |
 | 实际 CUDA 排序常用双调吗？一个大数组和很多组短数组分别怎么选？ | [基数排序、归并排序与双调排序的适用场景](knowledge.md#实际排序怎么选) |
 | `__threadfence()` 和 Arm 的 DMB、DSB 有什么相似之处？能推断两次写入分别停在 L1、L2 吗？ | [访存顺序与缓存位置](knowledge.md#访存顺序与缓存位置) |

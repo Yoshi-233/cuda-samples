@@ -45,6 +45,9 @@
 #include "cudaEGL.h"
 #include "helper_cuda_drvapi.h"
 
+// 同一份扩展名清单有多种用法。以第一项为例，tx 是函数指针类型，x 是 eglCreateStreamKHR。
+// eglstrm_common.cpp 用它定义函数指针、生成查找表，其他文件用它声明外部变量。
+// 清单还包含 GL 纹理消费者和跨进程 FD 入口。加载这些符号不代表本次传帧实际调用了它们。
 #define EXTENSION_LIST(T)                                                                  \
     T(PFNEGLCREATESTREAMKHRPROC, eglCreateStreamKHR)                                       \
     T(PFNEGLDESTROYSTREAMKHRPROC, eglDestroyStreamKHR)                                     \
@@ -62,6 +65,8 @@
     T(PFNEGLQUERYDEVICESTRINGEXTPROC, eglQueryDeviceStringEXT)                             \
     T(PFNEGLCREATESTREAMFROMFILEDESCRIPTORKHRPROC, eglCreateStreamFromFileDescriptorKHR)
 
+// 读到 eglCreateStreamKHR(...) 时，预处理器会将函数名换成 my_eglCreateStreamKHR。
+// 该指针在 eglSetupExtensions 里被填入真实地址，和加载 OpenGL 扩展函数的做法相似。
 #define eglCreateStreamKHR                    my_eglCreateStreamKHR
 #define eglDestroyStreamKHR                   my_eglDestroyStreamKHR
 #define eglQueryStreamKHR                     my_eglQueryStreamKHR
@@ -78,14 +83,18 @@
 #define eglQueryDeviceAttribEXT               my_eglQueryDeviceAttribEXT
 #define eglQueryDeviceStringEXT               my_eglQueryDeviceStringEXT
 
+// ## 拼出变量名，#x 则保留需要向驱动查询的原始函数名字符串，例如 "eglCreateStreamKHR"。
 #define EXTLST_DECL(tx, x)   tx my_##x = NULL;
 #define EXTLST_EXTERN(tx, x) extern tx my_##x;
 #define EXTLST_ENTRY(tx, x)  {(extlst_fnptr_t *)&my_##x, #x},
 
 #define MAX_STRING_SIZE 256
+// 720×480 是整张图的像素尺寸。每行占多少字节还取决于通道数、数据类型和行尾对齐。
 #define WIDTH           720
 #define HEIGHT          480
 
+// 每轮 main 填一份参数，两端共用同一组参考文件与尺寸。数据本身由生产者另行读取。
+// isARGB 选择如何解释像素，pitchLinearOutput 选择线性指针或 CUDA array，两者独立组合。
 typedef struct _TestArgs
 {
     char        *infile1;

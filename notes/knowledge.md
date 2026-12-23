@@ -2962,3 +2962,105 @@ done
 T400、CUDA 13.2、cuRAND 10.3.2.106。上文使用默认单精度。双精度按上方循环顺序得到 3.145240、3.137160、3.141840、5.16834。额外的两档点数，两个 Q 示例分别都输出 3.141901 和 3.141663。
 
 原程序只显示汇总值。逐点数据由临时副本回读，另外用 CPU 按原顺序复算每块计数、两种精度下每条路径的均价及收益、每块小计和最后的折现。两张离线图只嵌入讲解用的样本和汇总值，打开时不需要 GPU。
+
+## 一帧图像怎样通过 EGLStream 交接
+
+[离线逐帧回放](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/EGLStream_CUDA_Interop.html#handoff) · [main.cpp](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/main.cpp#L58) · [cuda_producer.cpp](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_producer.cpp#L146) · [cuda_consumer.cpp](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L46)
+
+本例可以看作一个相机图像处理流程的简化版。用本地文件提供像素，用一次回读比对代替图像算法。两个端点都是 CUDA，主线程依次调用生产者和消费者。这个示例的 [CMakeLists.txt](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/CMakeLists.txt#L24) 编译四个 C++ 文件，链接 EGL 和 CUDA Driver API，没有用户核函数和 OpenGL 绘制。
+
+| 对象 | 负责什么 |
+| --- | --- |
+| `EGLStreamKHR eglStream` | 一端提交图像帧，另一端获取和释放帧。默认 mailbox 模式下，生产过快时新的待取帧可替代旧的待取帧。 |
+| `CUcontext context` | 决定当前 CPU 线程调用 CUDA Driver API 时使用哪个上下文。本例两个上下文都在 T400 的设备 0 上。 |
+| `CUeglStreamConnection cudaConn` | 某一端的连接句柄。生产者和消费者各持一份，指向同一条 EGLStream。 |
+| `CUstream` | CUDA 的执行流，负责相关工作的执行顺序。这里提交、获取、释放、收回的 CUDA 流参数都传 NULL。 |
+| `CUgraphicsResource` 与 `CUeglFrame` | 前者是消费者取得的资源句柄，后者描述平面数、数据格式和访问入口。取得描述符本身不会把图像拷进主机数组。 |
+
+[eglSetupExtensions](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/eglstrm_common.cpp#L51) 通过 `eglGetProcAddress` 查找[扩展函数表](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/eglstrm_common.h#L51)里的入口。用过加载 OpenGL 函数的工具可以对照这一段。[EGLStreamInit](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/eglstrm_common.cpp#L67) 找到能查询出 CUDA 编号的 EGL 设备，为它取得 `EGLDisplay`，初始化后[创建通道](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/eglstrm_common.cpp#L132)。这里没有开窗口。创建时设 `EGL_SUPPORT_REUSE_NV = EGL_FALSE`，消费者等不到新帧时不会退回上一次取得的帧。
+
+同一个设备上创建[生产者上下文](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_producer.cpp#L359)和[消费者上下文](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L340)。[连接时](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/main.cpp#L107)先接消费者，再接生产者。`cuCtxPushCurrent` 把指定上下文压到当前线程的栈顶，`cuCtxPopCurrent` 弹出它并恢复上一个上下文。两次切换之间只调用对应端的逻辑。[Khronos EGL_KHR_stream 规范](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_stream.txt)
+
+### 提交和归还一帧的顺序
+
+先跟踪 [i=0、j=0](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/main.cpp#L174)。`i` 选择格式和存储方式，`j` 选择输入文件。第一个文件是 `cuda_yuv_f_1.yuv`。下列步骤的返回值均需检查，`CUDA_SUCCESS` 表示相应 CUDA 调用成功。
+
+1. 生产者读文件到 `pBuff`，按[平面偏移和尺寸](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_producer.cpp#L219)将数据依次拷到三块线性显存。把三个设备指针和描述信息填进 [CUeglFrame](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_producer.cpp#L269)，用 [PresentFrame](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_producer.cpp#L314) 提交给 EGLStream。
+2. 主线程切换到消费者上下文。消费者[先查询流状态](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L64)，只有看到 `NEW_FRAME_AVAILABLE` 才执行 [AcquireFrame](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L75)。最后的 16000 是 16000 微秒，也就是 16 毫秒的获取超时参数。此处没有循环等待新帧，也没有要求每帧固定睡 16 毫秒。
+3. [GetMappedEglFrame](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L92) 从资源句柄取回描述符。后两个 0 指定立方体贴图的面索引与 mip 层级。选取平面要看 `frame.pPitch[i]` 或 `frame.pArray[i]`。随后 `cuCtxSynchronize` 让调用线程等待当前消费者上下文中先前提交的工作完成。
+4. [按 frameType 选入口](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L109)，按测试配置选择[线性回读](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L176)或[数组回读](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L203)。本例为了写文件和比对才将像素拷回 CPU。实际处理时可以在这一段读设备资源，把帧的使用限制在取得与释放之间。
+5. 消费者调用 [ReleaseFrame](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L259)，结束对这份资源的使用。生产者在下一次调用 [ReturnFrame](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_producer.cpp#L295) 收回上一帧，遇到 `CUDA_ERROR_LAUNCH_TIMEOUT` 会重试。释放访问权和释放设备内存是两个操作。
+
+**复用缓冲区时要注意原例的顺序。** 源码在下一次 `cudaProducerTest` 内先上传新数据，随后收回旧帧，再提交新帧。主线程逐帧跑完消费者后才重新进入生产者。8 次提交只显式收回了前 7 帧，最后直接[进入清理](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_producer.cpp#L453)。并发实现应先确认对应缓冲区已归还再覆盖。原例清理时先释放已提交的设备资源，再断开生产者，这一点与 [NVIDIA 对 PresentFrame 的生命周期要求](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__EGL.html)冲突。实际工程要保留这些资源直到生产者断开。
+
+### 四种图像传输与像素偏移
+
+[主循环](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/main.cpp#L141)将像素格式和访问方式组合起来，每种配置传两帧。数值取自本机的默认输入，[交互图](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/EGLStream_CUDA_Interop.html#layout)可切换平面、访问方式和坐标。
+
+| i | 程序标签 | 访问入口 | 每帧有效字节 |
+| --- | --- | --- | --- |
+| 0 | YUV / PitchLinear | 三个 `pPitch` 设备指针 | 345600 + 86400 + 86400 = 518400 |
+| 1 | ARGB / PitchLinear | 一个 `pPitch` 设备指针 | 720 × 480 × 4 = 1382400 |
+| 2 | YUV / BlockLinear | 三个 `pArray` 数组句柄 | 518400 |
+| 3 | ARGB / BlockLinear | 一个 `pArray` 数组句柄 | 1382400 |
+
+在第一帧取坐标 (101, 51)，下标从 0 开始。Y 平面有 720 列、480 行，每位置 1 字节。两个色度平面各有 360 列、240 行，每 2×2 个亮度样本共用一对色度。色度坐标取整得到 (50, 25)。
+
+| 平面 | 平面内字节偏移 | 紧密排列的文件偏移 | 实测字节 |
+| --- | --- | --- | --- |
+| Y | 51 × 720 + 101 = 36821 | 36821 | 80 |
+| 第一个色度 | 25 × 360 + 50 = 9050 | 345600 + 9050 = 354650 | 157 |
+| 第二个色度 | 9050 | 432000 + 9050 = 441050 | 111 |
+
+[读取函数](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_producer.cpp#L63)将两个色度缓冲依次命名为 V、U，帧描述使用 `CU_EGL_COLOR_FORMAT_YUV420_PLANAR`。本测试比较原始字节，无法由此验证色彩显示和通道解释是否正确。文件是一段连续数据，三个设备平面各自分配，访问各平面指针时只加平面内偏移。
+
+Pitch 是线性布局下相邻两行起点的字节距离。若行尾有额外填充，应按实际 pitch 寻址。CUDA array 要通过数组接口访问，不能把文件字节偏移直接加到句柄上。ARGB 有 720 个像素、每行 2880 个有效字节。原例将 2880 也用于 [CUeglFrame.width](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_producer.cpp#L277) 和[四通道数组的宽度](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_producer.cpp#L397)。这处单位问题已有[上游讨论 #475](https://github.com/NVIDIA/cuda-samples/issues/475)。回读看到的 width 值不等于这张图的像素宽度。
+
+### 怎样确认帧传输正确
+
+在仓库根目录构建。需要 Linux、CUDA Driver 和 EGL 开发文件，假设 CMake 3.20 以上及 CUDA Toolkit 已配置在 PATH 中。本机为 T400，计算能力 7.5。用临时工作目录避免覆盖已有的 `cuda_out1.yuv`、`cuda_out2.yuv`。
+
+```bash
+sample=EGLStream_CUDA_Interop
+src="cpp/2_Concepts_and_Techniques/$sample"
+cmake -S "$src" -B "build/$sample" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build "build/$sample" --target "$sample" --parallel
+exe="$PWD/build/$sample/$sample"
+run_dir="$(mktemp -d)"
+cp "$src"/cuda_{f,yuv_f}_{1,2}.yuv "$run_dir/"
+(
+    cd "$run_dir" || exit 1
+    "$exe" > run.log 2>&1 && cat run.log &&
+    test "$(grep -c '^Frame check Passed' run.log)" -eq 8 &&
+    ! grep -q FAILED run.log &&
+    cmp cuda_f_1.yuv cuda_out1.yuv && cmp cuda_f_2.yuv cuda_out2.yuv
+)
+```
+
+上面两个 `cmp` 只检查最后一轮。原例每轮都会重用[两个输出文件名](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L360)，[校验时](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L236)允许匹配任一输入。本机用临时副本为每次传输单独命名，8 份输出各自与对应输入逐字节相同。
+
+另在临时测试里逐次改变某一帧首平面的 1 个字节，覆盖全部 8 个位置。原例打印单帧失败，却仍能在 [main 末尾](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/main.cpp#L252)打印 PASSED 并返回 0。[独立上游修复 PR #497](https://github.com/NVIDIA/cuda-samples/pull/497) 保留原有匹配规则，先释放帧，再把不匹配传给调用方并以失败码退出。修复版正常输入 8 帧通过，8 次异常测试均释放出错帧并返回 1。个人学习分支保留原始执行逻辑。
+
+### EGL、Mesa 和 Linux 图像共享
+
+桌面 OpenGL 和 OpenGL ES 都能用 EGL 创建上下文，X11 下还可用 GLX。`eglBindAPI` 选择创建哪类上下文，`eglMakeCurrent` 建立线程绑定，`glDraw*` 由当前上下文对应的 GL 实现处理。[EGL 1.5 规范](https://registry.khronos.org/EGL/specs/eglspec.1.5.pdf) · [libglvnd 分派机制](https://github.com/NVIDIA/libglvnd/blob/master/README.md)
+
+[Mesa](https://docs.mesa3d.org/egl.html) 同时提供 EGL、GL、GLES 等实现，厂商也可提供自己的库。按本例的[设备选择过程](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/eglstrm_common.cpp#L93)另做离屏测试，在同一个 NVIDIA EGLDisplay 上分别创建了桌面 GL 4.6 和 ES 3.2 上下文，渲染器均为 T400。另一可初始化的 Mesa 设备返回 llvmpipe 软件渲染。`eglQueryString(dpy, EGL_VENDOR)` 给出 EGL 实现，绑定上下文后 `glGetString(GL_RENDERER)` 给出渲染器。
+
+从 ISP 输出跟到显示，可先读 [Linux 图像缓冲交换](https://docs.kernel.org/userspace-api/dma-buf-alloc-exchange.html)。[dma-buf](https://docs.kernel.org/driver-api/dma-buf.html) 跨子系统共享底层存储。GEM handle 属于某个 DRM 打开文件的句柄空间，[PRIME](https://docs.kernel.org/gpu/drm-uapi.html) 把 dma-buf fd 与 GEM handle 对接。分配可以来自 [V4L2 的 MMAP 缓冲池](https://docs.kernel.org/userspace-api/media/v4l/vidioc-expbuf.html)、[DMA-BUF heaps](https://docs.kernel.org/userspace-api/dma-buf-heaps.html) 或图形分配器。V4L2 若接收外部分配的缓冲区，走 [V4L2_MEMORY_DMABUF](https://docs.kernel.org/userspace-api/media/v4l/dmabuf.html)。
+
+- 若 KMS plane 能直接扫描该布局，应用在显示 DRM fd 上调用 `drmPrimeFDToHandle`，再用 `drmModeAddFB2` 或带 modifier 的版本得到 fb_id，提交到 plane 的 FB_ID。该路径可以跳过 GPU 绘制和 EGL。
+- 若要用着色器处理图像，按 [EGL_EXT_image_dma_buf_import](https://registry.khronos.org/EGL/extensions/EXT/EGL_EXT_image_dma_buf_import.txt) 创建 EGLImage，再绑定到 GL 可用的纹理。fd 之外还要知道宽高、DRM FourCC、各平面 fd、offset、pitch 以及适用的 modifier。图像平面数与 fd 数量可以不同。
+- 本机 NVIDIA EGL 公布了 13 个 NV12 modifier，线性布局返回 `external_only = EGL_TRUE`，对应 `GL_TEXTURE_EXTERNAL_OES`。这是[能力枚举](https://registry.khronos.org/EGL/extensions/EXT/EGL_EXT_image_dma_buf_import_modifiers.txt)，未接入实际 ISP 缓冲进行导入或显示测试。
+- 缓冲区何时能重用取决于同步。单路直显从 A 翻到 B，翻转完成后，若没有其他使用者，能归还给采集队列的是旧的 A。B 还在扫描输出。[KMS 同步](https://docs.kernel.org/gpu/drm-kms.html)
+
+**用同一个坐标对照 NV12。** 假设 ISP 输出 1920×1080 的线性 8 位 NV12，两个平面紧密排在同一份 dma-buf 中，没有额外对齐。导入 EGLImage 时两组平面属性可填写同一个 fd。创建 DRM framebuffer 时，两项 handles 也可填写同一个导入后的 GEM handle。下表是布局推算，真实设备以协商的 stride、偏移与 modifier 为准。
+
+| 平面 | 起始字节 | 每行字节与行数 | 亮度坐标 (101, 51) 对应的缓冲区偏移 |
+| --- | --- | --- | --- |
+| Y | 0 | 1920 × 1080 | 51 × 1920 + 101 = 98021 |
+| 交织 UV | 2073600 | 1920 × 540 | 2073600 + 25 × 1920 + 50 × 2 = 2121700，U 和 V 相邻 |
+
+UV 每行有 960 对样本，每对占 2 字节，整帧共 3110400 字节。对照上面的三平面例子，色度坐标还是 (50, 25)，这里的 U 和 V 放在同一行相邻的两个字节。帧的平面数、底层分配数和传入的不同 fd 数要分别确认。
+
+同为文件描述符，下一例的 [eglGetStreamFileDescriptorKHR](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L162) 导出的是 [EGLStream 通道](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_stream_cross_process_fd.txt)。第 3 章 [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L112) 导出的是共享存储。sync_file fd 则关联同步栅栏。

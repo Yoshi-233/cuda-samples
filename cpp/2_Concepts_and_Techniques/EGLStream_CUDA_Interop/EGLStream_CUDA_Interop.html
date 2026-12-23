@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>一帧图像怎样在两个 CUDA 上下文间传递 · EGLStream</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--page:#f3f6fa;--card:#fff;--ink:#15334a;--muted:#4b6378;--line:#cedbe6;--blue:#095e9e;--light:#e6f2ff;--green:#006a59;--mint:#e0f6ee;--warm:#a34311;--peach:#fff0e2}
+@media(prefers-color-scheme:dark){
+  :root{--page:#0e1b25;--card:#162834;--ink:#e0f1ff;--muted:#b0c7d9;--line:#385065;--blue:#8ecaff;--light:#173958;--green:#78e7c6;--mint:#153c35;--warm:#ffc291;--peach:#452e21}
+}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+main{max-width:980px;padding:28px 18px 52px;margin:auto}
+h1,h2,h3,p,figure{margin:0}
+h1{font-size:clamp(1.65rem,4vw,2.3rem);line-height:1.3;margin:.3em 0}
+h2{font-size:1.27rem}
+h3{font-size:1rem}
+p,nav{margin:.62em 0}
+a{color:var(--blue);text-underline-offset:.23em}
+header small,section small{color:var(--green);font-weight:700;letter-spacing:.065em}
+nav,footer,figcaption,.muted{color:var(--muted);font-size:.93rem}
+nav,.bar{display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;margin:20px 0;padding:clamp(13px,3vw,26px);scroll-margin-top:12px}
+.bar{margin:12px 0}
+button,select,input{font:inherit;color:inherit;accent-color:var(--blue);max-width:100%}
+button,select{padding:.25em .72em;border-radius:8px;border:1px solid var(--line);background:var(--card);cursor:pointer}
+button:hover,select:hover{border-color:var(--blue)}
+button[aria-pressed=true]{background:var(--blue);color:var(--card);border-color:var(--blue)}
+:focus-visible{outline:3px solid var(--warm);outline-offset:3px}
+input[type=range]{min-width:6em;flex:1;margin:.55rem 0;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.note,.metric{padding:10px 14px;background:var(--light);border-radius:10px;color:var(--blue)}
+.metric strong{font-size:1.34rem;display:block}
+.good{background:var(--mint);color:var(--green)}
+.warn{background:var(--peach);color:var(--warm)}
+code{font: .94em/1.6 ui-monospace,Consolas,monospace}
+@media(max-width:610px){.grid{grid-template-columns:1fr;gap:10px}main{padding:16px 10px 34px}body{font-size:15px}}
+@media print{section{break-inside:avoid}}
+#flow{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+#flow button{padding:10px 3px;min-width:0;line-height:1.4}
+#flow span{display:block;font-size:.83rem}
+#flow button[aria-pressed=true]{background:var(--green);color:var(--card);border-color:var(--green)}
+#action{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}
+#api{font-weight:600}
+#desc{min-height:3.6em}
+#memory{display:flex;align-items:stretch;margin:15px 0;gap:3px}
+#memory div{min-width:0;border-radius:6px;text-align:center;font-weight:600;padding:8px 0}
+#memory span{display:block;font-weight:400;font-size:.83rem}
+table{border-collapse:collapse;width:100%;text-align:right}
+td,th{padding:.5em .35em;border-bottom:1px solid var(--line)}
+td:first-child,th:first-child{text-align:left}
+#slots{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+#slots button{padding:.38em .15em}
+.step{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0}
+#stage{flex:1;text-align:center;color:var(--muted)}
+button:disabled{opacity:.45;cursor:default}
+@media(max-width:680px){#flow{grid-template-columns:repeat(3,1fr)}#slots{grid-template-columns:repeat(2,1fr)}td,th{padding:.4em 1px;font-size:.84rem}#memory span{font-size:.76rem}.metric strong{font-size:1.12rem}#desc{min-height:0}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<small>CUDA　/　EGLStream_CUDA_Interop</small>
+<h1>跟着一帧 720 × 480 的图像走一遍</h1>
+<p>一张 T400，两个 CUDA 上下文，一条 EGLStream。主线程轮流切换到生产者和消费者。这里没有绘制窗口，也没有启动自定义核函数。</p>
+<nav><a href="#handoff">帧的交接</a><a href="#layout">平面与地址</a><a href="#verify">实测与校验</a><a href="main.cpp#L174">查看主循环</a></nav>
+</header>
+<section id="handoff">
+<small>01　/　选择一次传输</small>
+<h2>四种组合，每种各传两帧</h2>
+<p class="muted">四个配置对应外层循环 i，下面的帧号对应内层循环 j。切换配置后可以停在同一步比较不同的读取方式。</p>
+<div id="slots">
+<button>0 · YUV 指针</button><button>1 · ARGB 指针</button><button>2 · YUV 数组</button><button>3 · ARGB 数组</button>
+</div>
+<div class="bar" id="frames"><button>第 1 帧</button><button>第 2 帧</button><code id="input"></code></div>
+<p class="muted">把下方六步连起来看。最后一步发生在下一次生产者调用中，最后一帧例外。</p>
+<div id="flow">
+<button>① 写入<span>生产者</span></button>
+<button>② 提交<span>Present</span></button>
+<button>③ 取得<span>Acquire</span></button>
+<button>④ 访问<span>GetMapped</span></button>
+<button>⑤ 释放<span>Release</span></button>
+<button>⑥ 收回<span>Return</span></button>
+</div>
+<div id="action"><code id="api"></code><a id="source" href="cuda_producer.cpp#L236">对应源码 ↗</a></div>
+<p class="note good" id="desc" aria-live="polite"></p>
+<div class="step"><button id="prev">← 上一步</button><span id="stage"></span><button id="next">下一步 →</button></div>
+<p class="muted">两个上下文都在设备 0 上。EGLStream 负责帧的交接，CUDA stream 负责计算和拷贝的执行顺序。连接时先接消费者，再接生产者。示例选择 mailbox 模式，生产过快时未取走的旧帧可能被更新的帧替代。</p>
+<nav><a href="eglstrm_common.cpp#L71">禁止重新取得旧帧</a><a href="eglstrm_common.cpp#L132">创建 EGLStream</a><a href="main.cpp#L107">切换上下文并连接两端</a></nav>
+</section>
+<section id="layout">
+<small>02　/　CUeglFrame</small>
+<h2>一个像素的数据分布在哪里？</h2>
+<p id="storage"></p>
+<div class="grid">
+<div class="metric">每帧有效数据<strong id="bytes"></strong><span id="shape"></span></div>
+<div class="metric good">消费者读取入口<strong id="handle"></strong><span id="copy"></span></div>
+</div>
+<div id="memory" aria-label="紧密排列的文件各平面所占字节比例"></div>
+<p class="muted">色块宽度按输入文件中的字节数绘制。对 CUDA array，下面的偏移只表示文件中的逻辑位置，不能加到数组句柄上。</p>
+<div class="bar"><label for="coord">像素 (x, y)</label><select id="coord"></select><span class="muted">从第 0 行、第 0 列开始</span></div>
+<table>
+<thead><tr><th>平面</th><th>平面内偏移</th><th>文件偏移</th><th>回读字节</th></tr></thead>
+<tbody id="samples"></tbody>
+</table>
+<p class="note" id="math"></p>
+<p id="detail" class="muted"></p>
+<details>
+<summary>对照生产者与消费者的描述符实测值</summary>
+<table>
+<thead><tr><th>字段</th><th>提交时</th><th>映射后</th></tr></thead>
+<tbody id="descriptor"></tbody>
+</table>
+<p class="muted">这是 CUDA 13.2、T400 上这份代码的读数。ARGB 每行 720 × 4 = 2880 字节。原例把首平面行字节数也填进了 width，图像的像素宽度仍为 720。数组分支按有效行字节数复制，不从返回的 pitch 推导像素数或底层物理布局。</p>
+</details>
+<nav><a href="cuda_producer.cpp#L63">读取三个平面</a><a href="cuda_producer.cpp#L196">计算文件偏移</a><a href="cuda_producer.cpp#L269">填写描述符</a><a href="cuda_consumer.cpp#L109">消费者选择读取方式</a></nav>
+</section>
+<section id="verify">
+<small>03　/　验证范围</small>
+<h2>8 帧逐一匹配，原程序只保留最后两份输出</h2>
+<p>每轮都会以 wb+ 打开相同的两个文件。临时副本为每次传输单独命名，8 份输出分别与各自输入逐字节一致。选取的字节来自这些输出，页面没有嵌入完整图像。</p>
+<p class="note warn">原例的 checkbuf 允许匹配任一输入。两份都不匹配时会打印 FAILED，随后成功的 ReleaseFrame 仍可使函数返回成功。只看最后一行可能漏掉失败。</p>
+<nav><a href="cuda_consumer.cpp#L236">比对两个参考文件</a><a href="main.cpp#L252">查看退出码</a><a href="../../../notes/knowledge.md#一帧图像怎样通过-eglstream-交接">学习笔记</a></nav>
+</section>
+<footer>离线回放 · 交接步骤依据本分支源码，帧描述符和字节来自临时副本实测。按钮切换不会启动 CUDA。</footer>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const data={"coords":[[101,51],[100,50],[102,51],[0,0],[359,239],[719,479]],"frames":[{"file":"cuda_yuv_f_1.yuv","size":518400,"samples":[[[80],[157],[111]],[[140],[157],[111]],[[73],[148],[120]],[[17],[128],[129]],[[48],[134],[127]],[[16],[127],[128]]],"send":[720,480,1,720,3,1],"recv":[720,480,0,720,3,1]},{"file":"cuda_yuv_f_2.yuv","size":518400,"samples":[[[198],[152],[72]],[[197],[152],[72]],[[198],[152],[72]],[[12],[129],[131]],[[126],[119],[85]],[[16],[127],[129]]],"send":[720,480,1,720,3,1],"recv":[720,480,0,720,3,1]},{"file":"cuda_f_1.yuv","size":1382400,"samples":[[[41,41,41,41]],[[50,49,48,46]],[[41,40,41,40]],[[17,15,16,17]],[[15,15,17,16]],[[16,16,16,16]]],"send":[2880,480,1,2880,1,4],"recv":[2880,480,0,2880,1,4]},{"file":"cuda_f_2.yuv","size":1382400,"samples":[[[66,63,69,80]],[[82,68,57,58]],[[91,84,85,55]],[[15,16,16,16]],[[18,17,16,17]],[[16,16,16,16]]],"send":[2880,480,1,2880,1,4],"recv":[2880,480,0,2880,1,4]},{"file":"cuda_yuv_f_1.yuv","size":518400,"samples":[[[80],[157],[111]],[[140],[157],[111]],[[73],[148],[120]],[[17],[128],[129]],[[48],[134],[127]],[[16],[127],[128]]],"send":[720,480,1,0,3,1],"recv":[720,480,0,720,3,1]},{"file":"cuda_yuv_f_2.yuv","size":518400,"samples":[[[198],[152],[72]],[[197],[152],[72]],[[198],[152],[72]],[[12],[129],[131]],[[126],[119],[85]],[[16],[127],[129]]],"send":[720,480,1,0,3,1],"recv":[720,480,0,720,3,1]},{"file":"cuda_f_1.yuv","size":1382400,"samples":[[[41,41,41,41]],[[50,49,48,46]],[[41,40,41,40]],[[17,15,16,17]],[[15,15,17,16]],[[16,16,16,16]]],"send":[2880,480,1,0,1,4],"recv":[2880,480,0,11520,1,4]},{"file":"cuda_f_2.yuv","size":1382400,"samples":[[[66,63,69,80]],[[82,68,57,58]],[[91,84,85,55]],[[15,16,16,16]],[[18,17,16,17]],[[16,16,16,16]]],"send":[2880,480,1,0,1,4],"recv":[2880,480,0,11520,1,4]}]};
+let config=0,frame=0,step=0;
+function group(id,current,setter) {
+  [...$(id).querySelectorAll("button")].forEach((b,i)=>{
+    b.setAttribute("aria-pressed",i===current);
+    b.onclick=()=>{setter(i);render()};
+  });
+}
+for(const [i,[x,y]] of data.coords.entries()) $("coord").add(new Option("("+x+", "+y+")",i));
+function render() {
+  group("slots",config,i=>config=i);
+  group("frames",frame,i=>frame=i);
+  group("flow",step,i=>step=i);
+  const index=config*2+frame, item=data.frames[index];
+  $("flow").lastElementChild.innerHTML=index===7?"⑥ 清理<span>Deinit</span>":"⑥ 收回<span>Return</span>";
+  const argb=Boolean(config%2), pitch=config<2;
+  const plane=argb?"1 个平面":"3 个平面";
+  const name=pitch?"pPitch":"pArray";
+  const copy=pitch?"cuMemcpyDtoH":"cuMemcpy3D";
+  const upload=pitch?"cuMemcpy":"cuMemcpy3D";
+  const stages=[
+    [upload,"cuda_producer.cpp",pitch?236:261,`生产者把 ${item.file} 读入 CPU 缓冲 pBuff，按平面复制到${pitch?"线性显存":"CUDA array"}。本次有 ${plane}。`],
+    ["cuEGLStreamProducerPresentFrame","cuda_producer.cpp",314,`生产者把各平面的设备资源和格式信息装进 CUeglFrame，通过生产者连接提交。Present 表示向 EGLStream 提供一帧，这一步没有调用显示器或交换窗口缓冲。`],
+    ["cuEGLStreamConsumerAcquireFrame","cuda_consumer.cpp",75,"消费者查看状态，发现新帧后才调用 Acquire。16000 微秒是等新帧的超时参数。成功后得到 CUgraphicsResource 句柄，真正的帧描述符还要在下一步取得。"],
+    ["cuGraphicsResourceGetMappedEglFrame","cuda_consumer.cpp",92,`从资源句柄取得 CUeglFrame。当前有 ${plane}，用 frame.${name}[i] 访问第 i 个平面。真正将数据拷回主机的是后面的 ${copy}，随后写文件并校验。`],
+    ["cuEGLStreamConsumerReleaseFrame","cuda_consumer.cpp",259,"消费者用完本帧，向 EGLStream 释放这次访问。之后不要再使用这次映射得到的资源。这里没有释放生产者分配的显存。"],
+    index===7?["cudaProducerDeinit","main.cpp",220,"这是最后一次传输。原例没有下一轮 cudaProducerTest，直接进入清理。8 次提交中只显式收回了前 7 帧。已提交的设备资源要保留到生产者断开，原例清理时先释放显存，工程里应调整顺序。"]:["cuEGLStreamProducerReturnFrame","cuda_producer.cpp",298,`第 ${index+2} 次调用 cudaProducerTest 时，原例已先上传下一帧的数据，接着才收回本帧。并发程序应先确认缓冲区已归还再覆盖。若返回 CUDA_ERROR_LAUNCH_TIMEOUT，示例会重试。成功后再提交下一帧。`]
+  ];
+  const [api,src,line,desc]=stages[step];
+  $("input").textContent=item.file+" → cuda_out"+(frame+1)+".yuv";
+  $("api").textContent=api;
+  $("source").href=src+"#L"+line;
+  $("source").textContent=src+" · "+line;
+  $("desc").textContent=desc;
+  $("stage").textContent=`传输 ${index+1}/8 · 步骤 ${step+1}/6`;
+  $("prev").disabled=step===0;
+  $("next").disabled=step===5;
+  $("storage").textContent=pitch?"PitchLinear 使用设备指针。行起点相隔 pitch 字节，行尾可能有填充，本例提供的数据紧密排列。":"BlockLinear 是原程序的输出标签。这里拿到 CUarray 句柄，像素位置由 CUDA 数组访问或拷贝接口解释。";
+  $("bytes").textContent=item.size.toLocaleString("en-US")+" 字节";
+  $("shape").textContent=argb?"1 个平面 · 每像素 4 字节":"3 个平面 · 亮度和两个色度平面";
+  $("handle").textContent="frame."+name+"[i]";
+  $("copy").textContent=copy+" → CPU";
+  const selected=Number($("coord").value), [x,y]=data.coords[selected];
+  const smallX=Math.floor(x/2),smallY=Math.floor(y/2);
+  const c=smallY*360+smallX,p=y*720+x;
+  const planes=argb?[["ARGB",1382400,4*p,0]]:[["Y",345600,p,0],["色度 1",86400,c,345600],["色度 2",86400,c,432000]];
+  $("memory").innerHTML=planes.map(([label,n],i)=>`<div class="metric ${["","good","warn"][i]}" style="flex:${n} 1 0;padding-inline:0">${label}<span>${n}</span></div>`).join("");
+  $("samples").innerHTML=planes.map(([label,n,off,base],i)=>`<tr><td>${label}</td><td>${off}</td><td>${base+off}</td><td>${item.samples[selected][i].join(" ")}</td></tr>`).join("");
+  $("math").textContent=argb?`每行 2880 字节。像素首字节偏移为 ${y} × 2880 + ${x} × 4 = ${p*4}，表中展示文件顺序的连续 4 个字节。`:`Y 在第 ${y} 行、第 ${x} 列，偏移为 ${y} × 720 + ${x} = ${p}。色度坐标是 (${smallX}, ${smallY})，平面内偏移为 ${smallY} × 360 + ${smallX} = ${c}，再分别加上两个平面的文件起点。`;
+  $("detail").textContent=argb?"虽然源文件也以 .yuv 结尾，此分支按每像素 4 字节读取。":"试着在 (100, 50) 和 (101, 51) 之间切换。这两个像素处于同一块 2 × 2 区域，共用两个色度采样。原例的读取函数将色度缓冲依次命名为 V、U。逐字节一致只能证明数据原样传递。";
+  $("descriptor").innerHTML=["width","height","depth","pitch","planeCount","numChannels"].map((k,i)=>`<tr><td>${k}</td><td>${item.send[i]}</td><td>${item.recv[i]}</td></tr>`).join("");
+}
+$("prev").onclick=()=>{step--;render()};
+$("next").onclick=()=>{step++;render()};
+$("coord").onchange=render;
+render();
+</script>
+</body>
+</html>
