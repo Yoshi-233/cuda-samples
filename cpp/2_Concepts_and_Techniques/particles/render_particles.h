@@ -28,21 +28,26 @@
 #ifndef __RENDER_PARTICLES__
 #define __RENDER_PARTICLES__
 
+// 渲染器只保存绘制所需的缓冲区编号、粒子数、相机参数和着色器程序。
+// 位置与颜色缓冲区由 ParticleSystem 创建和释放，渲染器通过编号引用它们。
 class ParticleRenderer
 {
 public:
     ParticleRenderer();
     ~ParticleRenderer();
 
+    // setPositions 传主机指针，供没有 VBO 时逐顶点提交。正常窗口路径调用下面两个 Buffer 接口。
     void setPositions(float *pos, int numParticles);
     void setVertexBuffer(unsigned int vbo, int numParticles);
     void setColorBuffer(unsigned int vbo) { m_colorVBO = vbo; }
 
+    // 两种模式都提交 GL_POINTS。SPHERES 额外用点精灵和着色器控制每个点的大小、轮廓及光照。
     enum DisplayMode { PARTICLE_POINTS, PARTICLE_SPHERES, PARTICLE_NUM_MODES };
 
     void display(DisplayMode mode = PARTICLE_POINTS);
     void displayGrid();
 
+    // 普通点大小的单位是像素。球的半径用世界坐标单位，垂直视角用度，窗口宽高用像素。
     void setPointSize(float size) { m_pointSize = size; }
     void setParticleRadius(float r) { m_particleRadius = r; }
     void setFOV(float fov) { m_fov = fov; }

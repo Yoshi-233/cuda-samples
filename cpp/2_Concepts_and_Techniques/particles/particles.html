@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>particles · 从邻域搜索到碰撞与着色</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --paper:#f3f6fa; --card:#fff; --ink:#132e46; --sub:#4b6176; --line:#cedbe6;
+  --blue:#075c9e; --sky:#e6f2ff; --teal:#006957; --mint:#d9f6ec; --grid:#f3f7fb;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --paper:#0d1925; --card:#142536; --ink:#ecf5ff; --sub:#b3c9dc; --line:#384e64;
+    --blue:#93cbff; --sky:#1d3d59; --teal:#81e7c2; --mint:#174738; --grid:#1b2f43;
+  }
+}
+* { box-sizing:border-box }
+body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif }
+main { max-width:1024px; margin:auto; padding:22px 18px 36px }
+header,.row,nav,footer,.key { display:flex; flex-wrap:wrap; gap:7px 14px; align-items:center }
+header,.row { justify-content:space-between }
+h1,h2,h3,p { margin:0 }
+h1 { font-size:clamp(23px,4vw,34px); margin:8px 0 5px; letter-spacing:-.02em }
+h2 { font-size:19px }
+h3 { font-size:15px }
+a,summary { color:var(--blue); text-underline-offset:4px; cursor:pointer }
+header,footer,.sub,small { color:var(--sub); font-size:14px }
+button { font:inherit; font-size:14px; color:inherit; background:var(--card); border:1px solid var(--line);
+         padding:7px 12px; border-radius:8px; cursor:pointer }
+nav { gap:6px; margin-top:13px }
+nav button { scroll-margin-top:220px }
+nav button[aria-pressed=true] { background:var(--blue); color:var(--card); border-color:var(--blue) }
+button:hover,:focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+section { margin-top:14px; border-radius:15px; padding:15px 18px; background:var(--card); border:1px solid var(--line); min-width:0 }
+code,td,.cell b,.flow b { font:600 14px/1.55 ui-monospace,Consolas,monospace; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+.flow { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:12px }
+.flow div { padding:7px 12px; border-radius:9px; background:var(--grid); min-width:0 }
+.flow b { display:block; color:var(--blue); font-size:18px }
+#insight { color:var(--blue); margin-top:9px; font-size:15px }
+summary { font-size:14px; padding-top:8px }
+table { width:100%; border-collapse:collapse; margin-top:7px; text-align:center }
+td,th { padding:4px 3px; border-bottom:1px solid var(--line) }
+th { color:var(--sub); font-size:13px; font-weight:500 }
+tr:last-child td { border-bottom:none }
+#math { margin-top:8px }
+#math td { font-size:13px }
+#math p,.aside p { margin-top:6px }
+.columns { display:grid; grid-template-columns:1.12fr 1fr; gap:20px; align-items:start; margin-top:7px }
+tr.mark { background:var(--sky); color:var(--blue) }
+tr.inside { background:var(--mint); color:var(--teal) }
+.aside { min-width:0; font-size:15px }
+.aside code { color:var(--blue) }
+#rows button { padding:1px 9px; font:inherit; min-width:58px }
+#rows button[aria-pressed=true] { color:var(--card); background:var(--blue); border-color:var(--blue) }
+#scan { margin-top:9px; padding:8px 12px; border-left:3px solid var(--blue); background:var(--grid); font-size:14px }
+#scan p { margin:3px 0 }
+#planes { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; margin-top:8px }
+.plane { display:grid; grid-template-columns:repeat(3,1fr); gap:5px; min-width:0 }
+.plane h3 { grid-column:1/-1; text-align:center }
+.cell { padding:6px 1px; min-width:0; background:var(--grid); border-color:transparent }
+.cell b,.cell span { display:block }
+.cell span { color:var(--sub); font-size:12px }
+.cell.hit,.key .hit { background:var(--mint); color:var(--teal) }
+.cell.hit span { color:var(--teal) }
+.cell.home,.key .home { border:2px solid var(--blue); color:var(--blue) }
+.cell[aria-pressed=true] { outline:2px solid var(--blue); outline-offset:1px; box-shadow:inset 0 0 0 2px var(--card) }
+.cell[aria-pressed=true] b { text-decoration:underline; text-underline-offset:3px }
+.cell.empty { border:1px dashed var(--line); background:transparent; color:var(--sub) }
+.key { font-size:13px; margin:9px 0 5px; gap:6px }
+.key span { padding:2px 8px; border-radius:6px; background:var(--grid) }
+.key .home { background:transparent; padding:0 6px }
+#cellChoice { border-top:1px solid var(--line); margin-top:14px; padding-top:12px; display:grid;
+              grid-template-columns:1fr 1.2fr; gap:10px; align-items:center; font-size:14px }
+#cellChoice table { margin:0 }
+#cellChoice td:last-child { font:14px/1.4 system-ui,sans-serif }
+#totals { font-size:14px; margin-top:10px; color:var(--sub) }
+footer { margin-top:15px }
+@media (max-width:760px) {
+  main { padding:12px }
+  section { padding:12px }
+  .flow { grid-template-columns:repeat(2,1fr) }
+  .columns,#cellChoice { grid-template-columns:1fr; gap:9px }
+  .row { align-items:flex-start }
+  #planes { gap:8px }
+  .cell b { font-size:13px }
+}
+@media (max-width:640px) {
+  #planes { grid-template-columns:1fr; gap:12px }
+  .cell b { font-size:14px }
+  #math td,#math th { font-size:12px; padding:4px 1px }
+  #math td:nth-child(2),#math th:nth-child(2) { display:none }
+  .flow b { font-size:16px }
+}
+.jump,.controls { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 }
+.jump a { font-size:14px; padding:5px 10px; text-decoration:none; border-radius:7px }
+.jump a[aria-current] { background:var(--sky); font-weight:bold }
+.controls button[aria-pressed=true] { background:var(--blue); color:var(--card); border-color:var(--blue) }
+.jump a:hover { text-decoration:underline }
+#follow p { margin:6px 0 }
+#follow .columns { grid-template-columns:1fr 1.08fr; gap:14px }
+#follow .columns>div { min-width:0 }
+#follow h3 { margin-top:6px }
+#follow a { overflow-wrap:anywhere }
+#contactDrawing { width:100%; max-width:435px; display:block; margin:4px auto }
+#contactDrawing text { font:600 14px system-ui,sans-serif; fill:var(--ink); text-anchor:middle }
+#contactDrawing .pulse { fill:var(--teal) }
+.numbers { table-layout:fixed; margin-top:9px }
+.numbers th,.numbers td { padding:6px 2px; font-size:13px }
+.numbers td:first-child { text-align:left; font-family:inherit; font-weight:500 }
+#contacts button { padding:4px 6px; flex:auto; text-align:left }
+#contacts strong,#contacts small { display:block; text-align:center; color:inherit; font-variant-numeric:tabular-nums }
+#contactText,#howFast,#fragmentInfo { background:var(--grid); font-size:14px; padding:9px 12px; border-radius:9px }
+#terms td:not(:first-child),#balance td:not(:first-child) { text-align:right }
+#balance tr:last-child td { border-bottom:none }
+#follow code { color:var(--blue) }
+#pipeline { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin:13px 0 }
+#pipeline div { background:var(--grid); border-radius:9px; padding:9px; min-width:0 }
+#pipeline strong { color:var(--blue); font-size:14px }
+#pipeline small { display:block }
+#sprite .columns { grid-template-columns:minmax(220px,0.85fr) 1.2fr }
+#sprite .controls button { padding:5px 9px }
+#square { position:relative; width:min(100%,300px); aspect-ratio:1; margin:12px auto 6px; outline:1px dashed var(--sub) }
+#surface { width:100%; height:100%; display:block; cursor:crosshair; touch-action:manipulation }
+#marker { position:absolute; display:block; width:13px; height:13px; border-radius:50%; border:2px solid #fff;
+          background:#035f9c; box-shadow:0 0 0 1px #162433; transform:translate(-50%,-50%); pointer-events:none }
+#fragmentInfo { min-height:166px }
+#fragmentInfo strong { color:var(--teal) }
+#sprite .legend { text-align:center; font-size:13px; color:var(--sub) }
+#sprite { scroll-margin-top:12px }
+@media (max-width:840px) {
+  #follow .columns,#sprite .columns { grid-template-columns:1fr; gap:8px }
+  #pipeline { grid-template-columns:repeat(2,1fr) }
+  #follow .numbers { max-width:600px; margin:0 auto }
+}
+@media (max-width:480px) {
+  #follow .numbers td,#follow .numbers th { font-size:12px }
+  #contacts button { flex:1 0 40% }
+  .jump a { padding:4px 7px; font-size:13px }
+}
+@media (max-width:370px) {
+  #follow .numbers td,#follow .numbers th { font-size:11px }
+  #pipeline { grid-template-columns:1fr }
+}
+</style>
+</head>
+<body>
+<main>
+<header><a href="../../../notes/knowledge.md#一颗粒子怎样找到邻居">返回学习笔记</a><span>CUDA Samples　/　02　/　particles</span></header>
+<div class="jump" aria-label="课程导航">
+  <a href="#s50">第一讲 · 寻找邻居</a><a href="#collision">第二讲 · 碰撞</a><a href="#sprite">第二讲 · 着色</a>
+</div>
+<div id="neighbors">
+<h1>一颗粒子怎样找到邻居？</h1>
+<p class="sub">跟踪 703 号粒子的三个时刻。先看它落在哪一格，再查同格粒子排在数组的哪一段。所有下标都从 0 开始。</p>
+<nav aria-label="选择模拟快照">
+  <button id="s1" data-scene="s1">第 1 步 · 初始排列</button>
+  <button id="s50" data-scene="s50">第 50 步 · 两颗同格</button>
+  <button id="s100" data-scene="s100">第 100 步 · 换格</button>
+  <button id="block" data-scene="block">另看 256 号 · 跨块</button>
+</nav>
+<noscript>请启用 JavaScript 在本地查看 GPU 记录。</noscript>
+<section>
+  <div class="row"><h2>1　位置落在哪一格？</h2><a class="sub" href="particles_kernel_impl.cuh#L136">calcGridPos → calcGridHash</a></div>
+  <div class="flow" id="flow"></div>
+  <p id="insight" aria-live="polite"></p>
+  <details>
+    <summary>展开位置、速度和取整过程</summary>
+    <div id="math"></div>
+  </details>
+</section>
+<section>
+  <div class="row"><h2>2　同格的粒子排在一起</h2><a class="sub" href="particles_kernel_impl.cuh#L192">reorderDataAndFindCellStartD</a></div>
+  <div class="columns">
+    <div>
+      <p class="sub">第一行提供前一个格号。点下方的下标，看线程如何找边界。</p>
+      <table><thead><tr><th>排序下标 i</th><th>格号 hash</th><th>原编号</th><th>与目标关系</th></tr></thead><tbody id="rows"></tbody></table>
+    </div>
+    <div class="aside">
+      <div id="lookup"></div>
+      <div id="scan" aria-live="polite"></div>
+    </div>
+  </div>
+</section>
+<section>
+  <div class="row"><h2>3　查周围 27 格，再按距离筛选</h2><a class="sub" href="particles_kernel_impl.cuh#L375">collideD → collideCell</a></div>
+  <p id="summary"></p>
+  <div class="key"><span class="home">目标所在格</span><span class="hit">与目标重叠</span><span>其他格</span>点格号看具体粒子。向右为 +X，向下为 +Y。</div>
+  <div id="planes"></div>
+  <div id="cellChoice" aria-live="polite"></div>
+  <p id="totals"></p>
+</section>
+</div>
+<div id="follow" hidden>
+<h1>碰撞改了速度，画面何时改变？</h1>
+<p class="sub">第 50 步 · 703 号在格 4161，排序下标为 704。它在 35 颗候选中遇到 4 颗重叠的小球。下方使用同一步的 GPU 读数。</p>
+<section id="collision">
+  <div class="row"><h2>1　单看一颗邻居如何影响 703 号</h2><a class="sub" href="particles_kernel_impl.cuh#L283">collideSpheres</a></div>
+  <p class="sub">点选邻居，比较它们沿世界坐标 Y 轴给 703 号带来的速度变化。四项最终都会参与求和。</p>
+  <div id="contacts" class="controls" role="group" aria-label="选择一颗发生重叠的邻居"></div>
+  <div class="columns">
+    <div>
+      <svg id="contactDrawing" viewBox="0 0 400 190" role="img" aria-label="沿两颗球的球心连线查看重叠量。法线从 703 号指向邻居，弹力方向相反。">
+        <circle cx="131" cy="84" r="69" fill="var(--blue)" fill-opacity=".12" stroke="var(--blue)" stroke-width="1.5"/>
+        <circle id="ballB" cy="84" r="69" fill="var(--teal)" fill-opacity=".2" stroke="var(--teal)" stroke-width="1.5"/>
+        <path d="M131,84 H24 M34,78 L24,84 L34,90" fill="none" stroke="var(--blue)" stroke-width="2.5"/>
+        <path id="normalArrow" fill="none" stroke="var(--teal)" stroke-width="2.5"/>
+        <circle cx="131" cy="84" r="4" fill="var(--blue)"/><circle id="dotB" cy="84" r="4" fill="var(--teal)"/>
+        <text x="131" y="64">703</text><text id="labelB" y="64"></text>
+        <text x="42" y="106">弹力</text><text class="pulse" x="194" y="19">法线 n</text>
+        <text id="overlap" x="199" y="179"></text>
+      </svg>
+      <p class="sub">沿球心连线画剖面。圆心距离和半径按同一比例绘制，箭头只表示方向。实际的 Y 分量见表格。</p>
+      <div id="contactText" aria-live="polite"></div>
+    </div>
+    <div>
+      <h3>把相对速度分解到法线和切线方向</h3>
+      <table class="numbers"><thead><tr><th>分量</th><th>X</th><th>Y</th><th>Z</th></tr></thead><tbody id="terms"></tbody></table>
+      <p class="sub" id="separation"></p>
+      <details>
+        <summary>展开这对小球的输入数据与公式</summary>
+        <div id="inputs" class="sub"></div>
+      </details>
+    </div>
+  </div>
+</section>
+<section>
+  <div class="row"><h2>2　线程 704 只写 703 号的新速度</h2><a class="sub" href="particles_kernel_impl.cuh#L430">newVel[originalIndex]</a></div>
+  <div class="columns">
+    <div>
+      <table class="numbers"><thead><tr><th>第 50 步</th><th>X</th><th>Y</th><th>Z</th></tr></thead><tbody id="balance"></tbody></table>
+      <p class="sub">速度取自 GPU。每颗邻居的贡献用回读的坐标和速度复算，数值显示到小数点后 6 位。光标球没有接触 703 号。</p>
+    </div>
+    <div id="howFast"></div>
+  </div>
+</section>
+<section id="sprite">
+  <div class="row"><h2>3　从位置缓冲区到带光照的圆</h2><a class="sub" href="shaders.cpp#L63">spherePixelShader</a></div>
+  <div id="pipeline">
+    <div><strong>① 映射 VBO</strong><small>CUDA 取得本次有效的 dPos</small></div>
+    <div><strong>② 更新位置</strong><small>积分写 dPos[703]，碰撞只写速度</small></div>
+    <div><strong>③ 解除映射</strong><small>位置缓冲区交回 OpenGL</small></div>
+    <div><strong>④ 绘制点</strong><small>按原编号读位置与颜色，生成片元</small></div>
+  </div>
+  <p class="sub">默认相机下 703 号的 gl_PointSize 约为 3.12 像素。为看清着色过程，下面单独用一个白色点复算，另在 T400 上以约 100 像素点宽取样对照。</p>
+  <div class="columns">
+    <div>
+      <div class="controls" id="stages" role="group" aria-label="查看着色阶段">
+        <button data-mode="square">方形点</button><button data-mode="mask">裁圆</button><button data-mode="normal">法线</button><button data-mode="light">漫反射</button>
+      </div>
+      <div id="square">
+        <canvas id="surface" width="300" height="300" tabindex="0" aria-label="移动指针或使用方向键选择点精灵上的 UV 坐标">请用支持 Canvas 的浏览器打开。</canvas>
+        <span id="marker"></span>
+      </div>
+      <p class="legend">左上 (0, 0)　·　右下 (1, 1)　·　灰色为背景</p>
+    </div>
+    <div>
+      <h3>在图上取样，或选择一个实测位置</h3>
+      <div class="controls" id="probes" role="group" aria-label="实测片元"></div>
+      <div id="fragmentInfo" aria-live="polite"></div>
+      <p class="sub" id="stageText"></p>
+      <p class="sub">白色点的深度读数在圆心和亮暗两侧均为 0.228821。圆外仍为清屏深度 1。球面法线改变了亮度，着色器没有改写片元深度。</p>
+    </div>
+  </div>
+  <div class="row">
+    <a class="sub" href="particleSystem_cuda.cu#L98">CUDA 映射与解除映射</a>
+    <a class="sub" href="render_particles.cpp#L92">绑定顶点和颜色</a>
+    <a class="sub" href="shaders.cpp#L37">点的尺寸与位置</a>
+    <a class="sub" href="../../../notes/knowledge.md#一个点怎样画成小球">回看推导与实测条件</a>
+  </div>
+</section>
+</div>
+<footer>
+  <a href="particleSystem.cpp#L276">一次 update</a>
+  <a href="../radixSortThrust/radixSortThrust.html">回顾键值排序</a>
+  <span>模拟和离屏渲染数据来自 T400。时间步长为 0.5，格宽等于小球直径 0.03125。</span>
+  <span>每个快照只保存目标附近的记录。距离由回读的球心坐标复算。等键次序和后续轨迹可能随环境变化。</span>
+</footer>
+</main>
+<script>
+"use strict";
+// rows 的各项为 [排序下标, 格号, 原编号]。cells 依照 collideD 的 z、y、x 循环顺序排列。
+// 每格存 [格号, 起点, [原编号, 到目标的距离], ...]。用 -1 简写查到的空格标记 0xffffffff。
+const runs = [
+  {
+    step: 1,
+    id: 703,
+    slot: 703,
+    before: [-0.95326221,-0.953101575,-0.953110814],
+    pos: [-0.95326221,-0.953176558,-0.953110814],
+    velocity: [0.0,-0.00015,0.0],
+    allCandidates: 391834,
+    rows: [[701,4121,701],[702,4160,702],[703,4161,703],[704,4162,704],[705,4163,705]],
+    cells: [
+      [0,0,[0,0.054014094]], [1,1,[1,0.044151201]], [2,2,[2,0.054233159]],
+      [64,26,[26,0.044102283]], [65,27,[27,0.031242777]], [66,28,[28,0.044237868]],
+      [128,52,[52,0.054095894]], [129,53,[53,0.044174644]], [130,54,[54,0.054071448]],
+      [4096,676,[676,0.044037469]], [4097,677,[677,0.03119742]], [4098,678,[678,0.044185775]],
+      [4160,702,[702,0.031027087]], [4161,703,[703,0.0]], [4162,704,[704,0.031272881]],
+      [4224,728,[728,0.044072317]], [4225,729,[729,0.03136647]], [4226,730,[730,0.04433763]],
+      [8192,1352,[1352,0.054015554]], [8193,1353,[1353,0.0442366]], [8194,1354,[1354,0.054155201]],
+      [8256,1378,[1378,0.044006034]], [8257,1379,[1379,0.031301621]], [8258,1380,[1380,0.044172667]],
+      [8320,1404,[1404,0.054094736]], [8321,1405,[1405,0.044320347]], [8322,1406,[1406,0.054147622]]
+    ]
+  },
+  {
+    step: 50,
+    id: 703,
+    slot: 704,
+    before: [-0.949130416,-0.962228775,-0.942306399],
+    pos: [-0.948154151,-0.962990344,-0.94159013],
+    velocity: [0.001952574,-0.001523127,0.001432562],
+    allCandidates: 455772,
+    rows: [[702,4160,702],[703,4160,728],[704,4161,703],[705,4161,729],[706,4162,704],[707,4163,705]],
+    cells: [
+      [0,0,[0,0.059927435]], [1,1,[1,0.048070368]], [2,2,[2,0.054635605]],
+      [64,26,[26,0.048399961],[52,0.060646337]], [65,28,[27,0.035664074]], [66,29,[28,0.04705136]],
+      [128,71,[78,0.072659417]], [129,72,[53,0.049953716],[79,0.066367401]], [130,74,[54,0.060105287],[80,0.070574471]],
+      [4096,676,[676,0.04443399]], [4097,677,[677,0.026712612]], [4098,678,[678,0.03480524]],
+      [4160,702,[702,0.034961858],[728,0.045027]], [4161,704,[703,0.0],[729,0.027800839]], [4162,706,[704,0.033099198]],
+      [4224,747,[754,0.0579746]], [4225,748,[755,0.050165381]], [4226,749,[730,0.036636964],[756,0.061072929]],
+      [8192,1352,[1352,0.045039016]], [8193,1353,[1353,0.027362993]], [8194,1354,[1354,0.035343287]],
+      [8256,1378,[1378,0.046535543],[1404,0.046061229]], [8257,1380,[1379,0.031633843],[1405,0.02743088]], [8258,1382,[1380,0.042061979],[1406,0.038311692]],
+      [8320,1423,[1430,0.06708354]], [8321,1424,[1431,0.050624434]], [8322,1425,[1432,0.060738979]]
+    ]
+  },
+  {
+    step: 100,
+    id: 703,
+    slot: 1344,
+    before: [-0.941323161,-0.965416014,-0.931016266],
+    pos: [-0.941266537,-0.96546036,-0.930972576],
+    velocity: [0.000113235,-8.8644e-05,8.7392e-05],
+    allCandidates: 536704,
+    rows: [[1341,8223,1403],[1342,8256,1404],[1343,8257,702],[1344,8257,703],[1345,8257,754],[1346,8257,1405],[1347,8257,1431],[1348,8258,704],[1349,8258,1406]],
+    cells: [
+      [4096,600,[26,0.050098529]], [4097,601,[27,0.037694206],[677,0.026282295]], [4098,603,[3,0.046677328],[678,0.025002803]],
+      [4160,647,[78,0.054890286],[728,0.044564754]], [4161,649,[729,0.0301241]], [4162,650,[28,0.034049273],[730,0.027865449],[756,0.048063309]],
+      [4224,713,[780,0.059951463],[806,0.068747155]], [4225,715,[755,0.043396893],[781,0.052107083]], [4226,717,[782,0.047303461],[808,0.06667554]],
+      [8192,1296,[676,0.047082268]], [8193,1297,[1353,0.029499383]], [8194,1298,[1354,0.030248773]],
+      [8256,1342,[1404,0.049043419]], [8257,1343,[702,0.027236793],[703,0.0],[754,0.036070234],[1405,0.026535649],[1431,0.026970305]], [8258,1348,[704,0.027721936],[1406,0.026743519]],
+      [8320,1403,[1456,0.060261727],[1482,0.062962613]], [8321,1405,[1457,0.043932698],[1508,0.065465346]], [8322,1407,[1432,0.041140848],[1458,0.047813259],[1484,0.066198286]],
+      [12288,1984,[1352,0.053880908],[2028,0.072286806]], [12289,1986,[1378,0.045422097],[2029,0.054373054]], [12290,1988,[2030,0.051558837]],
+      [12352,2024,[2080,0.068182396]], [12353,2025,[1430,0.051171592],[2081,0.052825421]], [12354,2027,[1379,0.032295968],[1380,0.043578244],[2082,0.053719749],[2107,0.043952474]],
+      [12416,2087,[2132,0.076373818],[2184,0.082181564]], [12417,2089,[2133,0.065196142],[2158,0.06642037],[2159,0.066812511]], [12418,2092,[2108,0.054528157],[2134,0.068368534]]
+    ]
+  },
+  {
+    step: 1,
+    id: 256,
+    slot: 256,
+    before: [-0.296725273,-0.703048408,-0.984405696],
+    pos: [-0.296725273,-0.703123391,-0.984375],
+    velocity: [0.0,-0.00015,-0.0],
+    allCandidates: 391834,
+    rows: [[254,596,254],[255,597,255],[256,598,256],[257,599,257],[258,600,258]],
+    cells: [
+      [258581,-1], [258582,-1], [258583,-1],
+      [258645,-1], [258646,-1], [258647,-1],
+      [258709,-1], [258710,-1], [258711,-1],
+      [533,229,[229,0.044329731]], [534,230,[230,0.03141562]], [535,231,[231,0.044106365]],
+      [597,255,[255,0.031539623]], [598,256,[256,0.0]], [599,257,[257,0.031153853]],
+      [661,281,[281,0.044381243]], [662,282,[282,0.031230008]], [663,283,[283,0.043984827]],
+      [4629,905,[905,0.054138367]], [4630,906,[906,0.044218877]], [4631,907,[907,0.054073697]],
+      [4693,931,[931,0.044390502]], [4694,932,[932,0.031405116]], [4695,933,[933,0.044067341]],
+      [4757,957,[957,0.054234025]], [4758,958,[958,0.044279996]], [4759,959,[959,0.054007195]]
+    ]
+  }
+];
+const byId = id => document.getElementById(id);
+const tabs = Array.from(document.querySelectorAll('[data-scene]'));
+const messages = [
+  '每个非空格恰有一颗粒子，且原数组已按格号递增。这一步原编号和排序下标碰巧相等。',
+  '703 号还在格 4161，排序下标已变成 704。此时下标 703 上的粒子是 728 号。',
+  '703 号向 Z 轴正方向换了一格。格号增加 4096，原编号保持不变。这格有 5 颗粒子。',
+  '第 1 步的排序下标 256 由 blockIdx.x = 1 的线程 0 处理。它要把自己的格号与下标 255 的格号比较。'
+];
+const number = x => x.toLocaleString('en-US');
+const xyz = h => [h & 63, (h >> 6) & 63, h >> 12];
+const range = ([,a,...members]) => a < 0 ? '空格' : `[${a}, ${a+members.length})`;
+const isHit = ([id,d]) => id !== run.id && d < 0.03125;
+let run;
+
+function position(which) {
+  const {id,slot,before,pos,velocity,cells} = run;
+  const h = cells[13][0];
+  const [x,y,z] = xyz(h);
+  const data = [['粒子原编号',id],['空间格坐标',`(${x}, ${y}, ${z})`],['格号 hash',h],['排序下标 i',slot]];
+  byId('flow').innerHTML = data.map(([label,v]) => `<div><small>${label}</small><b>${v}</b></div>`).join('');
+  byId('insight').textContent = messages[which];
+  const lines = pos.map((p,i) => {
+    const scaled = Math.fround(p + 1) * 32;
+    return `<tr><td>${'XYZ'[i]}</td><td>${before[i].toFixed(7)}</td><td>${velocity[i].toFixed(7)}</td>
+              <td>${p.toFixed(7)}</td><td>${scaled.toFixed(5)}</td><td>${Math.floor(scaled)}</td></tr>`;
+  }).join('');
+  byId('math').innerHTML = `<p class="sub">速度取积分后、粒子碰撞前的值。先按速度推进位置，再把越界的球心拉回墙内。</p>
+    <table><thead><tr><th>轴</th><th>上一步位置</th><th>积分后速度</th><th>新位置 p</th><th>(p+1)×32</th><th>下取整</th></tr></thead>
+    <tbody>${lines}</tbody></table>
+    <p>每个坐标先减去原点 −1，再除以格宽 1/32。<code>${z} × 4096 + ${y} × 64 + ${x} = ${h}</code></p>
+    <p class="sub">calcHashD 每块 256 个线程。第 ${id >> 8} 块的线程 ${id % 256} 从 pos[${id}] 读球心，写出键值对 (${h}, ${id})。</p>`;
+}
+
+function describeThread(i) {
+  const [slot,h,id] = run.rows[i];
+  const tx = slot % 256;
+  // 最前面一行只作前驱参考，不提供按钮。
+  const prev = run.rows[i-1][1];
+  document.querySelectorAll('#rows button').forEach(b => b.setAttribute('aria-pressed', Number(b.value) === i));
+  const lead = tx === 0
+    ? `线程 0 另从显存读 gridParticleHash[${slot-1}]，将 ${prev} 放到本块的 sharedHash[0]。`
+    : `线程 ${tx-1} 把 ${prev} 写进 sharedHash[${tx}]。`;
+  const write = prev === h
+    ? '两个格号相同，沿用前面的起点。这一行只需搬运粒子数据。'
+    : `格号变化，写入 <code>cellEnd[${prev}] = ${slot}</code> 和 <code>cellStart[${h}] = ${slot}</code>。`;
+  byId('scan').innerHTML = `<h3>i = ${slot}　·　第 ${slot >> 8} 块，线程 ${tx}</h3>
+    <p>当前线程写 <code>sharedHash[${tx+1}] = ${h}</code>。${lead}</p>
+    <p>等本块的格号都写完，再比较 ${prev} 和 ${h}。${write}</p>
+    <code>sortedPos[${slot}] = oldPos[${id}]</code>`;
+}
+
+function sortTable() {
+  const {rows,cells,id,slot} = run;
+  const center = cells[13];
+  byId('rows').innerHTML = rows.map(([j,h,original],i) => {
+    const same = h === center[0];
+    const kind = j === slot ? 'mark' : same ? 'inside' : '';
+    const relation = j === slot ? '目标' : same ? '同格' : j < slot ? '格号更小' : '格号更大';
+    const label = i ? `<button value="${i}" aria-label="检查下标 ${j}">${j}</button>` : j;
+    return `<tr class="${kind}"><td>${label}</td><td>${h}</td><td>${original}</td><td>${relation}</td></tr>`;
+  }).join('');
+  byId('lookup').innerHTML = `<p>格 ${center[0]} 占 <code>${range(center)}</code>，右端不包含在内。</p>
+    <p><code>gridParticleIndex[${slot}] = ${id}</code>，所以碰撞线程读排序位置 ${slot}，最后写回 <code>newVel[${id}]</code>。</p>`;
+  describeThread(rows.findIndex(row => row[0] === slot));
+}
+
+function chooseCell(i) {
+  const cell = run.cells[i];
+  const [h,start,...members] = cell;
+  document.querySelectorAll('.cell').forEach((b,index) => b.setAttribute('aria-pressed', i === index));
+  const title = `<div><h3>格 ${h}　·　(${xyz(h).join(', ')})</h3>`;
+  if (start < 0) {
+    byId('cellChoice').innerHTML = title + `<code>cellStart[${h}] = 0xffffffff</code></div>
+      <p>跳过空格，不读 cellEnd。这里 Z 方向查到 −1，按位与 63 后得到 63。球心仍在原来的墙内。</p>`;
+    return;
+  }
+  const list = members.map(([id,d],offset) => {
+    const self = start + offset === run.slot;
+    const hit = isHit([id,d]);
+    const verdict = self ? '跳过自己' : hit ? '重叠' : '未重叠';
+    return `<tr class="${self ? 'mark' : hit ? 'inside' : ''}"><td>${start+offset}</td><td>${id}</td>
+      <td>${self ? '—' : d.toFixed(8)}</td><td>${verdict}</td></tr>`;
+  }).join('');
+  byId('cellChoice').innerHTML = title + `<p>循环范围 <code>j ∈ ${range(cell)}</code></p>
+    <p class="sub">跳过 j = ${run.slot}，其余球心距离小于 0.03125 才重叠。</p></div>
+    <table><thead><tr><th>下标 j</th><th>原编号</th><th>距离</th><th>判断</th></tr></thead><tbody>${list}</tbody></table>`;
+}
+
+function neighborhood(which) {
+  const {cells,allCandidates,id} = run;
+  const candidates = cells.flatMap(c => c.slice(2)).filter(([other]) => other !== id);
+  const hits = candidates.filter(isHit);
+  byId('summary').innerHTML = `${id} 号排除自己后有 <b>${candidates.length}</b> 颗候选，距离足够近的有 <b>${hits.length}</b> 颗。`;
+  const z = xyz(cells[13][0])[2];
+  byId('planes').innerHTML = [-1,0,1].map((offset,k) => {
+    const plane = z + offset;
+    const label = plane < 0 ? '−1 → 63' : plane;
+    const slice = cells.slice(k*9,k*9+9).map(([h,start,...members],m) => {
+      const index = k*9+m;
+      const count = members.filter(isHit).length;
+      const home = index === 13;
+      const classes = ['cell',home ? 'home' : '',count ? 'hit' : '',start < 0 ? 'empty' : ''].join(' ');
+      const tag = [home ? '我' : '',count ? count+' 重叠' : ''].filter(Boolean).join(' · ');
+      return `<button class="${classes}" value="${index}" aria-label="格 ${h}，${members.length} 颗，${count} 颗重叠${home ? '，目标格' : ''}">
+        <b>${h}</b><span>${tag || (start < 0 ? '空' : members.length+' 颗')}</span></button>`;
+    }).join('');
+    return `<div class="plane"><h3>Z = ${label}</h3>${slice}</div>`;
+  }).join('');
+  byId('totals').textContent = `本步全场 16,384 颗小球按各自视角遍历，共检查 ${number(allCandidates)} 次距离。逐一互查需 268,419,072 次。两项都把 A 查 B、B 查 A 分开计数，均不含单独检测的光标大球。`;
+  chooseCell([12,13,13,4][which]);
+}
+
+function render() {
+  const shading=location.hash==='#sprite';
+  const second=shading || location.hash==='#collision';
+  byId('neighbors').hidden=second;
+  byId('follow').hidden=!second;
+  document.querySelectorAll('.jump a').forEach(a=>{
+    if (a.hash===(second?location.hash:'#s50')) a.setAttribute('aria-current','location');
+    else a.removeAttribute('aria-current');
+  });
+  if(second){
+    if(shading) byId('sprite').scrollIntoView();
+    else window.scrollTo(0,0);
+    return;
+  }
+  const which = Math.max(0,tabs.findIndex(t => t.dataset.scene === location.hash.slice(1)));
+  run = runs[which];
+  tabs.forEach((t,i) => t.setAttribute('aria-pressed', i === which));
+  position(which);
+  sortTable();
+  neighborhood(which);
+}
+
+tabs.forEach(t => t.addEventListener('click', () => {
+  const hash = '#' + t.dataset.scene;
+  if (location.hash === hash) render();
+  else location.hash = hash;
+}));
+for (const [target,fn] of [['rows',describeThread],['planes',chooseCell]]) {
+  byId(target).addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (b) fn(Number(b.value));
+  });
+}
+// 第 50 步。从排序副本读取位置和碰撞前速度，按原编号读取输出速度和下一步位置。
+const particle = {
+  pos: [-0.9481541514397, -0.9629903435707, -0.9415901303291],
+  vel: [0.001952573657036, -0.001523126731627, 0.001432562479749],
+  after: [0.002495461842045, -0.0008411011658609, 0.0009286949643865],
+  next: [-0.9469064474106, -0.9634858965874, -0.9411258101463],
+  neighbors: [
+    { id: 677, slot: 677, hash: 4097, pos: [-0.9543888568878, -0.984375, -0.956334233284],
+      vel: [-0.0004815571010113, 0.0007334596593864, -9.680615039542e-05] },
+    { id: 729, slot: 705, hash: 4161, pos: [-0.9549067020416, -0.9403903484344, -0.9563050866127],
+      vel: [-0.0007533794851042, -0.002499872818589, 0.0004232706269249] },
+    { id: 1353, slot: 1353, hash: 8193, pos: [-0.9546002745628, -0.984375, -0.9257826209068],
+      vel: [-0.000689712469466, 0.001050331047736, 0.0004647494642995] },
+    { id: 1405, slot: 1381, hash: 8257, pos: [-0.9549152255058, -0.9415452480316, -0.9258787035942],
+      vel: [-0.001021004514769, -0.001504473038949, 0.0002785000833683] },
+  ]
+};
+const add3 = (a,b) => a.map((x,i) => x+b[i]);
+const sub3 = (a,b) => a.map((x,i) => x-b[i]);
+const scale3 = (k,a) => a.map(x => k*x);
+const dot3 = (a,b) => a.reduce((v,x,i) => v+x*b[i],0);
+const vecText = values => '('+values.map(x => x.toFixed(6)).join(', ')+')';
+
+function contribution(b) {
+  const delta = sub3(b.pos,particle.pos);
+  const distance = Math.hypot(...delta);
+  const overlap = 1/32 - distance;
+  const normal = scale3(1/distance,delta);
+  const relative = sub3(b.vel,particle.vel);
+  const speed = dot3(relative,normal);
+  const tangent = sub3(relative,scale3(speed,normal));
+  const spring = scale3(-0.5*overlap,normal);
+  const damping = scale3(0.02,relative);
+  const shear = scale3(0.1,tangent);
+  // 这四颗都已通过距离测试，默认 attraction = 0。
+  return {...b,distance,overlap,normal,relative,speed,tangent,spring,damping,shear,
+          force:add3(add3(spring,damping),shear)};
+}
+
+const contacts = particle.neighbors.map(contribution);
+function values(label,v,style='') {
+  return `<tr class="${style}"><td>${label}</td>${v.map(x=>`<td>${x.toFixed(6)}</td>`).join('')}</tr>`;
+}
+
+function chooseContact(id) {
+  const b = contacts.find(n=>n.id===id);
+  document.querySelectorAll('#contacts button').forEach(el=>el.setAttribute('aria-pressed',Number(el.value)===id));
+  const bx = 131 + b.distance*69*64;
+  byId('ballB').setAttribute('cx',bx);
+  byId('dotB').setAttribute('cx',bx);
+  byId('labelB').setAttribute('x',bx);
+  byId('labelB').textContent = id;
+  byId('normalArrow').setAttribute('d',`M131,84 H${bx} M${bx-10},78 L${bx},84 L${bx-10},90`);
+  byId('overlap').textContent = `重叠量 = 0.03125 − ${b.distance.toFixed(7)} ≈ ${b.overlap.toFixed(7)}`;
+  byId('contactText').innerHTML = `<b>线程 704 读到 j = ${b.slot}</b>，对应格 ${b.hash} 中的 ${b.id} 号。
+    <p>邻居在 703 号的${b.normal[1]>0?'上':'下'}方，弹力把 703 号向${b.normal[1]>0?'下':'上'}推。
+    这一对合计使 <code>vy</code> ${b.force[1]>0?'增加':'减少'} ${Math.abs(b.force[1]).toFixed(8)}。</p>`;
+  byId('terms').innerHTML = values('法线 n',b.normal) + values('相对速度',b.relative)
+    + values('切向速度',b.tangent) + values('弹力',b.spring,'mark')
+    + values('阻尼',b.damping) + values('剪切',b.shear) + values('合计 Δv',b.force,'inside');
+  byId('separation').innerHTML = `<code>dot(relVel, n) ≈ ${b.speed.toFixed(7)}</code>，两球的球心距离正在${b.speed>0?'增大':'减小'}。
+    ${b.speed>0?'虽然两球正在分开，但仍有重叠，依旧参与这次计算。':'两球正在靠近，弹力阻止进一步挤压。'}`;
+  byId('inputs').innerHTML = `<p>A 为 703 号，B 为 ${id} 号。</p>
+    <p>posA = ${vecText(particle.pos)}<br>posB = ${vecText(b.pos)}</p>
+    <p>velA = ${vecText(particle.vel)}<br>velB = ${vecText(b.vel)}</p>
+    <p>n 为 B 减 A 的单位方向。切向速度等于相对速度减去它在 n 上的投影。</p>
+    <p>弹力 = −0.5 × 重叠量 × n<br>阻尼 = 0.02 × 完整相对速度<br>剪切 = 0.1 × 切向速度<br>默认吸引系数为 0。</p>`;
+}
+
+function contactTable() {
+  byId('contacts').innerHTML = contacts.map(b=>`<button value="${b.id}">
+    <strong>${b.id} 号</strong><small>Δvy ${b.force[1]>0?'+':''}${b.force[1].toFixed(7)}</small></button>`).join('');
+  chooseContact(729);
+  const sum = contacts.reduce((v,b)=>add3(v,b.force), [0,0,0]);
+  byId('balance').innerHTML = values('碰撞前',particle.vel)
+    + contacts.map(b=>values('来自 '+b.id,b.force)).join('')
+    + values('合计 Δv',sum,'mark') + values('写回速度',particle.after,'inside');
+  const nextY = particle.after[1] - .0003*.5;
+  byId('howFast').innerHTML = `<h3>竖直速度增加，为什么还在下落？</h3>
+    <p>碰撞后 <code>vy ≈ ${particle.after[1].toFixed(8)}</code>，仍然为负。第 50 步的球心位置已经在积分时写完了。</p>
+    <p>第 51 步先加重力，再按新速度移动。<br>
+    <code>vy ≈ ${particle.after[1].toFixed(8)} − 0.00015<br>　 ≈ ${nextY.toFixed(8)}</code></p>
+    <p>计算得到 <code>y ≈ ${(particle.pos[1]+nextY*.5).toFixed(8)}</code>。GPU 实测从 ${particle.pos[1].toFixed(8)} 变为 ${particle.next[1].toFixed(8)}。末位差异来自浮点舍入。</p>`;
+}
+
+// 单个白色点的 glReadPixels 样本。u 向右增加，v 向下增加。数组最后一列是读出的红色通道。
+const pixels = [
+  ['圆心',.5,.5,147],['右侧',.75,.5,201],['上侧',.5,.25,201],
+  ['下侧',.5,.75,54],['右上',.75,.25,251],['圆外',.9,.1,64]
+];
+const stages = {
+  square:'观察方形覆盖范围。每个片元得到自己的 (u, v)，颜色暂取白色。',
+  mask:'只保留 x² + y² ≤ 1 的片元。其余片元执行 discard，露出清屏时的灰色。',
+  normal:'把法线分量从 [−1, 1] 映射为 RGB，方便观察方向。这是辅助视图。',
+  light:'示例取 max(0, dot(lightDir, N)) 作为漫反射系数。这里底色用白色，原场景使用颜色 VBO 中的粒子颜色。'
+};
+let stage='light', uv=[.75,.25];
+function fragment(u,v) {
+  const x=2*u-1,y=1-2*v;
+  const mag=x*x+y*y;
+  if(mag>1) return {x,y,mag,discard:true};
+  const z=Math.sqrt(1-mag);
+  const diffuse=Math.max(0,.577*(x+y+z));
+  return {x,y,z,mag,diffuse,discard:false};
+}
+function selectUV(u,v) {
+  uv=[u,v];
+  byId('marker').style.left = (100*u)+'%';
+  byId('marker').style.top = (100*v)+'%';
+  const f=fragment(u,v);
+  const match=pixels.findIndex(p=>Math.abs(p[1]-u)<1e-8 && Math.abs(p[2]-v)<1e-8);
+  document.querySelectorAll('#probes button').forEach((button,i)=>button.setAttribute('aria-pressed',i===match));
+  let html = `<b>UV = (${u.toFixed(3)}, ${v.toFixed(3)})</b>
+    <p>N.xy = (${f.x.toFixed(3)}, ${f.y.toFixed(3)})，x² + y² = ${f.mag.toFixed(4)}</p>`;
+  if (f.discard) {
+    html += '<p>超出单位圆，<code>discard</code>。保留背景值和原来的深度。</p>';
+  } else {
+    html += `<p>N.z = √(1 − ${f.mag.toFixed(4)}) ≈ ${f.z.toFixed(4)}</p>
+      <p>漫反射系数约 ${f.diffuse.toFixed(4)}，白色点的灰度值约 <b>${Math.round(255*f.diffuse)} / 255</b>。</p>`;
+  }
+  html += match>=0 ? `<strong>T400 最终读数　${pixels[match][3]} / 255${f.discard?'（背景）':''}</strong>`
+    : '<span class="sub">当前为公式推算。点上方预设可与 GPU 读数对照。</span>';
+  byId('fragmentInfo').innerHTML=html;
+}
+function drawStage(name) {
+  stage=name;
+  const canvas=byId('surface');
+  const ctx=canvas.getContext('2d');
+  const {width:w,height:h}=canvas;
+  const frame=ctx.createImageData(w,h);
+  for(let y=0;y<h;y++) {
+    for(let x=0;x<w;x++) {
+      const f=fragment((x+.5)/w,(y+.5)/h);
+      let rgb;
+      if(name==='square') rgb=[255,255,255];
+      else if(f.discard) rgb=[64,64,64];
+      else if(name==='mask') rgb=[255,255,255];
+      else if(name==='normal') rgb=[f.x,f.y,f.z].map(c=>127.5*(1+c));
+      else rgb=[255*f.diffuse,255*f.diffuse,255*f.diffuse];
+      const k=(x+y*w)*4;
+      frame.data[k]=rgb[0]; frame.data[k+1]=rgb[1]; frame.data[k+2]=rgb[2]; frame.data[k+3]=255;
+    }
+  }
+  ctx.putImageData(frame,0,0);
+  document.querySelectorAll('#stages button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===stage));
+  byId('stageText').textContent=stages[stage];
+}
+function spriteControls() {
+  byId('probes').innerHTML=pixels.map((p,i)=>`<button value="${i}">${p[0]}</button>`).join('');
+  byId('probes').addEventListener('click',e=>{
+    const b=e.target.closest('button');
+    if(b) selectUV(...pixels[Number(b.value)].slice(1,3));
+  });
+  byId('stages').addEventListener('click',e=>{
+    const b=e.target.closest('button');
+    if(b) drawStage(b.dataset.mode);
+  });
+  const clamp=v=>Math.max(0,Math.min(1,v));
+  const sample=e=>{
+    const rect=byId('surface').getBoundingClientRect();
+    selectUV(clamp((e.clientX-rect.left)/rect.width),clamp((e.clientY-rect.top)/rect.height));
+  };
+  byId('surface').addEventListener('pointerdown',sample);
+  byId('surface').addEventListener('pointermove',e=>{if(e.pointerType==='mouse'||e.buttons) sample(e);});
+  byId('surface').addEventListener('keydown',e=>{
+    const shift={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowDown:[0,1],ArrowUp:[0,-1]}[e.key];
+    if(shift){e.preventDefault();selectUV(clamp(uv[0]+shift[0]/100),clamp(uv[1]+shift[1]/100));}
+  });
+  drawStage(stage);
+  selectUV(...uv);
+}
+byId('contacts').addEventListener('click',e=>{
+  const b=e.target.closest('button');
+  if(b) chooseContact(Number(b.value));
+});
+contactTable();
+spriteControls();
+
+window.addEventListener('hashchange', render);
+render();
+</script>
+</body>
+</html>

@@ -58,6 +58,9 @@ namespace __HelperGL {
     static int areGLExtensionsSupported(const std::string &);
 #ifdef __linux__
 
+    // Linux 下，一个编译单元通过 glXGetProcAddress 取得函数地址并定义函数指针。
+    // 其余编译单元在包含本文件前定义 HELPERGL_EXTERN_GL_FUNC_IMPLEMENTATION，只引用同一份指针。
+    // 例如 particles.cpp 负责定义，particleSystem.cpp 和 render_particles.cpp 使用 extern 声明。
     #ifndef HELPERGL_EXTERN_GL_FUNC_IMPLEMENTATION
     #define USE_GL_FUNC(name, proto) proto name = (proto) glXGetProcAddress ((const GLubyte *)#name)
     #else
@@ -172,6 +175,7 @@ namespace __HelperGL {
         }
     }
 
+    // 在已有当前 GL 上下文时，把请求的扩展名按空白分开，求与驱动扩展列表的交集，检查是否全部具备。
     static int areGLExtensionsSupported(const std::string &extensions)
     {
         std::vector<std::string> all = __Int::getGLExtensions();
@@ -182,6 +186,7 @@ namespace __HelperGL {
         return __Int::equals(matched, requested);
     }
 
+    // 这里查询的是当前图形上下文的 OpenGL 版本，与 CUDA 设备的计算能力是两套独立的版本号。
     static int isGLVersionSupported(unsigned reqMajor, unsigned reqMinor)
     {
 #if defined(WIN32) || defined(_WIN32) || defined(WIN64) || defined(_WIN64)

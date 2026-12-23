@@ -144,6 +144,7 @@ inline __host__ __device__ float3 make_float3(float2 a, float s)
 {
     return make_float3(a.x, a.y, s);
 }
+// 把四分量的存储记录取成 xyz 三维向量。例如 particles 的碰撞计算只使用球心的三个坐标。
 inline __host__ __device__ float3 make_float3(float4 a)
 {
     return make_float3(a.x, a.y, a.z);
@@ -207,6 +208,7 @@ inline __host__ __device__ float4 make_float4(float3 a)
 {
     return make_float4(a.x, a.y, a.z, 0.0f);
 }
+// 从计算用的 float3 还原为 float4，第四分量由调用者指定。向量运算本身不决定 w 的含义。
 inline __host__ __device__ float4 make_float4(float3 a, float w)
 {
     return make_float4(a.x, a.y, a.z, w);
@@ -1010,6 +1012,7 @@ inline __host__ __device__ void operator/=(float3 &a, float3 b)
     a.y /= b.y;
     a.z /= b.z;
 }
+// 三个分量分别除以同一个标量。用 v / length(v) 求单位方向时，调用者需先考虑零长度的情况。
 inline __host__ __device__ float3 operator/(float3 a, float b)
 {
     return make_float3(a.x / b, a.y / b, a.z / b);
@@ -1267,6 +1270,8 @@ inline __host__ __device__ float dot(float2 a, float2 b)
 {
     return a.x * b.x + a.y * b.y;
 }
+// 三维点积返回标量。若 b 是单位向量，dot(a,b) 是 a 沿 b 的有符号投影长度。
+// 再乘 b 得到向量投影，a 减去这个投影便得到垂直于 b 的分量。
 inline __host__ __device__ float dot(float3 a, float3 b)
 {
     return a.x * b.x + a.y * b.y + a.z * b.z;
@@ -1310,6 +1315,7 @@ inline __host__ __device__ float length(float2 v)
 {
     return sqrtf(dot(v, v));
 }
+// 自身点积为 x² + y² + z²。传入两个位置之差，就得到两点间的欧氏距离。
 inline __host__ __device__ float length(float3 v)
 {
     return sqrtf(dot(v, v));

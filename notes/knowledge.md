@@ -1466,9 +1466,9 @@ T400 上每个 SM 有自己的 L1，多个 SM 共用片上 L2，显卡上的 GDD
 
 每轮在[开始计时前](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L180)从主机恢复输入。当前 CUDA 13.2 的 [Thrust CUDA 实现](https://github.com/NVIDIA/cccl/blob/v3.2.0/thrust/thrust/system/cuda/detail/sort.h) 对本例的数值键和默认比较方式选用 CUB 的基数排序。`-keybits` 在样例中只参与参数检查和打印，没有传到排序调用。最后的 [is_sorted](../cpp/2_Concepts_and_Techniques/radixSortThrust/radixSortThrust.cu#L263) 只检查键有序。若要校验原下标，还要确认它们构成 0 到 n−1 的排列，且每项满足 `h_keysSorted[j] == h_keys[h_values[j]]`。
 
-在粒子系统中，[calcHashD](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L158) 写出网格编号和粒子原下标，[sortParticles](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L225) 按网格编号排序。代入上表，[后续重排核函数](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L226)的全局线程 2 读取 `gridParticleIndex[2] = 4`，把 `oldPos[4]` 和 `oldVel[4]` 分别写到 `sortedPos[2]` 和 `sortedVel[2]`。相同网格的粒子因此连续存放。
+在粒子系统中，[calcHashD](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L184) 写出网格编号和粒子原下标，[sortParticles](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L256) 按网格编号排序。代入上表，[后续重排核函数](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L269)的全局线程 2 读取 `gridParticleIndex[2] = 4`，把 `oldPos[4]` 和 `oldVel[4]` 分别写到 `sortedPos[2]` 和 `sortedVel[2]`。相同网格的粒子因此连续存放。
 
-回到 [ParticleSystem::update](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L277) 串起这三次调用。网格 1 对应新位置区间 `[1, 3)`，遍历这段就能找到 P1 和 P4。碰撞结束后，[collideD](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L350) 再沿同一张表，把新位置 2 的速度写回原数组的第 4 项。
+回到 [ParticleSystem::update](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L300) 串起这三次调用。网格 1 对应新位置区间 `[1, 3)`，遍历这段就能找到 P1 和 P4。碰撞结束后，[collideD](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L430) 再沿同一张表，把新位置 2 的速度写回原数组的第 4 项。
 
 **为什么只验有序会漏错**　把输出下标的第 2 项从 4 改成 1，数组变为 `[5, 1, 1, 3, 0, 2]`。键仍然有序，两个位置查到的原键也都是 1，但 P1 用了两次，P4 丢失。临时副本复现了原版仍打印 `Test passed`。[独立修复 PR #488](https://github.com/NVIDIA/cuda-samples/pull/488) 在计时结束后检查下标范围、重复和键值对应关系，并让校验失败反映到进程退出码。学习分支保留原始逻辑。
 
@@ -2436,3 +2436,194 @@ cmake --build build/interval --parallel
 [计时代码](../cpp/2_Concepts_and_Techniques/interval/interval.cu#L155)中，`cudaEventElapsedTime` 返回毫秒。除以 `65536×100` 后乘 1000 才是微秒，原版乘 1000000，数值为纳秒，标签却写成了 us。本次三个模式折算后分别约 85.0、57.9、58.6 ns/方程。它们表示整批并发计算的总时间摊到每个方程上的值，无法据此推出单个线程从开始到结束的延迟。计时段不含回读或 CPU 参考计算。
 
 [上游修复提案 #496](https://github.com/NVIDIA/cuda-samples/pull/496) 保持屏幕只展示第一个方程的做法，把端点与数量检查扩展到所有列，并修正微秒换算。以一次独立运行的事件读数为例，379.304 ms × 1000 ÷ (65536×100) ≈ 0.05788 µs/方程。测试时分别扰动线程 0、1、58、32768 和 65535 的计数及区间，包含线程 58 的中间项，修复版都能检出，整列顺序颠倒仍可通过。学习分支保留原版逻辑以便复现。
+
+## 一颗粒子怎样找到邻居
+
+[particles 交互图](../cpp/2_Concepts_and_Techniques/particles/particles.html)用同一颗粒子对照第 1、50、100 步。以 16384 颗小球为例，每颗都遍历其余 16383 颗要检查 268419072 次距离。这个例子先用空间位置筛选候选，再算精确距离。第 1 步根据实测网格统计，全部小球合计只需 391834 次距离检查。两个数量都把 A 查 B 和 B 查 A 分开计数，均不含光标大球。这个比例随粒子分布变化，也没计入建表和排序的开销。
+
+从 [ParticleSystem::update](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L276) 读最省力。主机先用 [setParameters](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L132) 把参数拷进设备常量内存。下面按一轮模拟的读写顺序看，所有下标从 0 开始。
+
+| 调用 | 读什么 | 写什么 |
+| --- | --- | --- |
+| [integrateSystem](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L151) | Thrust 把同一原编号的位置和速度配成一对 | 原地更新速度、位置，处理墙面反弹 |
+| [calcHashD](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L161) | 按原编号读新位置 | 一对「格号、原编号」 |
+| [sortParticles](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L243) | 网格编号作键，原编号作值 | 按键一起重排两个整数数组，位置和速度仍按原编号存放 |
+| [reorderDataAndFindCellStartD](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L192) | 按排序下标查到原编号 | 复制到 `sortedPos`、`sortedVel`，记录每格的起止下标 |
+| [collideD](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L375) | 按排序下标读本粒子和邻居的快照 | 将新速度写回原编号，下一次积分再用 |
+
+### 703 号粒子的三套坐标
+
+- **初始摆放**　[reset](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L497) 取能装下 16384 颗的最小整数边长 26，25³ 只有 15625 个位置。[initGrid](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L444) 让 x 最快变化，`703 = 1×26² + 1×26 + 1`，对应 (1, 1, 1)。位置有小幅随机扰动。26 只用于初始排列。
+- **CUDA 线程**　[calcHash 的启动配置](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L164)为 64 个块，每块 256 个线程。`703 = 2×256 + 191`，所以 `blockIdx.x = 2`、`threadIdx.x = 191` 读 `pos[703]`。这是一个 `float4`，前三项是球心。此处 64 来自 `16384 / 256`。
+- **空间分格**　[默认每轴 64 格](../cpp/2_Concepts_and_Techniques/particles/particles.cpp#L79)，共 262144 格。[半径](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L60)为 1/64，格宽取直径 1/32，原点为 (−1, −1, −1)。粒子在移动，每次更新都要重新计算格号。
+
+第 1 步采用 `dt = 0.5`。703 号初速度为 0，[先更新速度，再更新位置](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L80)。全局阻尼为 1，`vy = −0.0003 × 0.5 = −0.00015`，所以 y 约减少 0.000075，从 −0.953101575 变成 −0.953176558。这里用碰撞前的速度。这颗球没有撞墙。
+
+```text
+pos[703].xyz ≈ (−0.953262210, −0.953176558, −0.953110814)
+(p + 1) × 32 ≈ (1.49561, 1.49835, 1.50045)
+取 floor 得 (1, 1, 1)
+hash = z × 64 × 64 + y × 64 + x = 4161
+```
+
+[calcGridPos 和 calcGridHash](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L136)把连续坐标变成三维整数格，再展平成一维地址。向右走一格，格号加 1。向 y 正方向走一格加 64，向 z 正方向走一格加 4096。按位与 63 会让越界的格号回绕，例如查询 z = −1 时访问 z = 63 的那层。此技巧要求每轴格数为 2 的幂。小球撞墙的处理发生在积分阶段，查询回绕不会把球传送到另一侧。
+
+### 同一格为什么能用两个下标表示
+
+先回忆 [6 个键值对](knowledge.md#排序后怎样找回原来的数据)。第 1 步格号恰好已按升序排列，很容易误以为原编号永远等于排序下标。切到[第 50 步](../cpp/2_Concepts_and_Techniques/particles/particles.html#s50)，703 号还在格 4161，729 号也进来了。这次回读的相邻四项如下。这里只要求同格记录连续，不能据此假设等键总是保持输入次序。
+
+| 排序下标 i | 格号 | `gridParticleIndex[i]` 原编号 | 与前一项比较 |
+| ---: | ---: | ---: | --- |
+| 703 | 4160 | 728 | 同格 |
+| 704 | 4161 | 703 | 第一次出现 4161，写 `cellStart[4161] = 704` |
+| 705 | 4161 | 729 | 同格，继续沿用起点 |
+| 706 | 4162 | 704 | 切换到下一格，写 `cellEnd[4161] = 706` |
+
+于是 4161 对应 `[704, 706)`，只迭代 704、705。[重排线程 704](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L269)用 `gridParticleIndex[704] = 703` 读 `oldPos[703]`、`oldVel[703]`，写到 `sortedPos[704]`、`sortedVel[704]`。碰撞核函数中，形参 `oldPos` 已经接收重排后的数组。负责排序下标 704 的线程处理原粒子 703，[最终写回](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L430) `newVel[703]`。
+
+**257 个共享内存元素怎样用**　[每块传入](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L202) `(256 + 1) × 4 = 1028` 字节。线程 tx 把自己的格号放在 `sharedHash[tx+1]`。[块内同步](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L221)确保本块所有线程已写完，随后读 `sharedHash[tx]` 拿到前一个格号。以第 50 步的 i = 704 为例，tx = 192 把 4161 写到下标 193，再读线程 191 放在下标 192 的 4160，便知道格号变了。
+
+换到[第 1 步的 i = 256](../cpp/2_Concepts_and_Techniques/particles/particles.html#block)。此时 tx = 0，它把自己的 598 写入下标 1，又从**全局内存**补读 `gridParticleHash[255] = 597` 到本块下标 0。排序结果在启动这个核函数前已经就绪，块之间不用互相等待。全局 i = 0 没有前一个元素，[直接写起点](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L251)。最后一个线程负责写最后一格的尾后下标 16384。
+
+### 27 格能筛掉多少候选
+
+[collideD](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L404) 沿三个轴各取 −1、0、1，合计 27 格，包含自己那一格。等半径小球需要球心距离小于一个直径才会重叠。只要某轴相隔两格或更多，该轴的距离就至少有一个格宽。若把格宽缩小，或换用更大的作用半径，就要重新评估搜索范围。程序对半径 0.2 的光标球另做一次检测。
+
+[collideCell](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L331) 先读 `cellStart[hash]`。主机每轮[将起点数组填为全 1](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L197)。起点仍为 `0xffffffff` 就跳过，因而不需要清空 `cellEnd`。非空格遍历 `[start,end)`，用 `j != index` 排除自己的排序下标。
+
+| 703 号所在步 | 格号 | 本格范围 | 自己的排序下标 | 27 格内排除自己后 | 距离小于 0.03125 |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 1 | 4161 | [703, 704) | 703 | 26 颗 | 3 颗 |
+| 50 | 4161 | [704, 706) | 704 | 35 颗 | 4 颗 |
+| 100 | 8257 | [1343, 1348) | 1344 | 53 颗 | 11 颗 |
+
+第 1 步的 3 颗分别是 27、677、702 号。左右各看一颗，702 号在格 4160，距离约 0.03102709，发生重叠。704 号在格 4162，距离约 0.03127288，没碰到。到[第 100 步](../cpp/2_Concepts_and_Techniques/particles/particles.html#s100)，754 号已与 703 号同格，距离约 0.03607023，仍然没有重叠。一个立方格的体对角线比边长长。
+
+### 如何核对粒子位置
+
+在仓库根目录用已配置的 CUDA 工具链执行。以下是 Linux 和 T400 的配置。即使不打开窗口，[构建目标](../cpp/2_Concepts_and_Techniques/particles/CMakeLists.txt#L31)也需要 OpenGL 和 GLUT 开发库。
+
+```bash
+cmake -S cpp/2_Concepts_and_Techniques/particles -B build/particles \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/particles --target particles --parallel
+(cd build/particles && ./particles -file=data/ref_particles.bin)
+(cd build/particles && ./particles -benchmark -i=100)
+```
+
+- **参考文件模式**　[initParams](../cpp/2_Concepts_and_Techniques/particles/particles.cpp#L650) 在传入 `-file` 后把时间步长设为 0。原程序运行一次，比较 65536 个 float 并输出 `OK`。该检查有容差。单独用 `update(0)` 取回的全部位置和本次生成的 `particles.bin` 逐字节一致。
+- **模拟模式**　不带 `-file` 时，[默认步长为 0.5](../cpp/2_Concepts_and_Techniques/particles/particles.cpp#L114)。原版无窗口运行 100 步成功。命令本身只打印汇总。交互图的数据另用临时程序复用原始目标文件，按 [CONFIG_GRID 初始化](../cpp/2_Concepts_and_Techniques/particles/particles.cpp#L154)并调用 [update](../cpp/2_Concepts_and_Techniques/particles/particles.cpp#L220)。回读原始位置、速度、排序副本、格号、原编号和各格范围。逐项检查格号有序、原编号无重复无遗漏、位置映射一致、每个非空区间覆盖正确。按回读位置复算球心距离。T400 和 CUDA 13.2 上两次独立运行在表中三个时刻一致。跨平台随机数序列、浮点误差和等键次序可能改变具体数值。
+
+## 碰撞怎样改变下一步的速度
+
+[第 50 步碰撞交互图](../cpp/2_Concepts_and_Techniques/particles/particles.html#collision)可切换四颗邻居。先选 729 号，沿一个线程看完整个调用过程。
+
+[collide](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L215) 为 16384 颗粒子启动 256 个线程块，每块 64 个线程。与前面每块 256 个线程的重排核函数不同。此时 `blockIdx.x = 11`、`threadIdx.x = 0` 对应全局下标 704。[collideD](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L375) 读 `oldPos[704]`、`oldVel[704]`，取得原粒子 703 的位置与碰撞前速度。进入 [collideCell](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L355)，格 4161 的区间是 [704, 706)。跳过自己 j = 704，用 j = 705 取原粒子 729，一起传给 [collideSpheres](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L283)。
+
+| 球 | 排序下标 | 球心 (x, y, z) | 积分后、碰撞前速度 (vx, vy, vz) |
+| --- | ---: | --- | --- |
+| A，703 号 | 704 | (−0.94815415, −0.96299034, −0.94159013) | (0.00195257, −0.00152313, 0.00143256) |
+| B，729 号 | 705 | (−0.95490670, −0.94039035, −0.95630509) | (−0.00075338, −0.00249987, 0.00042327) |
+
+### 一对球沿哪个方向分开
+
+1. `relPos = posB − posA` 从 A 指向 B。[长度](../Common/helper_math.h#L1319)约为 0.02780084，小于半径之和 0.03125，重叠约 0.00344916。若刚好相切，严格小于条件不成立，返回零向量。
+2. `norm = relPos / dist` 约为 (−0.242890, 0.812925, −0.529299)。B 在 A 的斜上方，A 受到的弹力沿 −norm，向下的分量为负。这里要求球心不重合，原例没有给 `dist == 0` 单独选取法线。
+3. [相对速度](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L304)是 `velB − velA`。点积 `dot(relVel, norm) ≈ 0.00039745` 为正，两球中心的距离正在增大，但这一刻还有重叠。沿球心连线的相对速度为[点积](../Common/helper_math.h#L1275)乘以法线，减掉它就得到表面相对滑动的速度 `tanVel`。
+
+```cpp
+float3 tanVel = relVel - dot(relVel, norm) * norm;
+```
+
+用[默认系数](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L74)代入[四项贡献](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L311)，只盯着 Y 轴就能判断方向。
+
+| 729 号对 703 号的影响 | 向量计算 | Y 分量约为 |
+| --- | --- | ---: |
+| 弹力 | `−0.5 × 重叠量 × norm` | −0.00140195 |
+| 阻尼 | `0.02 × relVel`，用完整的相对速度 | −0.00001953 |
+| 剪切 | `0.1 × tanVel`，只取切向相对运动 | −0.00012998 |
+| 吸引 | `0 × relPos`，只在重叠分支内计算 | 0 |
+| 单对小球合计 | 加到 703 号的速度上 | **−0.00155147** |
+
+[写回处](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L430)直接使用 `vel + force`，这里的 `force` 按一次更新的速度增量使用。没有再除以质量或乘一次时间步长。`damping` 是碰撞项，`globalDamping` 用于积分，`boundaryDamping` 用于撞墙，三处不要混在一起。
+
+### 两个线程都算这次碰撞会重复吗
+
+[主机传参](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L326)把排序副本 `m_dSortedVel` 用作输入，原顺序的 `m_dVel` 用作输出。两个线程读同一时刻的旧数据，各写一颗球。交换 A 与 B 后，法线和相对速度都反向，这一对给两颗球的速度增量也互为相反数。
+
+| 碰撞线程 | 从排序数组读自己 | 从排序数组读邻居 | 最终唯一写入位置 |
+| --- | --- | --- | --- |
+| 704 | 704 → 703 号 | 705 → 729 号 | `newVel[703]` |
+| 705 | 705 → 729 号 | 704 → 703 号 | `newVel[729]` |
+
+每个线程先在局部变量中加完邻居的贡献。原编号数组是一一对应的排列，因此这里不用 `atomicAdd`。如果改成每对球只算一次，同时更新两颗球，就要另外处理多个线程同时更新同一颗球的问题。
+
+第 50 步的 703 号在 35 颗候选里与 4 颗球重叠。[光标球](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L416)距离约 1.76724，超过半径之和 0.215625，贡献为 0。下面按遍历顺序列出竖直分量，保留到小数点后 8 位。
+
+```text
+碰撞前 vy                       −0.00152313
+677、729、1353、1405 的贡献     +0.00205542 − 0.00155147 + 0.00167547 − 0.00149739
+合计 Δvy                       +0.00068203
+写回 newVel[703].y             −0.00084110
+```
+
+**向上的增量让它下落得慢了。** 这一步 [integrateSystem](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L295) 已经写完 `pos[703].y ≈ −0.96299034`，碰撞核函数不再写位置。第 51 步[重新积分](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L80)，先计重力，`vy ≈ −0.00084110 − 0.0003 × 0.5 = −0.00099110`。再用这个速度乘 0.5 更新 y，GPU 读回约 −0.96348590。它仍在下落。
+
+## 一个点怎样画成小球
+
+[交互图的着色部分](../cpp/2_Concepts_and_Techniques/particles/particles.html#sprite)可以依次切换方形覆盖区域、裁圆、法线和漫反射。法线颜色是为复习增加的观察方式。原程序在一个片元着色器中完成裁剪、法线恢复和光照。
+
+### CUDA 写入的球心怎样交给 OpenGL
+
+[main](../cpp/2_Concepts_and_Techniques/particles/particles.cpp#L783) 注册 GLUT 回调。窗口需要重绘时调用 [display](../cpp/2_Concepts_and_Techniques/particles/particles.cpp#L273)，未暂停就调用 `psystem->update(timestep)`。Linux 构建中，多份 C++ 文件共用 [helper_gl.h 中的 GL 函数指针](../Common/helper_gl.h#L64)。再沿以下路径看位置缓冲区。
+
+| 时机 | 操作 | 资源归属与读写 |
+| --- | --- | --- |
+| 初始化 | [创建位置 VBO](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L185)，[注册给 CUDA](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L85) | OpenGL 分配 16384 × 16 = 262144 字节，CUDA 得到资源句柄。初始位置经 [setArray](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L421) 写入时会注销并重新注册 |
+| 每次更新开始 | [mapGLBufferObject](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L98) | 映射 1 个资源，流参数为 0。`cudaGraphicsResourceGetMappedPointer` 返回本次有效的设备地址和可访问的字节数 |
+| CUDA 更新 | [积分、排序、碰撞](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L291) | 积分按原编号写位置 VBO，排序另做副本。碰撞写速度数组 |
+| CUDA 更新结束 | [unmapGLBufferObject](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L338) | 交还图形 API，旧指针停止使用。下一次映射重新取指针 |
+| 绘制 | [setVertexBuffer](../cpp/2_Concepts_and_Techniques/particles/render_particles.cpp#L67) 保存 VBO 编号和数量，[绘制调用](../cpp/2_Concepts_and_Techniques/particles/render_particles.cpp#L92)读取位置与颜色 | 703 号的四个 float 从位置缓冲区偏移 `703 × 16 = 11248` 字节处开始。无需每帧把坐标拷到 CPU 再传回 |
+| 销毁 | [注销后删除](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L260) | CUDA 注销图形资源，OpenGL 删除缓冲区。非图形模式的独立设备分配走 `cudaFree` |
+
+[CUDA 图形互操作的同步约定](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__INTEROP.html)保证，先前提交的图形工作完成后，映射所指定流的后续 CUDA 工作才能开始。解除映射时，该流在此之前提交的 CUDA 工作要先于后续图形工作完成。映射期间 OpenGL 不应访问这块资源。这里保护的是同一块位置缓冲区的先后读写。
+
+### 方形点怎样有了球面光照
+
+[显示回调](../cpp/2_Concepts_and_Techniques/particles/particles.cpp#L319)里的 `glutSolidSphere` 只绘制一个红色光标球。16384 颗小球走 [PARTICLE_SPHERES](../cpp/2_Concepts_and_Techniques/particles/render_particles.cpp#L124) 分支，提交 `glDrawArrays(GL_POINTS, 0, 16384)`。每个粒子提供一个顶点。`GL_COORD_REPLACE_ARB` 让片元获得点内部的局部 UV，这里没有采样球面贴图。
+
+1. [顶点着色器](../cpp/2_Concepts_and_Techniques/particles/shaders.cpp#L37) 用模型视图投影矩阵生成裁剪坐标，另用观察空间距离控制点的像素边长。[窗口高度 480、垂直视角 60°](../cpp/2_Concepts_and_Techniques/particles/particles.cpp#L366)时，`pointScale ≈ 831.38`。初始视图向 z 负方向平移 3，第 50 步的 703 号离相机约 4.16683，`gl_PointSize ≈ (1/64) × 831.38 / 4.16683 ≈ 3.12` 像素。
+2. [片元着色器](../cpp/2_Concepts_and_Techniques/particles/shaders.cpp#L63) 令 `x = 2u − 1`，`y = 1 − 2v`。UV 的 v 向下增加，法线的 y 向上增加。若 `x² + y² > 1` 就丢弃这个片元，否则用 `z = √(1 − x² − y²)` 得到朝向观察者的半球法线。
+3. [漫反射](../cpp/2_Concepts_and_Techniques/particles/shaders.cpp#L84) 系数为 `max(0, dot(lightDir, N))`。光从右上前方照来。右上侧比圆心更亮，左下侧更暗。原程序把系数乘以[每个粒子的颜色](../cpp/2_Concepts_and_Techniques/particles/particleSystem.cpp#L215)。`N.z` 用于光照，代码没有写 `gl_FragDepth`，点覆盖的圆面仍沿用点的深度。
+
+### 离屏实测怎样核对
+
+在 T400、CUDA 13.2 上，原程序 `-benchmark -i=51` 完成。另用临时测试程序复用原样例的粒子系统、CUDA 核函数、渲染器和着色器，创建 EGL 离屏 OpenGL 4.6 上下文。`CONFIG_GRID` 初始化后步长 0.5，第 49、50、51 步从 GL 位置 VBO 及各设备数组读到的位置、速度、排序副本、格号和原编号与无 GL 路径逐字节一致。用回读的输入按双精度复算 4 个邻居的增量，再加碰撞前速度，三个分量与 `newVel[703]` 的最大绝对差约为 9.8×10⁻¹⁰。
+
+第 50 步按默认相机和 640×480 视口绘制 16384 个粒子点。为单独观察片元，另在 479×479 视口中央绘制一个白色点，调整相机距离使边长约为 100 像素。以下 UV 是按目标点宽推算的取样点，数值是 `glReadPixels` 读出的 8 位红色通道。
+
+| 取样位置 | UV | 漫反射系数约值 | 实测通道值 |
+| --- | --- | ---: | ---: |
+| 圆心 | (0.5, 0.5) | 0.577 | 147 |
+| 右侧或上侧 | (0.75, 0.5) 或 (0.5, 0.25) | 0.788 | 201 |
+| 下侧 | (0.5, 0.75) | 0.211 | 54 |
+| 右上 | (0.75, 0.25) | 0.985 | 251 |
+| 圆外 | (0.9, 0.1) | 丢弃 | 64，背景灰色 |
+
+表中圆内各点的深度都是 0.228821，圆外取样点保留清屏深度 1。这个对照只运行了离屏绘制，未启动 GLUT 交互窗口。
+
+## 游戏里的碰撞检测也会用到 CUDA 吗
+
+和这次的粒子系统一样，游戏里的物理引擎通常先缩小候选集合，再做精确的几何检测。具体怎样分区、如何求解接触，以及在哪个处理器上执行，是可以分别选择的。
+
+| 阶段 | 本例中第 50 步的 703 号 | 游戏物理中的对应工作 |
+| --- | --- | --- |
+| 粗检测（Broad Phase） | [查找 27 格](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L404)，排除自己后得到 35 颗候选 | 用包围盒、扫描与剪枝或空间层次结构筛掉不可能相交的物体 |
+| 精检测（Narrow Phase） | [比较距离和半径之和](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L297)，发现 4 颗重叠 | 按碰撞形状计算距离、接触点和法线 |
+| 碰撞响应（Collision Response） | [累加速度增量](../cpp/2_Concepts_and_Techniques/particles/particles_kernel_impl.cuh#L433)，只写回 703 号 | 根据接触约束、摩擦和恢复系数等更新运动状态 |
+
+本例所有小球等大，格宽等于直径，所以每个球心只登记到一个格子就够了。换成一辆跨过几十个小格的卡车，只登记其中心并搜索周围 27 格就可能漏掉车头处的接触。可按包围盒覆盖的区域登记，或改用[扫描与剪枝](https://nvidia-omniverse.github.io/PhysX/physx/latest/docs/RigidBodyCollision.html)或[动态包围盒树](https://box2d.org/documentation/group__tree.html)等结构。
+
+[PhysX 默认使用 CPU](https://nvidia-omniverse.github.io/PhysX/physx/latest/index.html)。在支持 CUDA 的环境中，设置好 CUDA 上下文管理器后，可在创建场景时分别启用 GPU 粗检测（`PxBroadPhaseType::eGPU`）和 GPU 刚体动力学（`PxSceneFlag::eENABLE_GPU_DYNAMICS`）。后者包括支持的接触生成和约束求解。可以混合分工，具体要看物体数量、数据在哪里、游戏逻辑何时需要结果以及同步开销。[PhysX 的 GPU 模拟选项](https://nvidia-omniverse.github.io/PhysX/physx/latest/docs/GPURigidBodies.html)
+
+判断一款程序是否使用 CUDA 做物理计算，需要追踪物理引擎的配置和计算调用。仅凭 OpenGL 或其他图形 API 在 GPU 上画出效果无法确定。本例可以明确追到 [collideD 的核函数启动](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L231)，它直接使用 CUDA，没有依赖 PhysX。

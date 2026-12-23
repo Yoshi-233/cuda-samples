@@ -25,5 +25,7 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+// 这两个指针指向 shaders.cpp 里生成的 GLSL 字符串。ParticleRenderer::_initGL 取出它们，
+// 交给 OpenGL 编译、链接成同一个 program。切换显示模式时复用该 program。
 extern const char *vertexShader;
 extern const char *spherePixelShader;

@@ -1193,10 +1193,71 @@ CPU 遍历了所有编号，原版检查却只读第 0 列。线程 32768 的第
 
 </details>
 
+## 同格的两个粒子各读哪个下标
+
+切到 [particles 第 50 步](../cpp/2_Concepts_and_Techniques/particles/particles.html#s50)。格 4161 的范围是 `[704, 706)`，原编号依次为 703、729。负责 703 号的碰撞线程应该跳过哪个 j、从哪里读邻居、最后把自己的新速度写到哪里？
+
+<details>
+<summary>先辨认两处下标的含义</summary>
+
+`index = 704`，循环只取 704、705，跳过 704。`oldPos[705]` 和 `oldVel[705]` 是排序副本中 729 号的数据。最后通过 `gridParticleIndex[704] = 703` 写回 `newVel[703]`。如果误读排序副本的 703，读到的是 728 号。[排序与写回](knowledge.md#同一格为什么能用两个下标表示)
+
+</details>
+
+[第 1 步](../cpp/2_Concepts_and_Techniques/particles/particles.html#block)的重排线程 256 是本块第一个线程。本块没有线程 −1，怎样知道上一个格号？需要等上一个线程块完成吗？
+
+<details>
+<summary>核对 sharedHash 的前两项</summary>
+
+排序已完成。线程 0 从全局内存补读 `gridParticleHash[255] = 597` 放到 `sharedHash[0]`，自己的 598 放到 `sharedHash[1]`。只做块内同步。比较后同时写 `cellEnd[597] = 256`、`cellStart[598] = 256`。[257 个元素的分工](knowledge.md#同一格为什么能用两个下标表示)
+
+</details>
+
+[第 100 步](../cpp/2_Concepts_and_Techniques/particles/particles.html#s100)的 703、754 号都在格 8257，能直接判定重叠吗？27 格最多只查 26 颗邻居吗？
+
+<details>
+<summary>区分格数、粒子数和重叠数</summary>
+
+格宽 0.03125，两颗球心距离约 0.03607023，同格也可以不重叠。每格可能为空，也可能有多颗粒子。703 号查 27 格，排除自己还剩 53 颗，只有 11 颗满足距离条件。[实测邻域](knowledge.md#27-格能筛掉多少候选)
+
+</details>
+
+## 竖直速度增加为什么仍会下落
+
+[第 50 步](../cpp/2_Concepts_and_Techniques/particles/particles.html#collision)的 703 号和 729 号分别由碰撞线程 704、705 处理。这一对会计算两次，为什么 703 号只受到一次来自 729 号的作用？
+
+<details>
+<summary>核对每个线程的输出下标</summary>
+
+704 和 705 都只读排序副本。线程 704 把 729 号的影响累加到自己的局部变量，最后写入 `newVel[703]`。线程 705 反过来计算，最终写入 `newVel[729]`。两次计算服务于不同的输出。[输入与写回](knowledge.md#两个线程都算这次碰撞会重复吗)
+
+</details>
+
+碰撞前 `vy ≈ −0.00152313`，四颗邻居合计给出 `Δvy ≈ +0.00068203`。第 50 步画面中的球心会马上上移吗？第 51 步呢？
+
+<details>
+<summary>核对更新顺序</summary>
+
+第 50 步积分已经结束，碰撞只改变速度。碰撞后 `vy ≈ −0.00084110`，仍然为负。第 51 步计入重力再积分，y 从 −0.96299034 降至约 −0.96348590。[两步的读数](knowledge.md#两个线程都算这次碰撞会重复吗)
+
+</details>
+
+## 着色器算出的高度写进深度缓冲了吗
+
+在[点精灵交互图](../cpp/2_Concepts_and_Techniques/particles/particles.html#sprite)依次选圆心、右上、圆外。哪些位置改变颜色？哪些位置保留原深度？
+
+<details>
+<summary>对照 N.z 和片元深度</summary>
+
+圆心的 `N.z = 1`，右上取样点约为 0.7071。光从右上前方照来，右上反而更亮。片元着色器只写颜色，两个位置都写入同一个点的深度。圆外执行 `discard`，颜色和深度都保留原值。[灰度与深度读数](knowledge.md#离屏实测怎样核对)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
 | --- | --- |
+| 游戏里的碰撞检测也会先查附近的物体吗？物理计算会用到 CUDA 吗？ | [粗检测、精检测、响应与 CPU/GPU 分工](knowledge.md#游戏里的碰撞检测也会用到-cuda-吗) |
 | 实际 CUDA 排序常用双调吗？一个大数组和很多组短数组分别怎么选？ | [基数排序、归并排序与双调排序的适用场景](knowledge.md#实际排序怎么选) |
 | `__threadfence()` 和 Arm 的 DMB、DSB 有什么相似之处？能推断两次写入分别停在 L1、L2 吗？ | [访存顺序与缓存位置](knowledge.md#访存顺序与缓存位置) |
 | 同一个线程先后读写 Bank 0 会冲突吗？不同 warp 访问同一个 Bank 会排队吗？ | [按一次请求判断 Bank Conflict](knowledge.md#按一次请求判断-bank-conflict) |

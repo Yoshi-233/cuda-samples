@@ -37,6 +37,8 @@
 #include "vector_functions.h"
 
 // Particle system class
+// 管理一套粒子的状态和临时数组。先在 particleSystem.cpp 读 reset、update，
+// 再跟入 particleSystem_cuda.cu 看每个阶段怎样交给 GPU。渲染交给独立的 ParticleRenderer。
 class ParticleSystem
 {
 public:
@@ -50,6 +52,7 @@ public:
         VELOCITY,
     };
 
+    // 一次 update 推进一步。reset 重写位置和速度，保留已按粒子数和格子数分配的存储。
     void update(float deltaTime);
     void reset(ParticleConfig config);
 
@@ -58,17 +61,21 @@ public:
 
     int getNumParticles() const { return m_numParticles; }
 
+    // 窗口路径交给 OpenGL 的是整数 VBO 编号。默认显示回调把这两个编号交给渲染器。
     unsigned int getCurrentReadBuffer() const { return m_posVbo; }
     unsigned int getColorBuffer() const { return m_colorVBO; }
 
+    // 无窗口路径没有创建相应的 GL 缓冲区。下面名字里带 VBO 的成员实际保存 cudaMalloc 得到的设备地址。
     void *getCudaPosVBO() const { return (void *)m_cudaPosVBO; }
     void *getCudaColorVBO() const { return (void *)m_cudaColorVBO; }
 
     void dumpGrid();
     void dumpParticles(uint start, uint count);
 
+    // 该 setter 只保存迭代次数。当前 update 没有根据它循环调用 collide，主机每步调用一次。
     void setIterations(int i) { m_solverIterations = i; }
 
+    // 这些 setter 改的是主机参数。下次调用 update 时，由 setParameters 一起拷到设备常量内存。
     void setDamping(float x) { m_params.globalDamping = x; }
     void setGravity(float x) { m_params.gravity = make_float3(0.0f, x, 0.0f); }
 
@@ -102,6 +109,7 @@ protected: // data
     uint m_numParticles;
 
     // CPU data
+    // 每颗在主机端占 4 个 float。m_hPos[4*i+1] 是第 i 颗的 y，初始摆放和调试回读用到主机数组。
     float *m_hPos; // particle positions
     float *m_hVel; // particle velocities
 
@@ -110,13 +118,18 @@ protected: // data
     uint *m_hCellEnd;
 
     // GPU data
+    // 看实际位置数据要跟 update 中的局部变量 dPos。它取自映射的 VBO 或 m_cudaPosVBO。
+    // m_dVel 始终按原编号保存，碰撞会把本轮的新速度写回这里。
     float *m_dPos;
     float *m_dVel;
 
+    // 只用于按格子遍历的快照。每轮重排后，两个数组的下标含义都变成按格号排序后的位置。
     float *m_dSortedPos;
     float *m_dSortedVel;
 
     // grid data for sorting method
+    // 前两个数组长度为粒子数 N，后两个数组长度为空间格数 C。默认 N = 16384，C = 262144。
+    // 由格号查 [start,end)，再由排序下标查原编号。第 50 步格 4161 → [704,706) → 703、729 号。
     uint *m_dGridParticleHash;  // grid hash value for each particle
     uint *m_dGridParticleIndex; // particle index for each particle
     uint *m_dCellStart;         // index of start of each cell in sorted list
@@ -130,6 +143,7 @@ protected: // data
     float *m_cudaPosVBO;   // these are the CUDA deviceMem Pos
     float *m_cudaColorVBO; // these are the CUDA deviceMem Color
 
+    // CUDA 注册 GL 缓冲区后得到的资源句柄。要访问其中的数据，仍需先映射并获得本次有效的设备地址。
     struct cudaGraphicsResource *m_cuda_posvbo_resource;   // handles OpenGL-CUDA exchange
     struct cudaGraphicsResource *m_cuda_colorvbo_resource; // handles OpenGL-CUDA exchange
 

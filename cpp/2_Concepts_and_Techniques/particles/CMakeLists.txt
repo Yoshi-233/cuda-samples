@@ -26,11 +26,15 @@ if(WIN32)
     endif()
 endif()
 
+# 即使运行时选择 -benchmark 或 -file，下面仍把渲染部分编进同一个程序。
+# 缺少 OpenGL 或 GLUT 开发库时会跳过整个 particles 目标，可先检查配置阶段的输出。
 find_package(OpenGL)
 find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # 主机入口、粒子状态、CUDA 封装、点渲染和 GLSL 字符串最终链接在一起。
+        # particles_kernel_impl.cuh 被 particleSystem_cuda.cu 包含，设备代码随这个编译单元一起编译。
         add_executable(particles particleSystem.cpp particleSystem_cuda.cu particles.cpp render_particles.cpp shaders.cpp)
         target_compile_options(particles PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(particles PRIVATE cxx_std_17 cuda_std_17)
@@ -44,6 +48,7 @@ if(${OpenGL_FOUND})
             ${GLUT_LIBRARIES}
         )
         # Copy the data directory to the output directory
+        # 在构建目录运行 ./particles -file=data/ref_particles.bin 时会使用这里复制过去的参考文件。
         add_custom_command(TARGET particles POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_CURRENT_SOURCE_DIR}/data

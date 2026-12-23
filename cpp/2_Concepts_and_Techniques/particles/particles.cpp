@@ -36,6 +36,9 @@
     - added support for automated testing and comparison to a reference value.
 */
 
+// 先沿一个模拟步读 particleSystem.cpp 的 update，再回到这里看 display 何时调用它。
+// particleSystem_cuda.cu 负责把主机请求转成 CUDA 与 Thrust 操作，particles_kernel_impl.cuh 写实际计算。
+// 渲染看 render_particles.cpp 和 shaders.cpp。同目录 particles.html 可交互查看从格号到着色的全过程。
 // OpenGL Graphics includes
 #include <helper_gl.h>
 #if defined(WIN32)
@@ -71,6 +74,8 @@
 #define MAX_EPSILON_ERROR 5.00f
 #define THRESHOLD         0.30f
 
+// GRID_SIZE 是每个轴的格数，默认一共 64³ = 262144 格。NUM_PARTICLES 是球的总数。
+// 初始化每边先排 26 颗，找邻居沿每轴划成 64 格，CUDA 启动时再按核函数选线程块大小。
 #define GRID_SIZE     64
 #define NUM_PARTICLES 16384
 
@@ -79,6 +84,7 @@ const uint width = 640, height = 480;
 // view params
 int                           ox, oy;
 int                           buttonState        = 0;
+// 初始模型视图平移为 (0,0,−3)。相机参数的 lag 版本用于平滑鼠标操作，供当前帧真正绘制。
 float                         camera_trans[]     = {0, 0, -3};
 float                         camera_rot[]       = {0, 0, 0};
 float                         camera_trans_lag[] = {0, 0, -3};
@@ -103,12 +109,15 @@ uint3 gridSize;
 int   numIterations = 0; // run until exit
 
 // simulation parameters
+// timestep 是每次 update 推进的模拟步长，计时器测出的帧耗时不会替换它。
+// 滑块里 gravity 存正的大小，display 调用 setGravity 时取负，使重力沿世界坐标 −Y。
 float timestep   = 0.5f;
 float damping    = 1.0f;
 float gravity    = 0.0003f;
 int   iterations = 1;
 int   ballr      = 10;
 
+// 窗口模式的碰撞参数。collideDamping 控制相对速度，和积分用的全局 damping 分开调整。
 float collideSpring = 0.5f;
 ;
 float collideDamping = 0.02f;
@@ -144,10 +153,13 @@ extern "C" void copyArrayFromDevice(void *host, const void *device, unsigned int
 // initialize particle system
 void initParticleSystem(int numParticles, uint3 gridSize, bool bUseOpenGL)
 {
+    // 两条运行路径都创建粒子系统并按规则网格摆放。第三个参数决定位置存放在 GL 的 VBO 还是普通显存。
     psystem = new ParticleSystem(numParticles, gridSize, bUseOpenGL);
     psystem->reset(ParticleSystem::CONFIG_GRID);
 
     if (bUseOpenGL) {
+        // 渲染器在构造时编译 GLSL。所有小球共用半径，颜色缓冲区在初始化时生成。
+        // 位置缓冲区编号则在 display 的 update 完成后交给 renderer。
         renderer = new ParticleRenderer;
         renderer->setParticleRadius(psystem->getParticleRadius());
         renderer->setColorBuffer(psystem->getColorBuffer());
@@ -170,6 +182,7 @@ void cleanup()
 void initGL(int *argc, char **argv)
 {
     glutInit(argc, argv);
+    // RGB 颜色、深度缓冲、双缓冲。display 在后缓冲画完整帧，最后 glutSwapBuffers 显示它。
     glutInitDisplayMode(GLUT_RGB | GLUT_DEPTH | GLUT_DOUBLE);
     glutInitWindowSize(width, height);
     glutCreateWindow("CUDA Particles");
@@ -194,9 +207,12 @@ void initGL(int *argc, char **argv)
     glutReportErrors();
 }
 
+// 无窗口入口。例子可用 -benchmark -i=100 连续推进 100 步，或用 -file=data/ref_particles.bin 做参考比较。
+// 每一步都沿用上一步的位置和速度。这里没有调用 GLUT 回调，也没有渲染耗时。
 void runBenchmark(int iterations, char *exec_path)
 {
     printf("Run %u particles simulation for %d iterations...\n\n", numParticles, iterations);
+    // 先等之前提交的设备工作结束，再开始主机计时，避免把初始化开销混进模拟循环。
     cudaDeviceSynchronize();
     sdkStartTimer(&timer);
 
@@ -204,8 +220,11 @@ void runBenchmark(int iterations, char *exec_path)
         psystem->update(timestep);
     }
 
+    // 核函数提交后主机可以继续走。这里等整批设备工作完成才停表，避免只量到命令提交时间。
     cudaDeviceSynchronize();
     sdkStopTimer(&timer);
+    // 计时器给出总毫秒，乘 0.001 后除以迭代数得到每步秒数。下面再用每步粒子数除以秒数，
+    // 换算为每秒更新多少千颗粒子。这个数包含积分、建表和碰撞，与每秒发生多少次碰撞不同。
     float fAvgSeconds = ((float)1.0e-3 * (float)sdkGetTimerValue(&timer) / (float)iterations);
 
     printf("particles, Throughput = %.4f KParticles/s, Time = %.5f s, Size = %u "
@@ -218,6 +237,8 @@ void runBenchmark(int iterations, char *exec_path)
 
     if (g_refFile) {
         printf("\nChecking result...\n\n");
+        // 只回读位置数组，velocity、格号和排序下标都不在这个文件中。默认 16384 个 float4，
+        // 所以写出 262144 字节，比较 65536 个 float。OK 表示通过指定容差，不能据此判断速度或邻接关系。
         float *hPos = (float *)malloc(sizeof(float) * 4 * psystem->getNumParticles());
         copyArrayFromDevice(hPos, psystem->getCudaPosVBO(), 0, sizeof(float) * 4 * psystem->getNumParticles());
 
@@ -248,12 +269,14 @@ void computeFPS()
     }
 }
 
+// GLUT 的重绘回调。先按需推进模拟，再画场景。暂停只跳过 update，仍可转动视角观察静止画面。
 void display()
 {
     sdkStartTimer(&timer);
 
     // update the simulation
     if (!bPause) {
+        // 界面变量先写入主机 m_params。update 再把该结构复制到设备端常量 cudaParams。
         psystem->setIterations(iterations);
         psystem->setDamping(damping);
         psystem->setGravity(-gravity);
@@ -265,6 +288,7 @@ void display()
         psystem->update(timestep);
 
         if (renderer) {
+            // 此刻位置 VBO 已解除 CUDA 映射。把 GL 缓冲区编号和粒子数交给渲染器，无需主机回读坐标。
             renderer->setVertexBuffer(psystem->getCurrentReadBuffer(), psystem->getNumParticles());
         }
     }
@@ -276,6 +300,7 @@ void display()
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
 
+    // 目标值与当前值的差每帧追上 10%。下面依次设置平移和旋转，得到顶点着色器使用的模型视图矩阵。
     for (int c = 0; c < 3; ++c) {
         camera_trans_lag[c] += (camera_trans[c] - camera_trans_lag[c]) * inertia;
         camera_rot_lag[c] += (camera_rot[c] - camera_rot_lag[c]) * inertia;
@@ -292,6 +317,7 @@ void display()
     glutWireCube(2.0);
 
     // collider
+    // 红色光标球单独使用 GLUT 的球体网格。保存和恢复矩阵，防止大球的平移也作用到后面的所有小球。
     glPushMatrix();
     float3 p = psystem->getColliderPos();
     glTranslatef(p.x, p.y, p.z);
@@ -300,6 +326,7 @@ void display()
     glPopMatrix();
 
     if (renderer && displayEnabled) {
+        // 默认 PARTICLE_SPHERES 模式提交 16384 个 GL_POINTS，顶点着色器计算点大小，片元着色器裁圆和算光照。
         renderer->display(displayMode);
     }
 
@@ -340,6 +367,8 @@ void reshape(int w, int h)
 {
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
+    // 这里的 60 是垂直视场角（度），宽高比用浮点除法。同步更新渲染器的 h 和 FOV，
+    // 让窗口尺寸变化后，屏幕上的点大小仍与投影尺度一起变化。
     gluPerspective(60.0, (float)w / (float)h, 0.1, 100.0);
 
     glMatrixMode(GL_MODELVIEW);
@@ -396,6 +425,8 @@ void xform(float *v, float *r, GLfloat *m)
 }
 
 // transform vector by transpose of matrix
+// 这里只取模型视图矩阵左上角旋转部分的转置，利用正交旋转的逆等于转置。
+// 速度、移动方向不受平移影响。若变换的是一个位置，下面的 ixformPoint 会先减去平移。
 void ixform(float *v, float *r, GLfloat *m)
 {
     r[0] = v[0] * m[0] + v[1] * m[1] + v[2] * m[2];
@@ -447,6 +478,8 @@ void motion(int x, int y)
 
         break;
 
+    // 按 m 后拖动的是红色光标球。将观察空间中的拖动向量转回世界坐标，写入碰撞参数。
+    // 按 v 切回观察模式，此时拖动改变相机。
     case M_MOVE: {
         float  translateSpeed = 0.003f;
         float3 p              = psystem->getColliderPos();
@@ -489,6 +522,7 @@ void motion(int x, int y)
 void key(unsigned char key, int /*x*/, int /*y*/)
 {
     switch (key) {
+    // 先按空格暂停，再按回车可单独调用一次 update，便于观察速度对下一步位置的影响。
     case ' ':
         bPause = !bPause;
         break;
@@ -518,6 +552,7 @@ void key(unsigned char key, int /*x*/, int /*y*/)
         mode = M_MOVE;
         break;
 
+    // 按 p 对比普通点和带球面光照的点精灵。两者共用同一份位置数据，物理算法保持不变。
     case 'p':
         displayMode = (ParticleRenderer::DisplayMode)((displayMode + 1) % ParticleRenderer::PARTICLE_NUM_MODES);
         break;
@@ -534,6 +569,7 @@ void key(unsigned char key, int /*x*/, int /*y*/)
         displayEnabled = !displayEnabled;
         break;
 
+    // 1 重置为规则排列，2 随机摆放，3 在上方投放一团小球，4 从当前相机方向发射一团小球。
     case '1':
         psystem->reset(ParticleSystem::CONFIG_GRID);
         break;
@@ -546,6 +582,7 @@ void key(unsigned char key, int /*x*/, int /*y*/)
         addSphere();
         break;
 
+    // 发射时分别处理速度和位置。vel 只需逆旋转，pos 还要撤销相机平移。本例两者的局部前方都取 −Z。
     case '4': {
         // shoot ball from camera
         float pr = psystem->getParticleRadius();
@@ -613,6 +650,9 @@ void idle(void)
 void initParams()
 {
     if (g_refFile) {
+        // 这里很容易误读。-file 将 timestep 设成 0，所以不能用参考文件路径观察重力带来的位移。
+        // runBenchmark 直接传入 timestep，没有像 display 那样把下面各个界面变量逐项写入粒子系统。
+        // 步长为 0 时仍执行边界修正、分格、排序和碰撞。要复看第 50 步的运动轨迹，用不带 -file 的路径。
         timestep          = 0.0f;
         damping           = 0.0f;
         gravity           = 0.0f;
@@ -659,6 +699,8 @@ void initMenus()
 ////////////////////////////////////////////////////////////////////////////////
 // Program main
 ////////////////////////////////////////////////////////////////////////////////
+// 从这里分清两条调用链。无窗口时 main → runBenchmark → update。
+// 窗口模式先注册 GLUT 回调，之后由事件循环调用 display → update → ParticleRenderer::display。
 int main(int argc, char **argv)
 {
 #if defined(__linux__)
@@ -675,6 +717,7 @@ int main(int argc, char **argv)
     numIterations = 0;
 
     if (argc > 1) {
+        // -n 改粒子总数，-grid 改每轴格数。后者要配合 calcGridHash 的按位回绕，示例假定轴长是 2 的幂。
         if (checkCmdLineFlag(argc, (const char **)argv, "n")) {
             numParticles = getCmdLineArgumentInt(argc, (const char **)argv, "n");
         }
@@ -686,6 +729,7 @@ int main(int argc, char **argv)
         if (checkCmdLineFlag(argc, (const char **)argv, "file")) {
             getCmdLineArgumentString(argc, (const char **)argv, "file", &g_refFile);
             fpsLimit      = frameCheckNumber;
+            // 指定参考文件先默认跑 1 步。后面的 -i 仍可覆盖步数。
             numIterations = 1;
         }
     }
@@ -700,6 +744,7 @@ int main(int argc, char **argv)
         numIterations = getCmdLineArgumentInt(argc, (const char **)argv, "i");
     }
 
+    // 两种无窗口选项都跳过 initGL。窗口路径先创建 GL 上下文，再初始化 CUDA，之后才能注册图形缓冲区。
     if (benchmark || g_refFile) {
         cudaInit(argc, argv);
     }
@@ -717,6 +762,7 @@ int main(int argc, char **argv)
         cudaInit(argc, argv);
     }
 
+    // 注意第三个参数。只有既未指定 -benchmark 又未指定 -file，才创建 VBO、渲染器和窗口交互路径。
     initParticleSystem(numParticles, gridSize, !benchmark && g_refFile == NULL);
     initParams();
 
@@ -732,6 +778,8 @@ int main(int argc, char **argv)
             initMenus();
         }
 
+        // 这里只登记回调地址。reshape 设投影，display 更新和画图，idle 请求下一次重绘。
+        // 进入 glutMainLoop 后，输入、窗口变化和绘制由事件循环调度。
         glutDisplayFunc(display);
         glutReshapeFunc(reshape);
         glutMouseFunc(mouse);
