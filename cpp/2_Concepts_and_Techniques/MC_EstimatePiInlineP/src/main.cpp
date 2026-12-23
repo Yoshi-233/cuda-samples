@@ -53,6 +53,8 @@ static const char *printfFile = "MonteCarloEstimatePiInlineP.txt";
 void                          showHelp(const int argc, const char **argv);
 template <typename Real> void runTest(int argc, const char **argv);
 
+// 入口负责读取运行参数，数学和线程分工集中在 piestimator.cu。想先看现象，可打开
+// 上一级目录的 MC_EstimatePiInlineP.html，依次观察面积、误差与线程回放。
 int main(int argc, char **argv)
 {
     using std::invalid_argument;
@@ -73,6 +75,8 @@ int main(int argc, char **argv)
     try {
         char *value;
 
+        // 通过模板选择坐标与最终估计的浮点精度。省略 --precision 时默认单精度。
+        // 两种版本都用整数统计命中数。增加浮点位数不能直接消除有限采样带来的波动。
         if (getCmdLineArgumentString(argc, (const char **)argv, "precision", &value)) {
             // Check requested precision is valid
             string prec(value);
@@ -125,6 +129,7 @@ template <typename Real> void runTest(int argc, const char **argv)
         }
 
         // (default parameters)
+        // 这些初值来自 inc/test.h，后面按命令行选项覆盖。本例 qa 与 def 都是 100000 次、每块 128 线程。
         test.numSims         = k_sims_qa;
         test.threadBlockSize = k_bsize_qa;
         test.seed            = k_seed_def;
@@ -146,6 +151,8 @@ template <typename Real> void runTest(int argc, const char **argv)
                 test.device = gpuGetMaxGflopsDeviceId();
             }
 
+            // --sims 控制总点数。每个点需要 x、y 两个坐标，线程可以循环生成多个点。
+            // 本例命令行最小值是 100000。演示页较小的样本量来自默认运行中按 i 截取的前一部分。
             if (getCmdLineArgumentString(argc, argv, "sims", &value)) {
                 test.numSims = (unsigned int)atoi(value);
                 printf("number of simulations = %d\n", test.numSims);
@@ -188,6 +195,8 @@ template <typename Real> void runTest(int argc, const char **argv)
                     throw invalid_argument("block-size");
                 }
 
+                // 对正整数 n，n & (n-1) 为 0 表示只有一个二进制位为 1。reduce_sum 每轮将步长对半缩小，
+                // 没有单独处理奇数尾项，所以这里要求块长为 2 的幂。
                 if (test.threadBlockSize & test.threadBlockSize - 1) {
                     printf("specified block size (%d) is invalid, must be a power of two "
                            "(see reduction function).\n",
@@ -199,11 +208,14 @@ template <typename Real> void runTest(int argc, const char **argv)
                 test.threadBlockSize = k_bsize_def;
             }
 
+            // 固定种子、设备配置、精度和启动参数便于复现。改变种子可以观察多次估计的离散程度。
+            // 例如在同一张 T400 上比较 --seed=1272 --sims=100000 与 --seed=1272 --sims=400000。
             if (getCmdLineArgumentString(argc, argv, "seed", &value)) {
                 // Check requested seed is valid
                 test.seed = (unsigned int)atoi(value);
                 printf("seed = %d\n", test.seed);
 
+                // 拒绝 0 是这个示例的命令行约束。理解 cuRAND 本身的种子参数时要与这里的检查分开。
                 if (test.seed == 0) {
                     printf("specified seed (%d) is invalid, must be non-zero.\n", test.seed);
                     throw invalid_argument("seed");
@@ -215,6 +227,8 @@ template <typename Real> void runTest(int argc, const char **argv)
         }
 
         // Execute
+        // 进入 test.cpp 的 Test<Real>::operator()。这里没有接收它的 bool 返回值，
+        // 所以仅看进程退出码不能断定通过误差检查，还要看输出的 Relative error 与 Tolerance。
         test();
     }
     catch (invalid_argument &e) {

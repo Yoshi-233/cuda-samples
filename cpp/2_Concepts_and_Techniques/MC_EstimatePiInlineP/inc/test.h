@@ -28,6 +28,7 @@
 #ifndef TEST_H
 #define TEST_H
 
+// Test 把命令行选项传给估计器，并保存这一次测试的相对误差检查结果与耗时。elapsedTime 单位为秒。
 template <typename Real> struct Test
 {
     Test()
@@ -45,6 +46,7 @@ template <typename Real> struct Test
 };
 
 // Defaults are arbitrary to give sensible runtime
+// sims 是总点数，bsize 是一个块内的线程数。两者可以不整除，核函数会检查 i < numSims。
 #define k_sims_min  100000
 #define k_sims_max  10000000
 #define k_sims_def  100000
@@ -52,9 +54,11 @@ template <typename Real> struct Test
 #define k_bsize_min 32
 #define k_bsize_def 128
 #define k_bsize_qa  128
+// 固定非零种子便于比较不同配置。只重复运行完全相同的配置，通常会重现同一组点。
 #define k_seed_def  1234
 
 // Target value
+// PI 只用于 test.cpp 在 CPU 侧核对答案，设备端判定命中只需计算 x*x + y*y < 1。
 #define PI 3.14159265359
 
 #endif

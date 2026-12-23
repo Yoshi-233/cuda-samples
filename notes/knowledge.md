@@ -2814,3 +2814,65 @@ mapping     0  0  1  0  0  1
 | 10 | 1 | 0 | 1,228,800 | `level_00.ppm` |
 
 T400、CUDA 13.2 上用临时副本在各阶段回读数组，原例的 10 张图和临时副本逐字节一致。独立程序以每轮的代表表为输入，复算两种数据的排序、换组、映射、删边、平行边顺序、出边偏移和旧权重，再检查每个子节点恰好属于一个对应区域。把归属表从原像素向上逐轮组合，按本机相同的调色顺序复算每个像素，与默认图的 10 层和小图的 2 层输出全部相符。[复现原例](#怎样核对首轮像素分组)。网页按 10 × 10 像素取一个颜色样本绘制分布，表中数量来自全图。
+
+## 为什么随机撒点能估算圆周率
+
+[MC_EstimatePiInlineP](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L114) 用蒙特卡洛法把一个积分写成期望，再用很多个样本的平均值去估计期望。`InlineP` 里 P 表示伪随机，Inline 表示线程在核函数里生成点并立即使用。[离线实验](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/MC_EstimatePiInlineP.html#points)有落点、误差和线程三个视图。
+
+想象一张面积为 1 的正方形纹理，左下角是圆心，半径为 1 的四分之一圆内填白色，其余填黑色。均匀随机取一个纹理坐标，读到的值只有 1 或 0。要估计整张图的平均亮度，可以独立取很多个位置，累计亮度再除以采样数。平均亮度就是白色的面积占比。
+
+- 数学模型中 `X,Y` 独立且在单位区间上均匀。指示函数 `H = 1{X² + Y² < 1}` 只依赖点的位置，判定命中时用不到 π。
+- `E[H] = P(H=1) = (π/4) / 1 = π/4`。令 `K = ΣHᵢ`，用 `K/N` 估计这个面积比，得到 `π̂ = 4K/N`。换成任意形状，只要能判断是否在内部，就能用外接矩形面积乘命中率估计面积。
+- 推广到一般亮度函数 `f`，均匀采样时积分约等于采样区域的面积乘以 `f` 的样本均值。真实渲染中可以让每条光路贡献一个 RGB 值。像素抗锯齿、面光源软阴影、路径追踪都能用到这种思路。
+- 渲染中还会按方向的重要程度分配样本。若在目标积分所用的同一测度下按概率密度 `q` 抽样，单个样本贡献为 `f(X)/q(X)`，并要保证有贡献的区域能被采到。密度选得合适能减少波动，密度很小而贡献很大时反而可能出现亮点。
+
+**均匀为何重要。** 在交互图中用相同的随机数 `u,v` 做对照。原例取 `x=u, y=v`，10 万点命中 78438 次，估计值 3.137520。改成 `x=u²`，一半的点挤进宽度 1/4 的左侧，那里更容易命中。直接计数得到 87292 次，估计值变成 3.491680。对照积分换元 `dx=2u du`，改为每个命中点贡献 `2u` 后，本次得到 3.130133。纠偏恢复正确的期望，但单次结果仍有随机波动。后两种方式是网页使用相同样本做的教学对照，原例只实现第一种。
+
+### 为什么样本量乘四才大约稳一倍
+
+独立均匀采样时，一次判断是成功率 `p=π/4` 的伯努利试验。由 `H²=H` 得 `Var(H)=p(1−p)`。N 个独立样本相加，方差相加得到 `Np(1−p)`。求平均时方差除以 `N²`，最后乘 4 时方差乘 16。于是
+
+$$
+\operatorname{SD}(\widehat{\pi})=4\sqrt{\frac{p(1-p)}{N}}=\sqrt{\frac{\pi(4-\pi)}{N}}.
+$$
+
+大数定律说明样本均值的长期趋势，标准差刻画反复估计的典型波动。对固定分布且独立、有限方差的普通蒙特卡洛采样，标准差按 `1/√N` 下降。把波动压到十分之一，通常要把样本量增至一百倍。这是统计规律，单次绝对误差可以暂时变大。
+
+[误差实验](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/MC_EstimatePiInlineP.html#spread)用原有的 `initRNG` 和 `computeValue<float>`，分别取 1234～1489 共 256 个种子。下表使用 GPU 返回的整数命中数计算 `4K/N`。各档采用相同的网格和初始状态，因此同一种子对应较长序列会包含较短序列的样本。
+
+| 每次样本数 | 种子 1234 命中数 | 该次估计值 | 256 次样本标准差 | 独立模型理论标准差 |
+| ---: | ---: | ---: | ---: | ---: |
+| 100,000 | 78,438 | 3.137520 | 0.005080 | 0.005193 |
+| 400,000 | 314,014 | 3.140140 | 0.002642 | 0.002597 |
+| 1,600,000 | 1,256,541 | 3.141353 | 0.001289 | 0.001298 |
+| 6,400,000 | 5,026,744 | 3.141715 | 0.000643 | 0.000649 |
+
+其中 65 个种子从 10 万点加到 40 万点时单次误差增大。种子 1272 是一个例子，估计值从 3.141600 变成 3.144150。更换 float 和 double 也无法消除采样误差。这里两种 [getPoint](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L96) 的随机数接口不同，本机 cuRAND 头文件中 XORWOW 的单精度每个坐标取一次底层输出，双精度取两次，所得点集也有变化。
+
+### 一个线程怎样贡献七次命中
+
+[入口](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/main.cpp#L98) 默认用 float，[参数](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/inc/test.h#L50) 为 100000 个样本、每块 128 线程、种子 1234。[test()](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/main.cpp#L232) 调用 [Test::operator()](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/test.cpp#L70)，其中的 `estimator()` 进入 [PiEstimator::operator()](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L180)。想先看算法，可直接读 [computeValue](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L114)。
+
+1. [确定线程数](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L211)。T400 有 6 个 SM，`ceil(100000/128) = 782`。超过 `2×10×6 = 120` 个块便右移一位，网格从 782 到 391、195、97，步长为 `97×128 = 12416`。这是本例选取总启动块数的经验规则，与每个 SM 同时驻留的块数有区别。
+2. [设置状态](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L52)。`curand_init(seed, tid, 0, &rngStates[tid])` 分别传种子、子序列号、子序列内偏移和状态地址。所有线程共享种子，以全局编号选择不同子序列。本机 `sizeof(curandState) = 48`，共分配 12416 份。两次核函数[按顺序提交到同一默认流](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L293)，后者才能安全读取初始化后的状态。
+3. [逐点采样](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L128)。随机数状态复制到线程私有变量 `localState`，每次取 x、y 都推进它。本机 `curand_uniform` 返回 `(0,1]` 中的浮点数，核函数使用严格小于 1 的判定。循环中的 i 决定工作分配，实际坐标由随机数状态生成。原例只执行一次估计，末尾未把推进后的状态写回显存，复用相同初态再启动会重复先前的点。
+4. [线程回放](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/MC_EstimatePiInlineP.html#thread)里选择 `tid=1281=10×128+1`。八个 i 分别为 1281、13697、26113、38529、50945、63361、75777、88193。前两次坐标约为 (0.177691, 0.295131) 和 (0.359970, 0.961131)，平方和分别为 0.118676 和 1.053350。只有第二次没命中。下一个 i 为 100609，循环结束。
+5. [块内求和](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L65)。每块动态共享内存 128×4 = 512 字节，块 10 内的线程 1 写 `sdata[1]=7`。每轮 `cg::sync(cta)` 保护下一轮对本块上一轮结果的读取。七轮折半后由块内线程 0 [写入 `results[10] = 809`](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L162)。
+6. [CPU 合计](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L301)。只拷回 97 个无符号整数，共 388 字节，得到 78438 次命中。除以全部样本数再乘 4，得到 3.137520。返回前[释放状态和结果数组](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L329)。`100000=8×12416+672`，前 672 个线程各取 9 个点，其余各取 8 个，所以要按总点数汇总。
+
+### 怎样复现蒙特卡洛实验
+
+从仓库根目录运行。T400 用计算能力 7.5。完整工具链若已经能找到 `curand_kernel.h`，直接使用下面的配置。
+
+```bash
+cmake -S cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP -B build/MC_EstimatePiInlineP \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/MC_EstimatePiInlineP --target MC_EstimatePiInlineP --parallel
+build/MC_EstimatePiInlineP/MC_EstimatePiInlineP
+build/MC_EstimatePiInlineP/MC_EstimatePiInlineP --seed=1272 --sims=100000
+build/MC_EstimatePiInlineP/MC_EstimatePiInlineP --seed=1272 --sims=400000
+```
+
+本次 CUDA 13.2 工具链单独安装，配置时用 `"-DCMAKE_CUDA_FLAGS=-I$CURAND_INCLUDE"` 指向已有 cuRAND 10.3.2.106 头文件所在目录。构建有旧向量类型弃用警告，成功生成可执行文件。默认单精度输出 3.137520，相对误差约 0.1296%。[自检](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/test.cpp#L82)采用 1% 的相对误差容限。`main.cpp` 中 `test();` 没有接收返回的布尔值，核对时还应看终端中的误差和提示。
+
+额外统计由临时程序调用原例核函数取得，原例终端不打印全部采样点和逐块计数。对种子 1234～1241 的 10 万点逐点回读，用 CPU 重算圆内判定和每块合计，与 GPU 的 97 份结果一致。交互图中 10、100、1000、10000 是默认运行按样本下标取前一部分的演示，原例命令行的样本数范围是 100000 到 10000000。

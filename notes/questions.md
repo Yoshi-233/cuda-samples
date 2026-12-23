@@ -1308,6 +1308,39 @@ CPU 遍历了所有编号，原版检查却只读第 0 列。线程 32768 的第
 
 </details>
 
+## 采样更多为什么单次误差反而变大
+
+在[误差实验](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/MC_EstimatePiInlineP.html#spread)里点击种子 1272，比较 10 万和 40 万点的估计值。这个结果与 `1/√N` 矛盾吗？
+
+<details>
+<summary>分别看所选种子和整行的分布</summary>
+
+同一种子的估计值从 3.141600 变成 3.144150，单次误差确实增大。256 个种子的样本标准差却从 0.005080 降到 0.002642。公式描述重复试验的典型波动，无法保证同一条序列随时都更接近 π。[误差推导](knowledge.md#为什么样本量乘四才大约稳一倍)
+
+</details>
+
+## 同样是十万点为什么挤向左边会高估面积
+
+打开[落点对照](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/MC_EstimatePiInlineP.html#points)，选择 100,000，依次使用三种采样和计分方式。为什么第三种方式没减少命中数，估计值却变了？
+
+<details>
+<summary>从横坐标的换元看每个样本代表多少面积</summary>
+
+`x=u²` 使一半样本落在左侧四分之一宽的区域。直接数命中会过分强调圆内较多的左边。`dx=2u du`，每个命中点改为贡献 `2u`，此时累计的是加权贡献，命中数仍然是 87292。[面积与采样密度](knowledge.md#为什么随机撒点能估算圆周率)
+
+</details>
+
+## 线程 671 和 672 为什么相差一个点
+
+在[线程回放](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/MC_EstimatePiInlineP.html#thread)中选这两个线程。哪一个取到了最后一个样本？为什么不能直接平均每个线程各自的命中率？
+
+<details>
+<summary>代入网格步长 12416</summary>
+
+`671 + 8 × 12416 = 99999` 仍合法，`672 + 8 × 12416 = 100000` 已越界。前者处理 9 个点，后者处理 8 个。等权平均各线程的命中率会使每个点的权重不同。原例先加总命中次数再除以总样本数。[一次真实的线程计算](knowledge.md#一个线程怎样贡献七次命中)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

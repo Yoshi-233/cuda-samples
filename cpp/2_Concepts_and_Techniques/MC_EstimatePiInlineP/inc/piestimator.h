@@ -28,10 +28,12 @@
 #ifndef PIESTIMATOR_H
 #define PIESTIMATOR_H
 
+// Real 为 float 或 double。构造函数保存模拟点数、设备号、块长和种子，定义见 src/piestimator.cu。
 template <typename Real> class PiEstimator
 {
 public:
     PiEstimator(unsigned int numSims, unsigned int device, unsigned int threadBlockSize, unsigned int seed);
+    // 调用 estimator() 进入这个重载，返回对 π 的标量估计。中间的设备分配由本次计算管理。
     Real operator()();
 
 private:
