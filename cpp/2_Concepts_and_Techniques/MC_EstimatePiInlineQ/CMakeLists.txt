@@ -15,6 +15,7 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# main.cpp 解析参数，test.cpp 构造估计器并校验，piestimator.cu 负责采样和求和。
 add_executable(MC_EstimatePiInlineQ src/main.cpp src/piestimator.cu src/test.cpp)
 
 target_compile_options(MC_EstimatePiInlineQ PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
@@ -26,6 +27,7 @@ target_include_directories(MC_EstimatePiInlineQ PUBLIC
     ${CUDAToolkit_INCLUDE_DIRS}
 )
 
+# 虽然在核函数里取点，CPU 还要调用 curandGetDirectionVectors32 或 64 取得方向向量，所以这里仍要链接 cuRAND。
 target_link_libraries(MC_EstimatePiInlineQ PUBLIC
     CUDA::curand
 )

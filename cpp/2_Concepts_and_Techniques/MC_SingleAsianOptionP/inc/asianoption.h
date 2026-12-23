@@ -28,23 +28,28 @@
 #ifndef ASIANOPTION_H
 #define ASIANOPTION_H
 
+// 这是一份合约参数和结果。Single 指只为这一份合约估值，同一份输入可以模拟十万条不同的价格路径。
 template <typename Real> struct AsianOption
 {
     enum CallPut { Call, Put };
 
     // Parameters
+    // spot 是起始价格，strike 是和 87 次观测均价比较的执行价。两者单位相同。
     Real spot;
     Real strike;
+    // r 为年利率，sigma 为年化波动率。tenor 是总期限，dt 是单步长度，这里都以年为单位。
     Real r;
     Real sigma;
     Real tenor;
     Real dt;
 
     // Value
+    // golden 是 test.cpp 提供的固定参考值。value 是 PricingEngine 计算后写回的估计值。
     Real golden;
     Real value;
 
     // Option type
+    // Call 计算均价高过执行价的部分，Put 计算执行价高过均价的部分，两者的到期收益都以 0 为下限。
     CallPut type;
 };
 

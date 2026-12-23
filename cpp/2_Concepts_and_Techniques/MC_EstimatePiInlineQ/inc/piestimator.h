@@ -28,6 +28,7 @@
 #ifndef PIESTIMATOR_H
 #define PIESTIMATOR_H
 
+// 本例把二维 Sobol 的方向向量和每线程两份状态送进核函数。分段由点数和启动配置决定，构造参数中没有 seed。
 template <typename Real> class PiEstimator
 {
 public:

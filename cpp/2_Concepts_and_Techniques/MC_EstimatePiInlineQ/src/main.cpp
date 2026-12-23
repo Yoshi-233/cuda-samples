@@ -53,6 +53,8 @@
 void                          showHelp(const int argc, const char **argv);
 template <typename Real> void runTest(int argc, const char **argv);
 
+// 沿 main → test.cpp 的 Test::operator() → piestimator.cu 的 PiEstimator::operator() 阅读。
+// 本例用两维 Sobol 状态在核函数里取点。示例目录下的 MC_EstimatePiInlineQ.html 可对照批量 Q 的取点顺序。
 int main(int argc, char **argv)
 {
     using std::invalid_argument;
@@ -73,6 +75,7 @@ int main(int argc, char **argv)
     try {
         char *value;
 
+        // 默认走 runTest<float>。传 --precision=double 改用 double，命中次数仍用整数累计。
         if (getCmdLineArgumentString(argc, (const char **)argv, "precision", &value)) {
             // Check requested precision is valid
             string prec(value);
@@ -147,6 +150,7 @@ template <typename Real> void runTest(int argc, const char **argv)
                 test.device = gpuGetMaxGflopsDeviceId();
             }
 
+            // --sims 指二维点数。T400 上可分别试 100000、100352，再对照批量 Q。前一种分段留有空位，后一种刚好均分。
             if (getCmdLineArgumentString(argc, argv, "sims", &value)) {
                 test.numSims = (unsigned int)atoi(value);
 
@@ -187,6 +191,7 @@ template <typename Real> void runTest(int argc, const char **argv)
                     throw invalid_argument("block-size");
                 }
 
+                // 对正整数 n，n & (n - 1) 为 0 说明 n 是 2 的幂。这个条件来自下面要用的折半归约，避免漏掉尾项。
                 if (test.threadBlockSize & test.threadBlockSize - 1) {
                     printf("specified block size (%d) is invalid, must be a power of two "
                            "(see reduction function).\n",
@@ -199,6 +204,7 @@ template <typename Real> void runTest(int argc, const char **argv)
             }
         }
         // Execute
+        // 进入 test.cpp 的 Test<Real>::operator()。此处未接收返回的 bool，验证时还要核对输出中的 Relative error 和 Tolerance。
         test();
     }
     catch (invalid_argument &e) {

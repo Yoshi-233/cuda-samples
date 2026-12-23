@@ -30,10 +30,12 @@
 
 #include "asianoption.h"
 
+// 构造时保存路径数、设备、块长和种子。test.cpp 随后通过 pricer(option) 调用 pricingengine.cu 中的 operator()。
 template <typename Real> class PricingEngine
 {
 public:
     PricingEngine(unsigned int numSims, unsigned int device, unsigned int threadBlockSize, unsigned int seed);
+    // 传入主机对象的引用，输入参数复制给 GPU，CPU 汇总各块的收益后把折现结果写进同一个对象的 value。
     void operator()(AsianOption<Real> &option);
 
 private:

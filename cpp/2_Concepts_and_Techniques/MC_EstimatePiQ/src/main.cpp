@@ -55,6 +55,7 @@ static const char *printfFile = "MonteCarloEstimatePiQ.txt";
 void                          showHelp(const int argc, const char **argv);
 template <typename Real> void runTest(int argc, const char **argv);
 
+// Q 使用 Sobol 准随机数。对照 MC_EstimatePiInlineQ，重点看 piestimator.cu 中谁负责生成点、怎样配对 x 和 y。
 int main(int argc, char **argv)
 {
     using std::invalid_argument;
@@ -75,6 +76,7 @@ int main(int argc, char **argv)
     try {
         char *value;
 
+        // 默认走 runTest<float>。传 --precision=double 改用 double，命中次数仍用整数累计。
         if (getCmdLineArgumentString(argc, (const char **)argv, "precision", &value)) {
             // Check requested precision is valid
             string prec(value);
@@ -145,6 +147,7 @@ template <typename Real> void runTest(int argc, const char **argv)
                 test.device = gpuGetMaxGflopsDeviceId();
             }
 
+            // --sims 指取多少对坐标。这里始终使用前 N 个 Sobol 点，改变 --block-size 只会改变统计阶段的线程分工。
             if (getCmdLineArgumentString(argc, argv, "sims", &value)) {
                 test.numSims = (unsigned int)atoi(value);
 
@@ -185,6 +188,7 @@ template <typename Real> void runTest(int argc, const char **argv)
                     throw invalid_argument("block-size");
                 }
 
+                // 对正整数 n，n & (n - 1) 为 0 说明 n 是 2 的幂。这个条件来自下面要用的折半归约，避免漏掉尾项。
                 if (test.threadBlockSize & test.threadBlockSize - 1) {
                     printf("specified block size (%d) is invalid, must be a power of two "
                            "(see reduction function).\n",
@@ -197,6 +201,7 @@ template <typename Real> void runTest(int argc, const char **argv)
             }
         }
         // Execute
+        // 进入 test.cpp 的 Test<Real>::operator()。此处未接收返回的 bool，验证时还要核对输出中的 Relative error 和 Tolerance。
         test();
     }
     catch (invalid_argument &e) {

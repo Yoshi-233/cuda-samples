@@ -27,6 +27,7 @@
 #ifndef PIESTIMATOR_H
 #define PIESTIMATOR_H
 
+// 由 piestimator.cu 在主机端配置二维 Sobol 生成器。调用 estimator() 会先生成整批坐标，再由核函数统计，返回 π 的估计值。
 template <typename Real> class PiEstimator
 {
 public:

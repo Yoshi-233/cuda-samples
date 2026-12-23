@@ -34,6 +34,7 @@ template <typename Real> struct Test
         : pass(false) {};
 
     int          device;
+    // numSims 按二维点计，默认十万对坐标。threadBlockSize 是每块线程数，默认 128。
     unsigned int numSims;
     unsigned int threadBlockSize;
     unsigned int seed;
@@ -41,6 +42,7 @@ template <typename Real> struct Test
     bool   pass;
     double elapsedTime;
 
+    // main.cpp 的 test() 调用这个重载。test.cpp 负责计时和校验，elapsedTime 保存秒数。
     bool operator()();
 };
 

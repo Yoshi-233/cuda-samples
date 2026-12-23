@@ -28,6 +28,7 @@
 #ifndef PIESTIMATOR_H
 #define PIESTIMATOR_H
 
+// 构造时记录种子和点数。test.cpp 的 estimator() 在 piestimator.cu 中批量生成 2N 个标量，返回 π 的估计值。
 template <typename Real> class PiEstimator
 {
 public:

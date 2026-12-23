@@ -54,6 +54,8 @@
 void                          showHelp(const int argc, const char **argv);
 template <typename Real> void runTest(int argc, const char **argv);
 
+// 先到 test.cpp 看这一份合约的输入，再沿 pricingengine.cu 里的三次核函数启动跟踪一条路径。
+// 示例目录的 MC_SingleAsianOptionP.html 可查看同一线程处理的 8 条路径和每日写入下标。
 int main(int argc, char **argv)
 {
     using std::invalid_argument;
@@ -74,6 +76,7 @@ int main(int argc, char **argv)
     try {
         char *value;
 
+        // 默认走 runTest<float>。传 --precision=double 改用 double，每条路径的存储字节数也会翻倍。
         if (getCmdLineArgumentString(argc, (const char **)argv, "precision", &value)) {
             // Check requested precision is valid
             string prec(value);
@@ -147,6 +150,7 @@ template <typename Real> void runTest(int argc, const char **argv)
                 test.device = gpuGetMaxGflopsDeviceId();
             }
 
+            // --sims 是同一份合约要模拟的路径总数。每条路径的步数由 test.cpp 的期限和步长决定。
             if (getCmdLineArgumentString(argc, argv, "sims", &value)) {
                 test.numSims = (unsigned int)atoi(value);
 
@@ -187,6 +191,7 @@ template <typename Real> void runTest(int argc, const char **argv)
                     throw invalid_argument("block-size");
                 }
 
+                // 对正整数 n，n & (n - 1) 为 0 说明 n 是 2 的幂。这个条件来自下面要用的折半归约，避免漏掉尾项。
                 if (test.threadBlockSize & test.threadBlockSize - 1) {
                     printf("specified block size (%d) is invalid, must be a power of two "
                            "(see reduction function).\n",
@@ -198,6 +203,7 @@ template <typename Real> void runTest(int argc, const char **argv)
                 test.threadBlockSize = k_bsize_def;
             }
 
+            // 省略 --seed 时使用 1234。拒绝 0 是本例命令行的检查，固定参数和种子便于复现实验。
             if (getCmdLineArgumentString(argc, argv, "seed", &value)) {
                 // Check requested seed is valid
                 test.seed = (unsigned int)atoi(value);
@@ -212,6 +218,7 @@ template <typename Real> void runTest(int argc, const char **argv)
             }
         }
         // Execute
+        // 进入 test.cpp 的 Test<Real>::operator()。此处未接收返回的 bool，验证时还要核对表格的 Value、Expected 和错误提示。
         test();
     }
     catch (invalid_argument &e) {

@@ -64,20 +64,26 @@ template <typename Real> bool Test<Real>::operator()()
     // This test prices a single Asian call option with European
     // exercise, with the priced averaged arithmetically on discrete
     // trading days (weekdays).
+    // 默认合约只在到期时结算一次，结算依据是每个交易日的观测价格的算术均值。Single 指一份合约。
     AsianOption<Real> option;
+    // 路径从 40 起步。假设某条路径的均价为 38，Call 的到期收益就是 38 - 35 = 3，均价低于 35 则为 0。
     option.spot   = static_cast<Real>(40);
     option.strike = static_cast<Real>(35);
     option.r      = static_cast<Real>(0.03);
     option.sigma  = static_cast<Real>(0.20);
+    // 期限和步长的单位是年，二者相除得到 87 个观测点。第一个观测点在一次价格更新之后。
     option.tenor  = static_cast<Real>(1.0 / 3.0);
     option.dt     = static_cast<Real>(1.0 / 261);
     option.type   = AsianOption<Real>::Call;
     option.value  = static_cast<Real>(0.0);
+    // 参考价只用于校验。这组参数或收益规则变化后，判断误差也需要对应的参考价。
     option.golden = static_cast<Real>(5.162534);
 
     // Evaluate on GPU
     printf("Pricing option on GPU (%s)\n\n", deviceProperties.name);
+    // 构造函数保存运行参数。下面的 pricer(option) 通过引用回写 option.value，具体见 pricingengine.cu。
     PricingEngine<Real> pricer(numSims, device, threadBlockSize, seed);
+    // 计时覆盖分配、三个核函数、拷回、CPU 汇总和释放，单位从毫秒换成秒，不能单独代表路径模拟核函数的耗时。
     sdkStartTimer(&timer);
     pricer(option);
     sdkStopTimer(&timer);
@@ -87,6 +93,7 @@ template <typename Real> bool Test<Real>::operator()()
     // This is just to check that nothing has gone very wrong with the
     // test, the actual accuracy of the result depends on the number of
     // Monte Carlo trials
+    // 这里比较的是价格绝对误差。默认单精度实测约 5.17157，双精度约 5.16834，和 5.162534 相差都小于 0.1。
     const Real tolerance = static_cast<Real>(0.1);
 
     // Display results
@@ -121,6 +128,7 @@ template <typename Real> bool Test<Real>::operator()()
     }
 
     // Print results
+    // sims/s 按每秒模拟的完整路径数计算，一条路径含 87 次价格更新。分母为上面整次调用的耗时。
     printf("MonteCarloSingleAsianOptionP, Performance = %.2f sims/s, Time = "
            "%.2f(ms), NumDevsUsed = %u, Blocksize = %u\n",
            numSims / elapsedTime,

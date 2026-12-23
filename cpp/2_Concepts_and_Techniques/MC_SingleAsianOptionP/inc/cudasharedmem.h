@@ -65,6 +65,8 @@
 
 // This is the un-specialized struct.  Note that we prevent instantiation of
 // this struct by making it abstract (i.e. with pure virtual methods).
+// pricingengine.cu 里的 reduce_sum<Real> 声明 SharedMemory<Real> sdata。通用模板是抽象类，
+// 只有下面列出的类型有可直接实例化的特化。选 float 还是 double 在编译时就确定了。
 template <typename T> struct SharedMemory
 {
     // Ensure that we won't compile any un-specialized types
@@ -72,6 +74,8 @@ template <typename T> struct SharedMemory
     virtual __device__ T &operator[](int i) = 0;
 };
 
+// 宏为每种类型生成不同名字的 extern __shared__ 数组。operator[] 返回数组元素的引用，所以既能读也能写。
+// 这个包装本身不会另分一块内存。数组可用的字节数来自 computeValue 启动时的第三个参数，每个块各有一份。
 #define BUILD_SHAREDMEMORY_TYPE(t, n)   \
     template <> struct SharedMemory<t>  \
     {                                   \
@@ -96,6 +100,7 @@ BUILD_SHAREDMEMORY_TYPE(unsigned short, s_ushort);
 BUILD_SHAREDMEMORY_TYPE(long, s_long);
 BUILD_SHAREDMEMORY_TYPE(unsigned long, s_ulong);
 BUILD_SHAREDMEMORY_TYPE(bool, s_bool);
+// 本例只用下面两个特化。sdata[1] 对应本块的第二个 float 或 double，归约结束后随块结束而失效。
 BUILD_SHAREDMEMORY_TYPE(float, s_float);
 BUILD_SHAREDMEMORY_TYPE(double, s_double);
 

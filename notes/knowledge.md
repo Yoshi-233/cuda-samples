@@ -2876,3 +2876,89 @@ build/MC_EstimatePiInlineP/MC_EstimatePiInlineP --seed=1272 --sims=400000
 本次 CUDA 13.2 工具链单独安装，配置时用 `"-DCMAKE_CUDA_FLAGS=-I$CURAND_INCLUDE"` 指向已有 cuRAND 10.3.2.106 头文件所在目录。构建有旧向量类型弃用警告，成功生成可执行文件。默认单精度输出 3.137520，相对误差约 0.1296%。[自检](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/test.cpp#L82)采用 1% 的相对误差容限。`main.cpp` 中 `test();` 没有接收返回的布尔值，核对时还应看终端中的误差和提示。
 
 额外统计由临时程序调用原例核函数取得，原例终端不打印全部采样点和逐块计数。对种子 1234～1241 的 10 万点逐点回读，用 CPU 重算圆内判定和每块合计，与 GPU 的 97 份结果一致。交互图中 10、100、1000、10000 是默认运行按样本下标取前一部分的演示，原例命令行的样本数范围是 100000 到 10000000。
+
+## 四种估算圆周率的方法
+
+先看[采样分布与线程分工图](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineQ/MC_EstimatePiInlineQ.html#points)。四个程序都计算 `4 × 命中数 / N`。名字里的 P、Q 决定选点规则，Inline 说明点由消费它的核函数现场生成，和 C++ 是否内联函数无关。表中是 T400 默认单精度、10 万个点的结果。
+
+| 采样规则 | 在自己的核函数里取点 | 先让 cuRAND 批量写显存 |
+| --- | --- | --- |
+| P，伪随机 | [InlineP](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L128) 同一状态接连取两个数，78438 次命中，π ≈ 3.137520 | [P](../cpp/2_Concepts_and_Techniques/MC_EstimatePiP/src/piestimator.cu#L228) 指定种子后生成 2N 个数，78408 次命中，π ≈ 3.136320 |
+| Q，Sobol 准随机 | [InlineQ](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineQ/src/piestimator.cu#L123) 每个维度各取一个数，78631 次命中，π ≈ 3.145240 | [Q](../cpp/2_Concepts_and_Techniques/MC_EstimatePiQ/src/piestimator.cu#L242) 设成二维，78546 次命中，π ≈ 3.141840 |
+
+把正方形划成 8×8 格，批量 P 的前 64 个点有 26 格没落点，最挤的格有 4 个。批量 Q 的前 64 个点恰好每格 1 个，前 256 个每格 4 个。Sobol 用确定的顺序让点分布得更均匀。换样本数、网格或跳过一部分点后，要重新看覆盖情况。前一节独立随机试验的误差估算不能直接套在这组确定性采样上。[Sobol 序列的均衡性](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.qmc.Sobol.html)
+
+### 批量生成的两个坐标放在哪里
+
+[批量 P](../cpp/2_Concepts_and_Techniques/MC_EstimatePiP/src/piestimator.cu#L248) 和[批量 Q](../cpp/2_Concepts_and_Techniques/MC_EstimatePiQ/src/piestimator.cu#L264) 都在 CPU 端调用 cuRAND 主机接口，GPU 将数据写到 `d_points`。单精度数组占 `2 × 100000 × 4 = 800000` 字节。P 将一批标量的前后两半配对，Q [指定二维及默认排列](../cpp/2_Concepts_and_Techniques/MC_EstimatePiQ/src/piestimator.cu#L252)后，库按维度放好坐标。[cuRAND 主机接口与输出顺序](https://docs.nvidia.com/cuda/curand/host-api-overview.html)
+
+```text
+下标       0     1  …   99999   100000  100001  …  199999
+内容      x0    x1  …  x99999       y0      y1  …  y99999
+```
+
+[两个指针](../cpp/2_Concepts_and_Techniques/MC_EstimatePiP/src/piestimator.cu#L89)相隔 N 个元素。块 10 的线程 1 从 `i=1281` 开始，读 `points[1281]` 和 `points[101281]`。下一轮两个指针都前进 12416 个元素。相邻线程分别连续读 x 和连续读 y。P 第一对约为 (0.177691, 0.046411)，上一例 InlineP 同一线程约为 (0.177691, 0.295131)。相同种子也要结合子序列分配与配对顺序理解。批量 Q [销毁生成器](../cpp/2_Concepts_and_Techniques/MC_EstimatePiQ/src/piestimator.cu#L281)后仍可读写已生成的数据，[结果拷回后](../cpp/2_Concepts_and_Techniques/MC_EstimatePiQ/src/piestimator.cu#L323)才释放点数组。
+
+### 为什么两个 Sobol 结果不一样
+
+[InlineQ 初始化](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineQ/src/piestimator.cu#L74)给 x、y 分别使用[两组方向向量](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineQ/src/piestimator.cu#L322)。可以把它们理解成从同一序号 k 算出两个不同坐标的两套规则。`curand_init` 的 offset 让两个维度从同一个 k 开始，[getPoint](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineQ/src/piestimator.cu#L123) 每轮各取一次。这种未扰乱的 Sobol 初始化不传随机种子。[cuRAND 设备端 Sobol 接口](https://docs.nvidia.com/cuda/curand/device-api-overview.html)
+
+在[线程分工图](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineQ/MC_EstimatePiInlineQ.html#offset)里区分三个编号，全部从 0 起。
+
+- `tid` 是线程号。`step=97×128=12416`，1281 号线程的 x、y 状态在 `rngStates[1281]`、`rngStates[13697]`。
+- `i = tid + j × step` 是[外层循环](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineQ/src/piestimator.cu#L160)第 j 轮负责的样本下标。批量 Q 直接读取序号 i 的点。
+- InlineQ 每个线程[预留](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineQ/src/piestimator.cu#L85) `ceil(100000/12416)=9` 个序号，实际第 j 轮用 `k = 9 × tid + j`。线程 1281 第一轮取 k=11529，点约为 (0.694763, 0.859192)，在圆外。批量 Q 第一轮取 k=1281，约为 (0.507324, 0.624512)，在圆内。
+
+`100000 = 8 × 12416 + 672`。前 672 个线程各用满 9 个点，剩下的线程各用 8 个。线程 672 只取 6048～6055，第九轮 i=100000 已经越界。线程 673 从 6057 开始，6056 被跳过。每段都留足了空间，线程之间不会重复取点。
+
+逐点对照发现，前 10 万个序号里有 10439 个未被 InlineQ 使用，改取了序号不小于 100000 的另 10439 个点。两组分别命中 8116、8201 次，差值为 `4 × 85 / 100000 = 0.003400`。下表在 T400 上成立，其他 GPU 选出的网格可能不同。
+
+| 总点数 | 总线程数 | 每线程实际点数 | 批量 Q 命中 | InlineQ 命中 |
+| --- | --- | --- | --- | --- |
+| 100000 | 12416 | 8 或 9 | 78546 | 78631 |
+| 100352 | 12544 | 8 | 78824 | 78824 |
+| 131072 | 8192 | 16 | 102946 | 102946 |
+
+后两行恰好能均分，序号集合完全相同，线程访问的排列顺序仍有差别。InlineQ 省去整批坐标数组，还需要两份状态和方向向量。比较显存占用时别漏掉这些分配。
+
+## 从一个点到一条路径
+
+[MC_SingleAsianOptionP 的三个核函数](../cpp/2_Concepts_and_Techniques/MC_SingleAsianOptionP/src/pricingengine.cu#L363)依次初始化随机状态、生成路径、计算收益。估算 π 时一个样本贡献 0 或 1。这里一个样本是 87 次观测形成的一条路径，贡献是这条路径的到期收益。[离线图可切换 1281 号线程的 8 条路径](../cpp/2_Concepts_and_Techniques/MC_SingleAsianOptionP/MC_SingleAsianOptionP.html#path)。
+
+1. [输入参数](../cpp/2_Concepts_and_Techniques/MC_SingleAsianOptionP/src/test.cpp#L70)为初始价 40、执行价 35、年利率 0.03、年波动率 0.20。期限 1/3 年，每步 1/261 年，得到 [87 步](../cpp/2_Concepts_and_Techniques/MC_SingleAsianOptionP/src/pricingengine.cu#L328)。初始价本身不参与这 87 次平均。
+2. [generatePaths](../cpp/2_Concepts_and_Techniques/MC_SingleAsianOptionP/src/pricingengine.cu#L98) 每换一条路径就令 `s=1`，继续用线程本地的随机状态。每步 [getPathStep](../cpp/2_Concepts_and_Techniques/MC_SingleAsianOptionP/src/pricingengine.cu#L63) 取一个标准正态数，通过指数得到正的涨跌倍数。每次 `s *= 倍数`，存入相对于初始价的**累计倍数**。同一条路径内后一时刻依赖前一时刻，各线程处理的不同路径可以并行。
+3. `paths[t × 100000 + i]` 按时间分行，每行 10 万条路径。路径 1281 的前三次写入下标为 1281、101281、201281，值约为 1.022378、1.015856、1.011557。第 1 天的价格约为 `40 × 1.022378 = 40.8951`。第 87 天写 `paths[8601281]`。相邻线程在同一个 t 的写入地址相邻。单精度路径表占 34800000 字节。
+4. [computeValue](../cpp/2_Concepts_and_Techniques/MC_SingleAsianOptionP/src/pricingengine.cu#L163) 沿同一列累加 87 个倍数，乘 40 再除 87，得到均价。默认的算术平均价格看涨期权按 `max(均价 − 35, 0)` 算到期收益。[亚式期权的均价与执行价](https://www.mathworks.com/help/fininst/pricing-asian-options.html)
+
+| 同一线程的前三条路径 | 最后一次价格 | 87 次均价 | 到期收益 |
+| --- | --- | --- | --- |
+| 1281 | 49.8490 | 44.8029 | 9.8029 |
+| 13697 | 32.9265 | 34.7728 | 0 |
+| 26113 | 31.0369 | 37.3781 | 2.3781 |
+
+[比较后两条](../cpp/2_Concepts_and_Techniques/MC_SingleAsianOptionP/MC_SingleAsianOptionP.html#payoff)。最后一天都低于 35，只有 26113 的均价高于 35。两条路径分别计算收益再平均，得到约 1.1891。若先合并两条路径的均价再减 35，只得到约 1.0755。这个差异来自中间的 `max`。
+
+线程 1281 的 8 条路径收益合计约 28.75639，块 10 的结果约 5358.13。[CPU 合并 97 个块的结果](../cpp/2_Concepts_and_Techniques/MC_SingleAsianOptionP/src/pricingengine.cu#L385)，按全部 10 万条路径求平均得到约 5.223544，再乘 `exp(−0.03 × 1/3)` 折现，得到 5.17157。示例内置参考值为 5.162534，允许的绝对误差为 0.1。
+
+### 四个示例的复现与核对
+
+下面从仓库根目录运行，假定 CUDA 工具链能找到 cuRAND 头文件和库。分开安装时，本机另给 CMake 传入 `"-DCMAKE_CUDA_FLAGS=-I$CURAND_INCLUDE"`、`"-DCMAKE_CXX_FLAGS=-I$CURAND_INCLUDE"` 和 `"-DCUDA_curand_LIBRARY:FILEPATH=$CURAND_LIBRARY"`，分别指向头文件目录和库文件。
+
+```bash
+for name in MC_EstimatePiInlineQ MC_EstimatePiP MC_EstimatePiQ MC_SingleAsianOptionP
+do
+    cmake -S "cpp/2_Concepts_and_Techniques/$name" -B "build/$name" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+    cmake --build "build/$name" --target "$name" --parallel
+    "build/$name/$name" --precision=single
+    "build/$name/$name" --precision=double
+done
+for name in MC_EstimatePiInlineQ MC_EstimatePiQ
+do
+    "build/$name/$name" --sims=100352
+    "build/$name/$name" --sims=131072
+done
+```
+
+T400、CUDA 13.2、cuRAND 10.3.2.106。上文使用默认单精度。双精度按上方循环顺序得到 3.145240、3.137160、3.141840、5.16834。额外的两档点数，两个 Q 示例分别都输出 3.141901 和 3.141663。
+
+原程序只显示汇总值。逐点数据由临时副本回读，另外用 CPU 按原顺序复算每块计数、两种精度下每条路径的均价及收益、每块小计和最后的折现。两张离线图只嵌入讲解用的样本和汇总值，打开时不需要 GPU。

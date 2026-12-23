@@ -63,7 +63,9 @@ template <typename Real> bool Test<Real>::operator()()
 
     // Evaluate on GPU
     printf("Estimating Pi on GPU (%s)\n\n", deviceProperties.name);
+    // 这里只把运行参数传给构造函数。下方 estimator() 调用 piestimator.cu 的 operator()，返回一个 π 的估计值。
     PiEstimator<Real> estimator(numSims, device, threadBlockSize);
+    // 计时包含准备显存、生成坐标、统计、拷回、CPU 汇总和清理等步骤。打印的 sims/s 按每秒处理的点数计算。
     sdkStartTimer(&timer);
     Real result = estimator();
     sdkStopTimer(&timer);
@@ -73,9 +75,11 @@ template <typename Real> bool Test<Real>::operator()()
     // This is just to check that nothing has gone very wrong with the
     // test, the actual accuracy of the result depends on the number of
     // Monte Carlo trials
+    // 相对误差容限为 1%。这是一项粗略自检，不能用来保证每次采样都达到同样的精度。
     const Real tolerance = static_cast<Real>(0.01);
 
     // Display results
+    // 默认单精度在 T400 上得到 3.145240。用 --sims=100352 复现两版 Q 都为 3.141901 的情况。
     Real abserror = fabs(result - static_cast<Real>(PI));
     Real relerror = abserror / static_cast<Real>(PI);
     printf("Precision:      %s\n", (typeid(Real) == typeid(double)) ? "double" : "single");

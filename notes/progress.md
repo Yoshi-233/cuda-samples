@@ -6,9 +6,9 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-23 · 第 2 章 MC_EstimatePiInlineP，第 1/1 次。** 建议原理 85%，本例 CUDA 代码 50%。已讲[命中率怎样估计面积](knowledge.md#为什么随机撒点能估算圆周率)、[样本数和误差](knowledge.md#为什么样本量乘四才大约稳一倍)及 [1281 号线程的 8 个点](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/MC_EstimatePiInlineP.html#thread)，最后跟到 [CPU 汇总和乘四](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L314)。原例已在 T400 跑通。已补充源码中文注释、笔记和[离线实验](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/MC_EstimatePiInlineP.html#points)。上一例 [segmentationTreeThrust](https://github.com/Yoshi-233/cuda-samples/commit/d038c20ae2c81d53f6b91c889add3d5deeab17a9) 已提交并推送。
+**2026-12-23 · 第 2 章剩余四个 MC 示例合讲，第 1/1 次。** 上一例 [MC_EstimatePiInlineP](https://github.com/Yoshi-233/cuda-samples/commit/984bf64230423b39989f83208852fa5df18b8556) 的注释、笔记和离线图已推送。建议 InlineQ 60%、批量 P 35%、批量 Q 30%、亚式期权 50%。已对照[选点和生成位置](knowledge.md#四种估算圆周率的方法)，跟踪[线程 672 的 Sobol 序号](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineQ/MC_EstimatePiInlineQ.html#offset)和[线程 1281 的八条路径](../cpp/2_Concepts_and_Techniques/MC_SingleAsianOptionP/MC_SingleAsianOptionP.html#path)，最后读到 [CPU 汇总、求均值、折现](../cpp/2_Concepts_and_Techniques/MC_SingleAsianOptionP/src/pricingengine.cu#L385)。四例都已在 T400 跑通单、双精度，已补充四例的中文注释、讲解笔记和两张离线图。
 
-**下次继续**　把剩下的四个 MC 示例合成一讲。对照 [MC_EstimatePiInlineQ](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineQ/src/piestimator.cu#L69) 的 Sobol 方向向量与 offset、[MC_EstimatePiP](../cpp/2_Concepts_and_Techniques/MC_EstimatePiP/src/piestimator.cu) 和 [MC_EstimatePiQ](../cpp/2_Concepts_and_Techniques/MC_EstimatePiQ/src/piestimator.cu) 的批量生成，再用 [MC_SingleAsianOptionP](../cpp/2_Concepts_and_Techniques/MC_SingleAsianOptionP/src/pricingengine.cu) 看一个样本如何从二维点变成一条路径。已经讲过的面积、归约和误差公式简述。
+**下次继续**　尚未确认学习者能否区分[循环下标和 Sobol 序号](questions.md#两个-sobol-版本为何相差-85-次命中)，以及[路径内均价与路径间平均收益](questions.md#末日价格更低为什么反而有收益)。按顺序下一例是 [EGLStream_CUDA_Interop](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L44)，从 `cudaConsumerTest` 的一帧入手看消费者怎样取得、访问和归还帧。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -78,6 +78,7 @@
 | 已讲两次、加注释并离屏验证 | [particles](knowledge.md#一颗粒子怎样找到邻居) 用 703 号串起[网格索引](../cpp/2_Concepts_and_Techniques/particles/particles.html#s50)、[四颗邻居的贡献](../cpp/2_Concepts_and_Techniques/particles/particles.html#collision)与[点精灵光照](../cpp/2_Concepts_and_Techniques/particles/particles.html#sprite)。[索引自测](questions.md#同格的两个粒子各读哪个下标) · [碰撞自测](questions.md#竖直速度增加为什么仍会下落) · [着色自测](questions.md#着色器算出的高度写进深度缓冲了吗) |
 | 已讲两次、运行并加注释 | [segmentationTreeThrust](knowledge.md#一个像素怎样选出合并对象) 从[选邻居](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTreeThrust.html#pixel)和[重建图](knowledge.md#怎样把像素合并成新图)讲到[分割树的还原](knowledge.md#同一个区域为什么有两张偏移表)。[首轮自测](questions.md#为什么读最后一条边却选了左邻居) · [重建自测](questions.md#为什么旧边-11-由新线程-1-处理) |
 | 已讲解、运行并加注释 | [MC_EstimatePiInlineP](knowledge.md#为什么随机撒点能估算圆周率) 从面积估计讲到[采样误差](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/MC_EstimatePiInlineP.html#spread)和[线程分工](knowledge.md#一个线程怎样贡献七次命中)。[自测](questions.md#采样更多为什么单次误差反而变大) |
+| 已合讲、运行并加注释 | [MC_EstimatePiInlineQ、MC_EstimatePiP 和 MC_EstimatePiQ](knowledge.md#四种估算圆周率的方法) 对照采样分布、二维配对和分段。[MC_SingleAsianOptionP](knowledge.md#从一个点到一条路径) 对照时间上的连乘和路径间的并行。 |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -126,6 +127,7 @@
 | particles 碰撞和离屏绘制 | T400、CUDA 13.2、EGL 与 OpenGL 4.6。第 49～51 步无窗口路径和 GL 路径的位置、速度、排序副本及索引一致。复算 703 号速度，各分量误差小于 10⁻⁹。另验证白色点的 6 个片元。[实测范围](knowledge.md#离屏实测怎样核对) |
 | segmentationTreeThrust 首轮与后续各层 | T400、CUDA 13.2。默认输入 1,228,800 个像素和 4,910,720 条边，第一轮生成 338,341 个区域。原例的两张对照图逐字节一致。另用临时副本核对原图 10 层、小图 2 层的重建与着色。[原例命令](knowledge.md#怎样核对首轮像素分组) · [分层核对](knowledge.md#原图的-1281-号去了哪里) |
 | MC_EstimatePiInlineP | T400、CUDA 13.2、cuRAND 10.3.2.106 头文件。默认单精度命中 78438 次，估计值 3.137520。另在四档样本数上核对 256 个种子的分布，回读其中 8 组默认样本量的落点和块计数。[复现与验证](knowledge.md#怎样复现蒙特卡洛实验) |
+| 其余四个 MC 示例 | T400 上 [四例单、双精度](knowledge.md#四个示例的复现与核对)运行通过。两种 Sobol 在 10 万点时相差 85 次命中，另两档点数的样本集合相同。亚式期权单精度 5.17157，双精度 5.16834。 |
 | [上游修复 PR #496](https://github.com/NVIDIA/cuda-samples/pull/496) 的独立构建 | 在三个模式下分别修改线程 0、1、58、32768、65535 的结果数和区间，原版漏报所有非零编号。修复后全部检出，合法的反向写入仍通过。另用 CUDA 事件的原始毫秒数复算，确认每方程微秒数。[计时与检查方法](knowledge.md#复现区间求根和核对计时) |
 | [上游修复 PR #495](https://github.com/NVIDIA/cuda-samples/pull/495) 的独立构建 | 默认参数下 NLM2diag 有 191 个块的红蓝标记与正常分支不符。独立修复后在五种噪声参数下均逐像素匹配，正常 NLM2 默认输出未变。另运行四种无窗口输出，和参考图逐通道最大差 1。[图块范围与诊断](knowledge.md#窗口和权重分别改变了什么) |
 | [上游修复 PR #494](https://github.com/NVIDIA/cuda-samples/pull/494) 的独立构建 | 原版用 -filename-result=four.dat 指定输出文件时异常退出。单独修复文件名的使用方式后，4 阶和 1024 阶的默认输出、自定义文件名和带空格的路径均与原例相应尺寸的默认输出逐字节一致。2048 阶默认输入通过参考校验。[文件名的归属](knowledge.md#输出文件名由谁管理) |
