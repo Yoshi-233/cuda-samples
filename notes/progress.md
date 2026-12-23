@@ -6,9 +6,9 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-23 · 第 2 章 particles，85%，第 2/2 次。** 从 [703 号怎样查邻居](knowledge.md#一颗粒子怎样找到邻居) 讲到[碰撞写回](knowledge.md#碰撞怎样改变下一步的速度)、[位置 VBO](knowledge.md#cuda-写入的球心怎样交给-opengl) 和[点精灵着色](knowledge.md#一个点怎样画成小球)。最后读到 [spherePixelShader](../cpp/2_Concepts_and_Techniques/particles/shaders.cpp#L63) 的圆外丢弃、法线恢复和漫反射。已在 T400 验证 CUDA 无窗口路径和 EGL 离屏互操作，未运行 GLUT 交互窗口。可回看[第 50 步的碰撞](../cpp/2_Concepts_and_Techniques/particles/particles.html#collision)、[片元取样](../cpp/2_Concepts_and_Techniques/particles/particles.html#sprite)和[两讲自测](questions.md#同格的两个粒子各读哪个下标)。两讲涉及的主程序、CUDA 封装与核函数、渲染器、Shader、辅助函数和构建规则已加中文注释。另记了[游戏物理与 CUDA 的分工](knowledge.md#游戏里的碰撞检测也会用到-cuda-吗)。
+**2026-12-23 · 第 2 章 segmentationTreeThrust，65%，第 2/2 次。** 已从 [swap](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L642) 讲到 [dumpLevel 写回原像素](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L386)，核对了小图的 2 层和原图的 10 层。可回看[旧边如何保留](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTreeThrust.html#merge)、[两张偏移表与分割树](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTreeThrust.html#levels)、[1281 号的十层归属](knowledge.md#原图的-1281-号去了哪里)和[第二讲自测](questions.md#为什么旧边-11-由新线程-1-处理)。两讲对应的主程序、设备核函数、类型定义与构建文件已加中文注释。
 
-**下次继续**　按索引下一例为 [segmentationTreeThrust](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L852)，先报学习预期，再从图像如何变成带权图开始。
+**下次继续**　按索引下一例为 [MC_EstimatePiInlineP](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L137)，多讲蒙特卡洛的原理、收敛速度和误差，再沿 [initRNG](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L45) 与 [computeValue](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/src/piestimator.cu#L90) 看线程怎样生成随机点并统计命中数。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -76,6 +76,7 @@
 | 已讲两次、运行并加注释 | [imageDenoising](knowledge.md#一个像素怎样给邻居打分) 比较 KNN、NLM 和 [NLM2 的共享权重](knowledge.md#64个线程怎样共用一张权重表)。[前两种算法](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.html) · [共享权重交互图](../cpp/2_Concepts_and_Techniques/imageDenoising/imageDenoising.html#nlm2) · [自测](questions.md#右邻权重很小还有贡献吗) |
 | 已讨论、加注释并运行三种实现 | [interval](knowledge.md#一个线程怎样找出两个根) 对照一个线程的两次分叉、[两种栈](knowledge.md#为什么用两种栈)和[候选区间](knowledge.md#候选区间和实根有什么区别)。[回放](../cpp/2_Concepts_and_Techniques/interval/interval.html) · [自测](questions.md#第一次分叉能把两个根分开吗) |
 | 已讲两次、加注释并离屏验证 | [particles](knowledge.md#一颗粒子怎样找到邻居) 用 703 号串起[网格索引](../cpp/2_Concepts_and_Techniques/particles/particles.html#s50)、[四颗邻居的贡献](../cpp/2_Concepts_and_Techniques/particles/particles.html#collision)与[点精灵光照](../cpp/2_Concepts_and_Techniques/particles/particles.html#sprite)。[索引自测](questions.md#同格的两个粒子各读哪个下标) · [碰撞自测](questions.md#竖直速度增加为什么仍会下落) · [着色自测](questions.md#着色器算出的高度写进深度缓冲了吗) |
+| 已讲两次、运行并加注释 | [segmentationTreeThrust](knowledge.md#一个像素怎样选出合并对象) 从[选邻居](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTreeThrust.html#pixel)和[重建图](knowledge.md#怎样把像素合并成新图)讲到[分割树的还原](knowledge.md#同一个区域为什么有两张偏移表)。[首轮自测](questions.md#为什么读最后一条边却选了左邻居) · [重建自测](questions.md#为什么旧边-11-由新线程-1-处理) |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -122,6 +123,7 @@
 | interval 三种实现 | T400、CUDA 13.2，原例三个模式均正常退出。独立程序对照每种实现的 65536 个方程与 CPU 参考，端点按原容差匹配。用解析解核对后，线程 0、58 各有一个多余候选。回放四线程共 72 步。[结果与计时](knowledge.md#复现区间求根和核对计时) |
 | particles 网格和邻域 | T400、CUDA 13.2。原版参考文件模式输出 OK，另以默认时间步长运行 100 步。用独立程序核对第 1、50、100 步的格号、排列与区间。703 号各有 26、35、53 颗候选。[记录与复现](knowledge.md#如何核对粒子位置) |
 | particles 碰撞和离屏绘制 | T400、CUDA 13.2、EGL 与 OpenGL 4.6。第 49～51 步无窗口路径和 GL 路径的位置、速度、排序副本及索引一致。复算 703 号速度，各分量误差小于 10⁻⁹。另验证白色点的 6 个片元。[实测范围](knowledge.md#离屏实测怎样核对) |
+| segmentationTreeThrust 首轮与后续各层 | T400、CUDA 13.2。默认输入 1,228,800 个像素和 4,910,720 条边，第一轮生成 338,341 个区域。原例的两张对照图逐字节一致。另用临时副本核对原图 10 层、小图 2 层的重建与着色。[原例命令](knowledge.md#怎样核对首轮像素分组) · [分层核对](knowledge.md#原图的-1281-号去了哪里) |
 | [上游修复 PR #496](https://github.com/NVIDIA/cuda-samples/pull/496) 的独立构建 | 在三个模式下分别修改线程 0、1、58、32768、65535 的结果数和区间，原版漏报所有非零编号。修复后全部检出，合法的反向写入仍通过。另用 CUDA 事件的原始毫秒数复算，确认每方程微秒数。[计时与检查方法](knowledge.md#复现区间求根和核对计时) |
 | [上游修复 PR #495](https://github.com/NVIDIA/cuda-samples/pull/495) 的独立构建 | 默认参数下 NLM2diag 有 191 个块的红蓝标记与正常分支不符。独立修复后在五种噪声参数下均逐像素匹配，正常 NLM2 默认输出未变。另运行四种无窗口输出，和参考图逐通道最大差 1。[图块范围与诊断](knowledge.md#窗口和权重分别改变了什么) |
 | [上游修复 PR #494](https://github.com/NVIDIA/cuda-samples/pull/494) 的独立构建 | 原版用 -filename-result=four.dat 指定输出文件时异常退出。单独修复文件名的使用方式后，4 阶和 1024 阶的默认输出、自定义文件名和带空格的路径均与原例相应尺寸的默认输出逐字节一致。2048 阶默认输入通过参考校验。[文件名的归属](knowledge.md#输出文件名由谁管理) |

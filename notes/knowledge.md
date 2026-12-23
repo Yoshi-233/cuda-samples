@@ -2627,3 +2627,190 @@ float3 tanVel = relVel - dot(relVel, norm) * norm;
 [PhysX 默认使用 CPU](https://nvidia-omniverse.github.io/PhysX/physx/latest/index.html)。在支持 CUDA 的环境中，设置好 CUDA 上下文管理器后，可在创建场景时分别启用 GPU 粗检测（`PxBroadPhaseType::eGPU`）和 GPU 刚体动力学（`PxSceneFlag::eENABLE_GPU_DYNAMICS`）。后者包括支持的接触生成和约束求解。可以混合分工，具体要看物体数量、数据在哪里、游戏逻辑何时需要结果以及同步开销。[PhysX 的 GPU 模拟选项](https://nvidia-omniverse.github.io/PhysX/physx/latest/docs/GPURigidBodies.html)
 
 判断一款程序是否使用 CUDA 做物理计算，需要追踪物理引擎的配置和计算调用。仅凭 OpenGL 或其他图形 API 在 GPU 上画出效果无法确定。本例可以明确追到 [collideD 的核函数启动](../cpp/2_Concepts_and_Techniques/particles/particleSystem_cuda.cu#L231)，它直接使用 CUDA，没有依赖 PhysX。
+
+## 一个像素怎样选出合并对象
+
+[segmentationTreeThrust](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L995) 第 1/2 讲。第一轮，每个像素从上下左右选一个颜色最接近的邻居，再沿选择关系找到同一个区域的代表。下一轮，每个区域作为一个新顶点，继续选跨出区域的最小权边。这是 Borůvka 最小生成树算法在图像分割里的用法。区域编号只表达归属，不含“人”“车”这样的语义。
+
+**阅读顺序**　[main](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L1010) 加载 RGB 图像 → [buildGraph](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L922) 在 CPU 建图 → [run](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L418) 准备内存池并在 [initalizeData](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L498) 里把三张表拷到 GPU → 循环调用 [invokeStep](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L547)。先看一轮中“选谁”和“归哪一组”，内存池的实现可略读。
+
+### 六个像素为什么有十四条边
+
+打开[小图交互页](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTreeThrust.html#six)，展开底部的 14 条边。所有下标从 0 开始。每个像素的 G 都是 40，B 都是 50，所以 [distance](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L910) 算出的 RGB 欧氏距离在这里正好等于 R 之差的绝对值。
+
+```text
+像素编号 v          红色分量 R         只连上下左右
+0   1   2          10   12  200       0 ── 1 ── 2
+3   4   5          11   14  203       │    │    │
+                                      3 ── 4 ── 5
+```
+
+横向 4 对、纵向 3 对。每对都记录两个方向，因为计算 0 的候选需要 0 → 1，计算 1 的候选也需要 1 → 0。一般图像有 `W × H` 个顶点，`2 × ((W − 1) × H + (H − 1) × W)` 条有向边。
+
+[Graph](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L197) 用三个数组存邻接关系。`vertices[v]` 是像素 v 的第一条边在数组里的下标。`edges[k]` 是第 k 条边的终点编号，`weights[k]` 是这条边的颜色距离。每个像素按上、下、左、右的顺序追加合法邻居，直接跳过越界方向。表里的竖线只是帮助分组。
+
+```text
+vertices = [0, 2, 5, 7, 9, 12]
+
+源像素 v       0   |     1    |   2   |  3  |     4     |    5
+边下标 k     0  1  | 2  3   4 | 5   6 | 7 8 | 9 10   11 | 12  13
+edges        3  1  | 4  0   2 | 5   1 | 0 4 | 1  3    5 |  2   4
+weights      1  2  | 2  2 188 | 3 188 | 1 3 | 2  3  189 |  3 189
+flags        1  0  | 1  0   0 | 1   0 | 1 0 | 1  0    0 |  1   0
+前缀胜者     3  3  | 4  0   0 | 5   5 | 0 0 | 1  1    1 |  2   2
+```
+
+例如 1 号位于首行中间，没有上邻居。它的区间是 `[vertices[1], vertices[2]) = [2, 5)`。边 2、3、4 分别连向下方 4、左边 0、右边 2。最小色差都是 2 的两个候选里，0 的编号更小，最终取 0。最后一个像素 5 没有下一个起点，源码用总边数 14 作为右边界。
+
+### 1281 号的四条边
+
+[原图交互页](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTreeThrust.html#pixel) 打开时正好停在并列的那一步。默认 `test.ppm` 是 1280 × 960。坐标 `(1, 1)` 是从左上数第二行第二列，编号 `1 × 1280 + 1 = 1281`，RGB 为 `(46, 50, 49)`。
+
+- 首行两个角各有 2 条边，中间 1278 个像素各有 3 条。首行一共 `2 + 1278 × 3 + 2 = 3838` 条。
+- 第二行最左边的 1280 号有 3 条。因此 `vertices[1281] = 3838 + 3 = 3841`，`vertices[1282] = 3845`。
+- [启动配置](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L528) 给点和边分别安排线程。默认图的顶点核函数每块 256 个线程，`blockIdx.x = 5`、`threadIdx.x = 1` 对应 `tid = 1281`。边标记数组先清零，[markSegments](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/kernels.cuh#L71) 里这个线程只写 `flags[vertices[1281]] = 1`，即 `flags[3841] = 1`。
+
+| 边下标 k | 标记 | 终点 | 邻居 RGB | 颜色距离 | 扫到这里的最小二元组 |
+| --- | --- | --- | --- | --- | --- |
+| 3841 | 1 | 上，1 | (44, 50, 50) | √5 | (√5, 1) |
+| 3842 | 0 | 下，2561 | (47, 51, 50) | √3 | (√3, 2561) |
+| 3843 | 0 | 左，1280 | (45, 49, 48) | √3 | (√3, 1280) |
+| 3844 | 0 | 右，1282 | (46, 50, 51) | 2 | (√3, 1280) |
+
+[thrust::inclusive_scan_by_key](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L584) 同时处理多个段。以前学过的前缀和会保留“到这里的和”，这次保留“从本段开头到这里最小的二元组”。逐行推导方便检查结果，实际由 Thrust 并行完成。
+
+| 参数 | 这一步具体做什么 |
+| --- | --- |
+| `dEdgesFlags` 和结束迭代器 | 给每条边提供一个段首标记 |
+| 输入 `make_zip_iterator(dWeights_, dEdges_)` | 在同一个 k 上配对 `(距离, 邻居编号)`，省去单独构造二元组数组 |
+| 输出 `make_zip_iterator(dMinScannedWeights, dMinScannedEdges)` | 每个位置分别留下当前最小距离和胜出的邻居编号 |
+| `greater_equal<uint>()` | 比较前一个和当前的**标记**。首轮每段至少两项，`1 ≥ 0` 和 `0 ≥ 0` 继续，`0 ≥ 1` 为假，另起一段。若一般数据存在单元素段，连续的两个 1 也会满足 `1 ≥ 1`，搬用前要重新检查这个条件 |
+| `minimum<tuple<float, uint>>()` | 比较二元组，先比颜色距离，再比邻居编号。3843 号边与前一个最小值距离相等，1280 小于 2561，所以改选 1280 |
+
+[getSuccessors](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/kernels.cuh#L101) 中的 1281 号线程读 `vertices[1282] − 1 = 3844`。这里已经包含四条边的比较结果，所以 `successors[1281] = minScannedEdges[3844] = 1280`。注意原始 `edges[3844]` 仍然是右邻居 1282。
+
+### 直接邻居和区域代表
+
+1280 和 2560 的 RGB 都是 `(45, 49, 48)`，相距 0，彼此选中。沿着 `1281 → 1280 → 2560 → 1280 → …` 会永远绕圈。[removeCycles](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/kernels.cuh#L122) 让互选中编号较小的 1280 指向自己。随后 [getRepresentatives](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/kernels.cuh#L145) 顺着箭头走，发现 `successors[1280] == 1280` 就能写 `representatives[1281] = 1280`。这里的代表沿用旧像素编号。
+
+中间还有一次[普通前缀和再减一](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L626)。它累计从整个数组开头到当前位置遇到了多少个段首，把从 1 开始的段数转换成从 0 开始的起点编号。边 3841～3844 都已遇到 1282 个段首，故这四个 `startpoints[k]` 都是 1281。后面重建图时，每条边就有了明确的起点和终点。
+
+```text
+小图原编号           0  1  2  3  4  5
+选中的直接邻居       3  0  5  0  1  2
+解除互选之后         0  0  2  0  1  2
+沿箭头找到的代表     0  0  2  0  0  2
+```
+
+小图里的 4 号最能说明区别。它选的直接邻居是 1，沿 `4 → 1 → 0 → 0` 走到代表 0。首轮形成 `{0, 1, 3, 4}` 和 `{2, 5}` 两个区域。从 [swap](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L642) 往下看，这时变量 `dSuccessors` 已经改指向整张代表表。
+
+### 怎样核对首轮像素分组
+
+T400、CUDA 13.2、CMake 3.26.4，下面从仓库根目录运行原例。`75` 对应这张卡的计算能力 7.5。
+
+```bash
+cmake -S cpp/2_Concepts_and_Techniques/segmentationTreeThrust -B build/segmentationTreeThrust \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/segmentationTreeThrust --target segmentationTreeThrust --parallel
+(
+  cd build/segmentationTreeThrust &&
+  ./segmentationTreeThrust &&
+  cmp level_00.ppm ref_00.ppm &&
+  cmp level_09.ppm ref_09.ppm
+)
+```
+
+原例正常退出，写出 10 张 PPM。[程序内置对照](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L1038) 只检查两端并允许误差。另用 `cmp` 严格比较，这两张图与对应参考文件逐字节相同。[dump](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L244) 反向导出，第一轮分区对应 `level_09.ppm`。输出用[伪彩色](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L370) 区分区域。
+
+另用临时副本在核函数之间回读中间数组，原图 10 个文件与原例逐字节相同。独立 CPU 程序从 PPM 重建邻接关系，逐项核对首轮的边、权重、段首、分段前缀最小值、直接邻居、解环结果、起点、代表和新编号。1,228,800 个像素、4,910,720 条边都吻合，237,117 个像素有最小色差并列，形成 338,341 个区域。3 × 2 小图的 6 个像素、14 条边也全部吻合。这些中间统计来自额外回读，原例终端只显示构建耗时和导出提示。
+
+## 怎样把像素合并成新图
+
+`segmentationTreeThrust` 第 2/2 讲，接上[上一讲的 6 个像素](#六个像素为什么有十四条边)。从这里开始，代码要同时回答两个问题。**下一轮每个区域能和谁合并？将来画图时，每个区域覆盖哪些原始像素？** 第一个问题由新图回答，第二个问题由分割树回答。[交互回放](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTreeThrust.html#merge)可点任意一个旧像素或旧边号。
+
+### 排序位置怎样换回原像素编号
+
+[交换设备指针](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L642) 的 `swap(dSuccessors, dRepresentatives)` 交换两个设备指针。之后 `dSuccessors` 指向代表表，原来存直接后继的缓冲区归还内存池。`sequence` 写入旧像素编号，`sort` 按 `(代表, 旧像素号)` 排序，两列一起移动。
+
+```text
+原像素号       0  1  2  3  4  5
+原代表         0  0  2  0  0  2
+
+排序位置 tid   0  1  2  3  4  5
+排序后的代表   0  0  0  0  2  2
+对应旧像素号   0  1  3  4  2  5
+换组标记       0  0  0  0  1  0
+新区域号       0  0  0  0  1  1
+```
+
+[adjacent_difference](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L668) 传入 `not_equal_to`，相邻代表不同才记 1。首个元素没有前项，算法会把首个输入复制出来，所以另将首项清零，确保第一个新编号为 0。`inclusive_scan` 累加换组次数，得到连续编号。CPU 只需从显存[读最后一个编号再加一](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L686)便知道本轮有 2 个区域。
+
+[getVerticesMapping](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/kernels.cuh#L84) 按旧像素号写回，便于后面的线程直接查原始边的两个端点。小图启动一个块、6 个线程，`tid = 4` 负责排序位置 4，读出旧像素 2 和新区域 1，执行 `verticesMapping[2] = 1`。旧像素 4 则由 `tid = 3` 处理。排序时把旧编号一起带上，才能保留这种对应关系。
+
+```text
+旧像素号    0  1  2  3  4  5
+mapping     0  0  1  0  0  1
+
+旧像素     0 ─ 1 │ 2        新区域     0  0 │ 1
+           3 ─ 4 │ 5                   0  0 │ 1
+```
+
+### 为什么两个区域还剩四条边
+
+[invalidateLoops](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/kernels.cuh#L166) 给每条旧边分配一个线程。线程 2 读到旧边 `1 → 4`，查表后得到 `0 → 0`。两个端点已属于同一个区域，直接把 `edges[2]` 标为 `UINT_MAX`。线程 11 读到旧边 `4 → 5`，查表得到 `0 → 1`，保留旧终点 5 供后面查表。
+
+[calculateEdgesInfo](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/kernels.cuh#L189) 生成可排序的二元组。有效边记 `(新起点, 旧边号)`，失效边记 `(区域数 + 新起点, UINT_MAX)`。本例失效边的键是 2 或 3。[排序和 find_if](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L762) 后，第一个起点大于等于 2 的位置是 4，前四项即全部有效边。顺序按新起点和旧边号确定。
+
+| 新边位置 | 旧边号 | 原像素方向 | 新区域方向 | 保留的权重 |
+| --- | --- | --- | --- | --- |
+| 0 | 4 | 1 → 2 | 0 → 1 | 188 |
+| 1 | 11 | 4 → 5 | 0 → 1 | 189 |
+| 2 | 6 | 2 → 1 | 1 → 0 | 188 |
+| 3 | 13 | 5 → 4 | 1 → 0 | 189 |
+
+左右分界线上有上下两处相邻像素，每处都记录两个方向。代码保留了同一对区域之间的平行边。下一轮仍能找到颜色差异最小的边界位置，无需计算区域的平均 RGB。
+
+- [copy_if](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L775) 只看有效前缀。起点 `[0, 0, 1, 1]` 的段首标记为 `[1, 0, 1, 0]`。这里要取每组第一条边的位置，首项设为 1。对计数迭代器产生的 `[0, 1, 2, 3]` 做筛选，保留位置 `[0, 2]`。
+- [makeNewEdges](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/kernels.cuh#L216) 在小图中只启动 4 个线程。线程 1 读 `survivedEdgesIDs[1] = 11`，再读 `edges[11] = 5`，查 `verticesMapping[5] = 1`，写入 `newEdges[1] = 1`。权重照抄 `weights[11] = 189`。旧边号 11 对应的工作从旧核函数的线程 11 转到新核函数的线程 1。
+- [交换数组并更新计数](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L826) 后，下一轮只需看 2 个顶点、4 条边。两个区域各自比较 188 和 189，都选中权重 188 的边，相互选择后合成一个区域。
+
+### 同一个区域为什么有两张偏移表
+
+[分割树交互页](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTreeThrust.html#levels)里切换区域 0 和 1，分别看边和子节点。
+
+| 数组用途 | 偏移表 | 被索引的数据 | 区域 0 的区间 |
+| --- | --- | --- | --- |
+| 下一轮找相邻区域 | `vertices = [0, 2]` | `edges = [1, 1, 0, 0]`，`weights = [188, 189, 188, 189]` | `[0, 2)`，两条出边都指向 1 |
+| 复原这一层的成员 | `superNodesOffsets = [0, 4]` | `nodes = [0, 1, 3, 4, 2, 5]` | `[0, 4)`，包含 4 个旧像素 |
+
+[sort_by_key](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L847) 将 `(新区域号, 旧顶点号)` 按新区域号分组。`unique_by_key_copy` 取每组开头的计数位置并丢弃键，拿到成员偏移表。排序只要求同组放在一起，表中组内顺序是本次实测值。[addLevel](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L231) 通过 [buildFromDeviceData](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L273) 把两张成员表从显存拷到主机，随后 GPU 临时数组可归还内存池。每层只保存父区域到**紧邻上一层**顶点的对应关系。
+
+[退出判断](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L690) 在构造普通映射之前执行。如果区域数没有减少，直接结束。小图第二轮只剩一个区域，走另一个分支，保存 `offsets = [0]` 和 `nodes = [0, 1]`，随后返回。最后两个编号代表第一轮生成的两个区域。
+
+[导出](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L244) 从最后保存的一层往回走。[dumpLevel](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTree.cu#L309) 的队列里，每一项是 `(当前要展开的节点, 选定输出层的区域号)`。往下只替换第一项，第二项一路保留到原始像素。
+
+- 小图导出 `level_0.ppm` 时先放入 `(0, 0)` 和 `(1, 0)`，表示两个子区域都属于根 0。展开后旧像素 0、1、3、4、2、5 的第二项全部为 0，整张图只有一种颜色。
+- 小图导出 `level_1.ppm` 时直接得到 `(0, 0)、(1, 0)、(3, 0)、(4, 0)、(2, 1)、(5, 1)`，左边四个像素与右边两个像素分别着色。每层开始时先保存队列长度，保证新入队的子节点留到下一层再展开。
+
+### 原图的 1281 号去了哪里
+
+实际首轮中，1281 号的代表是 1280，排序位置是 2014。`getVerticesMapping` 的 `tid = 2014 = 7 × 256 + 222`，读取旧像素 1281 和新区域 484，写 `mapping[1281] = 484`。原像素之前选择的边 3843 从 `1281 → 1280` 变成 `484 → 484`，于是从新图删除。右边的边 3844 从 `1281 → 1282` 变成 `484 → 485`，在新图位置 3367，仍保留距离 2。
+
+- 新图中 484 的出边区间是 `[3364, 3370)`，目标依次为 `[0, 0, 848, 485, 1167, 848]`。
+- 树中 484 的成员区间是 `[2013, 2016)`，里面只有 `[1280, 1281, 2560]` 三个像素。
+- 第二轮 484 归入 176。这个新区域由 12 个第一轮区域组成，一共覆盖 46 个原像素。每一轮的编号都只在当层有效。
+
+| 合并轮次 | 该层区域总数 | 1281 所属区域 | 该区域覆盖的原像素数 | 输出 |
+| --- | ---: | ---: | ---: | --- |
+| 1 | 338,341 | 484 | 3 | `level_09.ppm` |
+| 2 | 79,482 | 176 | 46 | `level_08.ppm` |
+| 3 | 16,693 | 0 | 76 | `level_07.ppm` |
+| 4 | 3,469 | 0 | 238 | `level_06.ppm` |
+| 5 | 748 | 8 | 1,741 | `level_05.ppm` |
+| 6 | 150 | 2 | 3,399 | `level_04.ppm` |
+| 7 | 34 | 2 | 20,307 | `level_03.ppm` |
+| 8 | 7 | 0 | 58,679 | `level_02.ppm` |
+| 9 | 3 | 0 | 667,872 | `level_01.ppm` |
+| 10 | 1 | 0 | 1,228,800 | `level_00.ppm` |
+
+T400、CUDA 13.2 上用临时副本在各阶段回读数组，原例的 10 张图和临时副本逐字节一致。独立程序以每轮的代表表为输入，复算两种数据的排序、换组、映射、删边、平行边顺序、出边偏移和旧权重，再检查每个子节点恰好属于一个对应区域。把归属表从原像素向上逐轮组合，按本机相同的调色顺序复算每个像素，与默认图的 10 层和小图的 2 层输出全部相符。[复现原例](#怎样核对首轮像素分组)。网页按 10 × 10 像素取一个颜色样本绘制分布，表中数量来自全图。

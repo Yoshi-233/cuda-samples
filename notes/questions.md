@@ -1253,6 +1253,61 @@ CPU 遍历了所有编号，原版检查却只读第 0 列。线程 32768 的第
 
 </details>
 
+## 为什么读最后一条边却选了左邻居
+
+在[原图 1281 号](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTreeThrust.html#pixel)依次点边 3842、3843、3844。它们分别指向谁？为什么 `getSuccessors` 读取位置 3844，最后写入的却是 1280？
+
+<details>
+<summary>对照原始终点和前缀最小值</summary>
+
+三条边的终点依次是 2561、1280、1282。前两条色差都是 √3，编号较小的 1280 胜出。最后一条的色差 2 大于 √3。`edges[3844]` 保存原始终点 1282，`minScannedEdges[3844]` 保存整段胜者 1280。[四条边的推导](knowledge.md#1281-号的四条边)
+
+</details>
+
+## 一次选择能走到区域代表吗
+
+打开[六像素小图](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTreeThrust.html#six)，先看 4 号，再看 5 号。4 号选谁，属于哪个区域？5 号找不到 `vertices[6]`，怎样知道要读哪个位置？
+
+<details>
+<summary>沿两个像素的箭头各走一遍</summary>
+
+4 号选中 1，解环后沿 `4 → 1 → 0 → 0` 得到代表 0。5 号是最后一个顶点，总边数 14 给出了开区间右端，读 `minScannedEdges[13]` 得到 2。2 与 5 互选后让 2 指向自己，代表为 2。[直接邻居和区域代表](knowledge.md#直接邻居和区域代表)
+
+</details>
+
+## 为什么旧边 11 由新线程 1 处理
+
+打开[重建图](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTreeThrust.html#merge)，先点旧像素 2，再点旧边 11。哪个线程写 `mapping[2]`？新线程 1 为什么能找到旧边 11 的颜色距离？
+
+<details>
+<summary>检查两个不同的排序位置</summary>
+
+第一次按代表和旧像素号排序，位置 4 对应像素 2，因此 `getVerticesMapping` 的线程 4 写 `mapping[2] = 1`。第二次按新起点和旧边号排序，有效旧边号是 `[4, 11, 6, 13]`。`makeNewEdges` 的线程 1 找到旧边 11，读出终点 5 和权重 189，写 `newEdges[1] = mapping[5] = 1` 和 `newWeights[1] = 189`。[新边的生成过程](knowledge.md#为什么两个区域还剩四条边)
+
+</details>
+
+## 为什么两次换组标记的首项不同
+
+给区域分配编号时，换组标记的首项设为 0。找新图出边的段首时，首项却设为 1。对调会影响什么？
+
+<details>
+<summary>看标记交给谁使用</summary>
+
+给区域编号时交给前缀和，首项为 0 才能从区域 0 开始。找出边时交给 `copy_if`，首项为 1 才能把位置 0 复制进偏移表。对调会使区域编号整体加一，并且漏掉第一段的起点。[分配编号](knowledge.md#排序位置怎样换回原像素编号) · [提取段首](knowledge.md#为什么两个区域还剩四条边)
+
+</details>
+
+## 区域 484 有六个像素吗
+
+用[分割树](../cpp/2_Concepts_and_Techniques/segmentationTreeThrust/segmentationTreeThrust.html#levels)查看第 1 轮。484 的出边区间是 `[3364, 3370)`，成员区间是 `[2013, 2016)`。它含几个像素？要打开哪个输出文件？
+
+<details>
+<summary>核对表的用途和合并方向</summary>
+
+前者有 6 条出边，后者有 3 个原始像素，分别是 1280、1281、2560。默认图共合并 10 轮，从最后保存的一层往回导出，所以第一轮对应 `level_09.ppm`。第二轮 176 号区域有 12 个子区域，向下展开得到 46 个原始像素。[十层追踪](knowledge.md#原图的-1281-号去了哪里)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

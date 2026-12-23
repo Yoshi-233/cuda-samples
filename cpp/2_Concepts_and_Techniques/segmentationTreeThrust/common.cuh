@@ -28,6 +28,8 @@
 #ifndef _COMMON_CUH_
 #define _COMMON_CUH_
 
+// uchar 对应 PPM 的一个颜色通道，三个通道在主机图像中组成 uchar3。
+// uint 在本例中占 4 字节，用作顶点编号、边下标和分段标记。UINT_MAX 还被用作无效边的哨兵值。
 typedef unsigned char          uchar;
 typedef unsigned int           uint;
 typedef unsigned long long int ullint;
