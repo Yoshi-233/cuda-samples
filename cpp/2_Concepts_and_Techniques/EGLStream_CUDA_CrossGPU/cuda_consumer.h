@@ -41,25 +41,32 @@
 #include "cudaEGL.h"
 #include "eglstrm_common.h"
 
+// 这里保存的是消费者进程的本地资源。生产者地址空间里的 cudaPtr 不会作为普通地址通过 socket 传来。
 typedef struct _test_cuda_consumer_s
 {
+    // context 和 cudaDevId 决定本端的执行环境，cudaConn 是向 EGLStream 取得帧和释放帧时使用的连接。
     CUcontext             context;
     CUeglStreamConnection cudaConn;
     int                   cudaDevId;
     EGLDisplay            eglDisplay;
     EGLStreamKHR          eglStream;
+    // charCnt 表示整帧字节数。默认 ARGB 的 WIDTH×HEIGHT×4 恰好是 256 MiB。
     unsigned int          charCnt;
     char                 *cudaBuf;
     bool                  profileAPI;
+    // 此例保留了主机暂存区，但测试直接在 GPU 映射上完成。CPU 最后只读取一个用于判定出错的整数。
     unsigned char        *pCudaCopyMem;
+    // 将 Acquire、检查、改写和 Release 排在 consCudaStream 上，确保结束本次访问前已经完成了对像素的处理。
     CUstream              consCudaStream;
 } test_cuda_consumer_s;
 
 CUresult    cuda_consumer_init(test_cuda_consumer_s *cudaConsumer, TestArgs *args);
 CUresult    cuda_consumer_Deinit(test_cuda_consumer_s *cudaConsumer);
+// 每轮调用两组 Acquire 和 Release。frameNumber 传的是轮号 j，同一轮两帧共用一个值。
 CUresult    cudaConsumerAcquireFrame(test_cuda_consumer_s *data, int frameNumber);
 CUresult    cudaConsumerReleaseFrame(test_cuda_consumer_s *data, int frameNumber);
 CUresult    cudaDeviceCreateConsumer(test_cuda_consumer_s *cudaConsumer);
+// 这里声明主机侧包装函数。进入 kernel.cu 后可看到每个线程负责一个字节，先检查后写入。
 cudaError_t cudaConsumer_filter(CUstream cStream,
                                 char    *pSrc,
                                 int      width,

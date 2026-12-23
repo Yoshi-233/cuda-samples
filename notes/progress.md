@@ -6,11 +6,11 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**本节追问**　已对照 [EGL、Mesa、GEM 与 dma-buf](knowledge.md#eglmesa-和-linux-图像共享)，验证同一个 NVIDIA EGLDisplay 创建 GL 与 ES 上下文并查询 NV12 导入能力。涉及 ISP 与 DRM 时可直接从对象、句柄和同步讲起。下一例要区分 EGLStream fd 与图像缓冲 fd。
+**2026-12-23 · 第 2 章最后一例 EGLStream_CUDA_CrossGPU，第 1/1 次。** 建议 75%。上一例 [EGLStream_CUDA_Interop 的中文注释、离线图和 Linux 图像共享笔记](https://github.com/Yoshi-233/cuda-samples/commit/7c9d472c48296a8a5087ec17d742b571575eb33e)已推送。本讲从[消费者导出流](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L182)跟到[生产者导入](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/eglstrm_common.cpp#L253)，再看[两端的核函数](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/kernel.cu#L101)和[收回缓冲区后的写入](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/cuda_producer.cpp#L195)。[笔记](knowledge.md#两个进程如何共用一条-eglstream)与[交互图](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/EGLStream_CUDA_CrossGPU.html)已与两端源码、头文件、核函数及构建规则的中文注释一起整理完成。
 
-**2026-12-23 · 第 2 章 EGLStream_CUDA_Interop，第 1/1 次。** 建议 80%。上一讲[四个 MC 示例的中文注释和两张交互图](https://github.com/Yoshi-233/cuda-samples/commit/8c9304844d1d576aa27f1e4a9aa2c2a0195df079)已推送。已沿[第一帧 YUV](knowledge.md#一帧图像怎样通过-eglstream-交接)讲到消费者 [ReleaseFrame](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_consumer.cpp#L259)、生产者下一轮的 [ReturnFrame](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_producer.cpp#L298) 和[最后一帧清理](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/cuda_producer.cpp#L453)。原例在 T400 上运行，临时副本单独保留的 8 帧分别比对通过。已给主程序、生产者、消费者、公共初始化、头文件和构建规则添加中文注释。[交互图](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/EGLStream_CUDA_Interop.html)能对照四种布局逐帧查看源码。单帧校验误报另提了[上游 PR #497](https://github.com/NVIDIA/cuda-samples/pull/497)。
+**本节追问**　已对照 [GLES、EGL、GBM、Gallium 与 Vulkan](knowledge.md#嵌入式-linux-从一帧像素看图形栈)，跟到 Adreno 的绘制命令和 msm DRM 提交。T400 与 llvmpipe 跑了相同的 GLES 离屏绘制，未在板端测试 KMS。已整理[第 3 章精读建议](knowledge.md#第-3-章哪些值得精读)，未正式开始第 3 章。
 
-**下次继续**　尚待确认能否独立区分[释放帧和收回帧](questions.md#消费者释放了帧为什么生产者还要收回)及[像素宽度和行字节数](questions.md#为什么宽度-720-却会读到-2880)。下一例是第 2 章最后的 [EGLStream_CUDA_CrossGPU](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L82)，跟踪两个进程间怎样传递文件描述符。区分跨进程与跨 GPU，单卡实测不能当作双卡验证。
+**下次继续**　实测覆盖单卡跨进程，未覆盖集显与独显间的传输。尚待确认能否独立区分[流 fd 和图像缓冲 fd](questions.md#为什么发送-47-却收到-20)及[收回缓冲区与修改回传](questions.md#同一轮两份缓冲区的字节为什么一样)。独立上游 [PR #498](https://github.com/NVIDIA/cuda-samples/pull/498) 已提交，勿重复提交。按索引下一例是第 3 章 [simpleCudaGraphs](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L50)，先看一次流捕获，再和显式建图对照。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -82,6 +82,7 @@
 | 已讲解、运行并加注释 | [MC_EstimatePiInlineP](knowledge.md#为什么随机撒点能估算圆周率) 从面积估计讲到[采样误差](../cpp/2_Concepts_and_Techniques/MC_EstimatePiInlineP/MC_EstimatePiInlineP.html#spread)和[线程分工](knowledge.md#一个线程怎样贡献七次命中)。[自测](questions.md#采样更多为什么单次误差反而变大) |
 | 已合讲、运行并加注释 | [MC_EstimatePiInlineQ、MC_EstimatePiP 和 MC_EstimatePiQ](knowledge.md#四种估算圆周率的方法) 对照采样分布、二维配对和分段。[MC_SingleAsianOptionP](knowledge.md#从一个点到一条路径) 对照时间上的连乘和路径间的并行。 |
 | 已讲解、注释并运行 | [EGLStream_CUDA_Interop](knowledge.md#一帧图像怎样通过-eglstream-交接) 在同一设备上用两个上下文传递图像，比较[指针、数组和 4 种组合](knowledge.md#四种图像传输与像素偏移)。 |
+| 已讲解、加注释并运行单卡路径 | [EGLStream_CUDA_CrossGPU](knowledge.md#两个进程如何共用一条-eglstream) 对照[跨进程传流](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/EGLStream_CUDA_CrossGPU.html#ipc)和[一个字节的三次写入](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/EGLStream_CUDA_CrossGPU.html#byte)。 |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -132,6 +133,7 @@
 | MC_EstimatePiInlineP | T400、CUDA 13.2、cuRAND 10.3.2.106 头文件。默认单精度命中 78438 次，估计值 3.137520。另在四档样本数上核对 256 个种子的分布，回读其中 8 组默认样本量的落点和块计数。[复现与验证](knowledge.md#怎样复现蒙特卡洛实验) |
 | 其余四个 MC 示例 | T400 上 [四例单、双精度](knowledge.md#四个示例的复现与核对)运行通过。两种 Sobol 在 10 万点时相差 85 次命中，另两档点数的样本集合相同。亚式期权单精度 5.17157，双精度 5.16834。 |
 | EGLStream_CUDA_Interop | [原例和临时副本](knowledge.md#怎样确认帧传输正确)在 T400 跑通 8 帧。独立的[上游 PR #497](https://github.com/NVIDIA/cuda-samples/pull/497)修复单帧校验失败仍报通过的问题。逐帧注入单字节错误后，修复版均释放对应帧并返回 1。 |
+| EGLStream_CUDA_CrossGPU | T400 默认 10 轮、20 帧，两个进程都正常退出。临时副本核对 60 次字节变化和 20 次归还地址。`-crossdev` 跳过。独立修复后的 6 组参数[都已验证](knowledge.md#怎样验证跨进程和跨设备)。 |
 | [上游修复 PR #496](https://github.com/NVIDIA/cuda-samples/pull/496) 的独立构建 | 在三个模式下分别修改线程 0、1、58、32768、65535 的结果数和区间，原版漏报所有非零编号。修复后全部检出，合法的反向写入仍通过。另用 CUDA 事件的原始毫秒数复算，确认每方程微秒数。[计时与检查方法](knowledge.md#复现区间求根和核对计时) |
 | [上游修复 PR #495](https://github.com/NVIDIA/cuda-samples/pull/495) 的独立构建 | 默认参数下 NLM2diag 有 191 个块的红蓝标记与正常分支不符。独立修复后在五种噪声参数下均逐像素匹配，正常 NLM2 默认输出未变。另运行四种无窗口输出，和参考图逐通道最大差 1。[图块范围与诊断](knowledge.md#窗口和权重分别改变了什么) |
 | [上游修复 PR #494](https://github.com/NVIDIA/cuda-samples/pull/494) 的独立构建 | 原版用 -filename-result=four.dat 指定输出文件时异常退出。单独修复文件名的使用方式后，4 阶和 1024 阶的默认输出、自定义文件名和带空格的路径均与原例相应尺寸的默认输出逐字节一致。2048 阶默认输入通过参考校验。[文件名的归属](knowledge.md#输出文件名由谁管理) |

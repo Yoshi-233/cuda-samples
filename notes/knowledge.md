@@ -3063,4 +3063,157 @@ cp "$src"/cuda_{f,yuv_f}_{1,2}.yuv "$run_dir/"
 
 UV 每行有 960 对样本，每对占 2 字节，整帧共 3110400 字节。对照上面的三平面例子，色度坐标还是 (50, 25)，这里的 U 和 V 放在同一行相邻的两个字节。帧的平面数、底层分配数和传入的不同 fd 数要分别确认。
 
-同为文件描述符，下一例的 [eglGetStreamFileDescriptorKHR](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L162) 导出的是 [EGLStream 通道](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_stream_cross_process_fd.txt)。第 3 章 [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L112) 导出的是共享存储。sync_file fd 则关联同步栅栏。
+同为文件描述符，下一例的 [eglGetStreamFileDescriptorKHR](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L182) 导出的是 [EGLStream 通道](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_stream_cross_process_fd.txt)。第 3 章 [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L112) 导出的是共享存储。sync_file fd 则关联同步栅栏。
+
+## 两个进程如何共用一条 EGLStream
+
+[交互回放](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/EGLStream_CUDA_CrossGPU.html#ipc) · [消费者入口](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L124) · [生产者入口](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L271) · [两端的核函数](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/kernel.cu#L101)
+
+这一例仍然是 CUDA 生产、CUDA 消费。上一例的两个上下文由一个线程切换，本例是两个进程，各自有 CUDA 上下文、执行流、EGL 句柄和文件描述符表。默认两端用同一块 GPU。下面的数字来自一次 T400 运行。
+
+### 为什么消费者先发 FD
+
+1. 最先进入 [main](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L88) 的进程默认是消费者。它[创建 EGLStream](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/eglstrm_common.cpp#L160)，[请求 FIFO 长度 5](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/eglstrm_common.cpp#L81)，并禁止重用旧帧。再调用 [launchProducer](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/helper.h#L215)，用同一个可执行文件加 `-proctype prod` 和 socket 路径启动后台生产者。路径带有消费者的 PID。
+2. 生产者[监听并 accept](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/eglstrm_common.cpp#L383)，消费者[主动 connect](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/eglstrm_common.cpp#L285)。生产者拿到连接 socket 后会关闭监听 socket。谁先执行、谁监听、谁生产图像是三个独立问题。
+3. 消费者在连接 CUDA 消费端之前，先[导出 EGLStream fd](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L182)。[KHR 跨进程扩展](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_stream_cross_process_fd.txt)要求这时流处于 `CREATED`，同一条流最多导出一次。随后消费者通过 [sendmsg](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/eglstrm_common.cpp#L348) 传递该 fd。
+4. 生产者用 [recvmsg](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/eglstrm_common.cpp#L464) 取得跨进程引用，再[导入 EGLStream 并关闭收到的 fd](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/eglstrm_common.cpp#L253)。两个进程持有各自可用的 EGLStreamKHR 句柄，都指向同一条流。关闭用于导入的 fd 后，这条流仍然有效。消费者在[处理完帧后](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L244)关闭自己导出的 fd。
+5. 发送之后，两端可以独立向前执行。生产者导入和[消费者接入](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L203)的先后不固定。生产者[等到 CONNECTING](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L339)，确认消费者已接入，再连生产端。
+
+| 本次跟踪的对象 | 消费者进程 | 生产者进程 |
+| --- | --- | --- |
+| 应用建立的 Unix 域 socket | `send_fd = 45` | `listen_fd = 20`，`accept` 返回 `connect_fd = 21`，随后关闭监听用的 20 |
+| 通过该连接传递的 EGLStream fd | `fileDescriptor = 47` | 接收端新分配的 `fileDescriptor = 20`，复用了已经空出的编号 |
+
+`msg_iov` 里只有 1 字节的 `x`。`msg_control` 里用 `SOL_SOCKET / SCM_RIGHTS` 指明要传的对象。[Linux unix(7)](https://manpages.debian.org/bookworm/manpages/unix.7.en.html) 说明这种传递相当于在另一个进程中复制一个描述符。直接发整数 47，接收方得到的只是数值，内核不会为它安装新的描述符。跟踪中两端的 47 与 20 对应同一个内核文件对象，和通信使用的 45 与 21 分开。
+
+对照 [ISP 和 DRM 图像共享](#eglmesa-和-linux-图像共享)，dma-buf fd 可用同样的机制跨进程传递，接收端再导入存储。本例将 fd 交给 `eglCreateStreamFromFileDescriptorKHR`，只需建一次通道，后续 20 帧由 EGLStream 交接。仅凭 socket 的载荷大小无法判断驱动内部是否复制过图像。
+
+### 一块缓冲区里的三次写入
+
+[生产者](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/cuda_producer.cpp#L269)用 1 填充主机暂存区，再拷到两份线性显存 `cudaPtr` 和 `cudaPtr1`，下文分别叫 A、B。每份都有自己的 [CUeglFrame](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/cuda_producer.cpp#L56)。默认宽高 8192×8192，ARGB 每像素 4 字节，行距 32768 字节，一帧为 268435456 字节，即 256 MiB。
+
+[生产者每轮](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L371)先提交 A、B，再收回两帧。[消费者每轮](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L211)执行两次获取、处理和释放。每轮两帧共用同一个 j，10 轮一共 20 帧。FIFO 长度 5 表示待取帧的队列容量，与生产者分配两份存储是分开的。[KHR FIFO 规范](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_stream_fifo.txt)
+
+仍然跟踪上例的 (101, 51)，这次只看这个像素在内存中的首字节。两端调用 filter 时把每行的字节数传进名为 width 的参数。核函数的 `char *` 加 1 就偏移 1 字节。[写入线程](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/kernel.cu#L84)的地址和启动规模都可以算出来。
+
+```text
+像素首字节偏移 = 51 × 32768 + 101 × 4 = 1671572
+线程下标       = blockIdx.x × 1024 + threadIdx.x
+               = 1632 × 1024 + 404 = 1671572
+默认每次启动   = 268435456 / 1024 = 262144 个 block
+```
+
+在同卡模式下，每端都在自己的 CUDA 执行流里先启动检查核函数，再启动写入核函数。按 [INIT_DATA、PROD_DATA、CONS_DATA](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/eglstrm_common.h#L89) 得到下面的变化。表中取单卡运行的实测值，[切换 20 帧](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/EGLStream_CUDA_CrossGPU.html#byte)可查看各轮。
+
+| 轮次 | 提交前检查 | 生产者写入 | 消费者检查后写入 | 生产者收回并检查后写入 |
+| --- | --- | --- | --- | --- |
+| j = 0 | 1 | 7 | 4 | 2 |
+| j = 1 | 2 | 8 | 5 | 3 |
+| j = 9 | 10 | 16 | 13 | 11 |
+| 每轮的 A 和 B | 1 + j | 7 + j | 4 + j | 2 + j |
+
+- [生产者](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/cuda_producer.cpp#L127)在 `prodCudaStream` 上排入检查和写入，再用同一流提交。第一次期望读到初始化的 1，然后写入 7。
+- [消费者](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/cuda_consumer.cpp#L109)先轮询新帧状态，再 Acquire，拿到 `pPitch[0]`。在 `consCudaStream` 读 7、写 4、[释放帧](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/cuda_consumer.cpp#L188)。16000 微秒是 Acquire 的参数，前面轮询花的时间另算。
+- [生产者收回帧](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/cuda_producer.cpp#L175)时对超时重试，在生产端流上检查 4，写回 2。[文件作用域的 flag](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/cuda_producer.cpp#L156) 初值是 0，第一次收回时将 `cudaPresentReturnData` 从 1 加到 2，第二次收回沿用 2。每轮只递增一次。提交函数里用于计时的同名局部变量与它无关。
+
+原例在调用 ReturnFrame 前先记住参数里的指针，之后用这个指针做校验。临时副本记录了 20 次实际归还的设备地址，逐次与预期相符。两块缓冲区值相同，仅比对内容不能证明地址对应。在两端分别额外同步和回读上面这个字节，20 帧共 60 次写入前后均与公式相符，两个进程各自的错误计数均为 0。额外同步会改变时序，不能用它衡量性能。
+
+### 怎样验证跨进程和跨设备
+
+从仓库根目录构建。启动时要进入生成的可执行文件目录，后台进程命令使用相对路径 `./EGLStream_CUDA_CrossGPU`。
+
+```bash
+sample=EGLStream_CUDA_CrossGPU
+cmake -S "cpp/2_Concepts_and_Techniques/$sample" -B "build/$sample" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build "build/$sample" --target "$sample" --parallel
+(
+    cd "build/$sample" || exit 1
+    trace="$(mktemp)"
+    strace -f -yy -s 160 -o "$trace" -e trace=execve,sendmsg,recvmsg,exit_group "./$sample" -v
+    grep -E 'iov_base="x"|exit_group|execve\("\./EGLStream_' "$trace"
+    "./$sample" -crossdev
+)
+```
+
+在 T400 上原版默认参数运行时，两个进程都使用 GPU 0，退出码都是 0。正常路径直接到 [main 末尾](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L435)，不会走到 `DoneCons` 中的 PASSED。程序把生产者放在后台，单看前台退出码不能证明生产者也成功。
+
+`-crossdev` 的目标是集显生产、独显消费。[参数解析](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/helper.h#L122)先检查有无 CUDA 集成 GPU。随后 EGL 选择代码让[消费者取首个可用设备](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/eglstrm_common.cpp#L118)，[生产者在跨卡时取第二个](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/eglstrm_common.cpp#L200)，依赖枚举次序。T400 这次打印 `Waiving the execution` 并以 0 退出，未执行跨卡传输。
+
+[NVIDIA CUDA EGL 接口](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__EGL.html)指出 iGPU 与 dGPU 间使用 PITCH，ARRAY 不支持。按[示例的跨卡分支](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/kernel.cu#L109)，生产者会跳过旧值检查，仍然执行写入。Return 说明缓冲区可收回，并不保证消费者修改过的像素已复制回原 GPU。
+
+**自定义参数的复现。** [原版 launchProducer](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/helper.h#L223) 遗漏 `-n`、`-width`、`-height`。消费者跑 11 轮时生产者仍跑 10 轮，第 11 轮获取失败。指定 720×480 时，生产者依然按 8192×8192 校验，发现未改写的字节。独立的[上游 PR #498](https://github.com/NVIDIA/cuda-samples/pull/498)传递这三项参数，在 T400 上验证了默认、1 轮、11 轮、720×480 和两组组合参数。学习分支保留原例，复习时先按默认参数运行。
+
+## 嵌入式 Linux 从一帧像素看图形栈
+
+[切换 ISP 直显、CPU 写色条、GLES、Vulkan 和离屏回读](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/EGLStream_CUDA_CrossGPU.html#linux) · [回顾 dma-buf、GEM 与 NV12 偏移](#eglmesa-和-linux-图像共享)
+
+先分开找三个动作。谁分配目标？谁向它写像素？谁让显示控制器读取它？一个进程可以包办所有动作，也可以由 ISP、应用和 Wayland 合成器分工。
+
+| 部分 | 哪件事归它管 | 读代码时先找 |
+| --- | --- | --- |
+| OpenGL ES、Vulkan | 应用描述图元、资源、管线和着色器，两套 API 各有实现 | `glDrawArrays`，`vkCmdDraw` 和 `vkQueueSubmit` |
+| [EGL](https://www.khronos.org/egl/) | 在特定平台上选择配置，创建 GL 或 GLES 上下文及表面，绑定线程，交换缓冲，还提供图像和同步互操作 | `eglMakeCurrent` 把上下文与读写表面绑定到调用线程 |
+| [Vulkan WSI](https://docs.vulkan.org/guide/latest/wsi.html) | 管理窗口等呈现目标与交换链 | `VkSurfaceKHR`、`VkSwapchainKHR`、`vkQueuePresentKHR` |
+| [Mesa](https://docs.mesa3d.org/sourcetree.html) | 一组用户态图形实现，包含 API 入口、状态跟踪、编译器、硬件与软件驱动、EGL、GBM 等组件 | 确认使用 Mesa 还是厂商实现，不能只凭链接的库名判断 |
+| [Gallium](https://docs.mesa3d.org/gallium/intro.html) | Mesa 内部的驱动接口。状态跟踪器把 GL 语义交给实现这些接口的驱动 | `pipe_screen` 管设备能力和资源创建，`pipe_context` 管一组状态、绘制和提交操作，`pipe_resource` 表示纹理或缓冲等资源 |
+| [GBM](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/gbm/main/gbm.c#L489) | 从 DRM fd 建立设备对象，创建、导入、映射或导出缓冲区，提供可与 EGL 配合的 surface | `gbm_device`、`gbm_bo`、`gbm_surface` |
+| [DRM](https://docs.kernel.org/gpu/drm-uapi.html) 与 [KMS](https://docs.kernel.org/gpu/drm-kms.html) | 内核图形子系统与其中的显示配置接口。libdrm 是用户态调用封装 | GPU 作业提交与显示 atomic commit 分开查 |
+
+**EGL 与 GLES 是两组配合使用的入口。** 用 [GBM 平台扩展](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_platform_gbm.txt)时，`gbm_device` 为 EGL 提供原生显示对象，`gbm_surface` 可用来创建 EGL 窗口表面。EGL 也可直接对接 Wayland、X11 或设备平台。上下文绑定后，GL 命令按当前上下文分派，无需每次 draw 再调用 EGL。上一例中 [EGLStream](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_Interop/eglstrm_common.cpp#L132) 的两端都是 CUDA，也能完全不建 GLES 上下文。
+
+**Vulkan 通常走独立的用户态驱动。** [Vulkan Loader](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderInterfaceArchitecture.md) 负责发现和分派给安装的驱动，应用用命令缓冲区记录绘制，提交队列处理。需要呈现才涉及 WSI，离屏任务可以只有 VkImage。Mesa 也有不同组合，例如 [Zink](https://docs.mesa3d.org/drivers/zink.html) 接收 Gallium 操作并发出 Vulkan 调用。看到 Vulkan 位于 GL 下面时，先看它是否属于这种翻译路径。
+
+**GLFW 是可选的窗口库。** GLES 就是 OpenGL ES。桌面 OpenGL 和 GLES 都可以用 EGL 建上下文，选择哪套 API 要看驱动和应用需求，和 x86、ARM 没有一一对应关系。使用 [GLFW 的 EGL 路径](https://www.glfw.org/docs/latest/window_guide.html#window_hints_ctx)时，应用调 `glfwMakeContextCurrent`，GLFW 在内部调用 `eglMakeCurrent`。嵌入式 Linux 上也可以自己调用 EGL 绑定上下文，再直接用 `glDrawArrays` 发出绘制。GLFW 独立于 Mesa，换成 Vulkan 时仍能用它创建窗口和表面。
+
+### 同一个三角形怎样走到 Adreno
+
+下面对照 **Mesa 25.2.8、Adreno 6xx、Linux msm DRM** 的一条普通非索引绘制路径。已核对源码，省略可选的线程分派和状态转换。不同 SoC、内核接口与厂商库会有其他实现。[Freedreno 和 Turnip 的硬件背景](https://docs.mesa3d.org/drivers/freedreno.html)
+
+| 跟踪位置 | GLES 与 Freedreno | Vulkan 与 Turnip |
+| --- | --- | --- |
+| 应用输入 | `glDrawArrays(GL_TRIANGLES, 0, 3)` | 管线选三角形列表，`vkCmdDraw(cmd, 3, 1, 0, 0)` |
+| 入口 | [_mesa_DrawArrays](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/mesa/main/draw.c#L1369) 取当前上下文，检查参数，整理起点 0、数量 3、实例数 1 | [tu_CmdDraw](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/freedreno/vulkan/tu_cmd_buffer.cc#L7065) 取得传入的命令缓冲区和其中的绘制命令流 |
+| 用户态分工 | [准备绘制状态](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/mesa/main/draw.c#L1176) → [st_draw_gallium](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/mesa/state_tracker/st_draw.c#L114) → [cso_draw_vbo](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/gallium/auxiliary/cso_cache/cso_context.h#L224) → [pipe_context.draw_vbo](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/gallium/include/pipe/p_context.h#L162) → [fd_draw_vbo](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/gallium/drivers/freedreno/freedreno_draw.c#L296) | Turnip 直接记录 Adreno 绘制命令。着色器编译还有 [SPIR-V 到 NIR](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/freedreno/vulkan/tu_shader.cc#L39) 等步骤。NIR 是着色器中间表示，与 Gallium 的驱动接口分工不同 |
+| GPU 命令 | [fd6_draw.cc](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/gallium/drivers/freedreno/a6xx/fd6_draw.cc#L182) 普通直接绘制分支写入 `CP_DRAW_INDX_OFFSET`，实例数 1，顶点数 3 | [tu_cmd_buffer.cc](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/freedreno/vulkan/tu_cmd_buffer.cc#L7078) 写入同一类命令、实例数与顶点数 |
+| 批量提交 | [Freedreno 的 msm 提交实现之一](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/freedreno/drm/msm/msm_ringbuffer_sp.c#L132) | [Turnip 的 msm 提交](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/freedreno/vulkan/tu_knl_drm_msm.cc#L954) |
+
+两端均能走到 [DRM_IOCTL_MSM_GEM_SUBMIT](https://codebrowser.dev/linux/linux/include/uapi/drm/msm_drm.h.html) 和[内核 msm_gem_submit.c](https://codebrowser.dev/linux/linux/drivers/gpu/drm/msm/msm_gem_submit.c.html)。用户态驱动会合并多条绘制命令，不能按 draw 次数推算 ioctl 次数。命令处理器读取绘制包，着色器处理器执行编译后的程序。包名里的 INDX 也可用于自动生成索引的非索引绘制。配置显示 plane 的寄存器属于另一条 KMS 路径。
+
+### GBM 用例究竟测到了什么
+
+1. **只分配与共享。** `gbm_bo_create` 返回 BO，支持导出时 [gbm_bo_get_fd](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/gbm/main/gbm.c#L336) 每次返回一个需要关闭的新 fd。`GBM_BO_USE_RENDERING` 声明用途。此时没有发出画三角形的命令。GBM 允许不同后端，例如 [NVIDIA 提供的 GBM 后端](https://download.nvidia.com/XFree86/Linux-x86_64/570.124.04/README/gbm.html)。
+2. **CPU 写色条，KMS 扫描。** 在允许 CPU 映射和显示读取的 BO 上，[gbm_bo_map](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/gbm/main/gbm.c#L615) 返回 CPU 地址和映射行距，按它写入再 unmap。KMS 登记的是实际 BO 的格式、行距、偏移、modifier，映射可能经过暂存。若 GBM 和 KMS 使用不同的 DRM 打开文件，需要通过 dma-buf / PRIME 在目标 fd 上取得 GEM handle。直接分配的 BO 用完销毁。
+3. **ISP 输出 NV12，KMS 直显。** V4L2 导出 dma-buf，或接收外部分配的 dma-buf。若目标 plane 支持这个格式、布局、缩放和色彩要求，就可以使用它直接扫描。此时 GBM、EGL、GLES 和 Vulkan 均可省略。若视频和 UI 能分别占用两个硬件 plane，也可能直接叠加。
+4. **GLES 渲染到 GBM，应用自己提交 KMS。** 相机输入可经 EGLImage 导入纹理。输出是另一组供渲染和显示的 BO。画完后 [eglSwapBuffers 的 GBM 平台实现](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/egl/drivers/dri2/platform_drm.c#L312) 交接前后缓冲。随后 [gbm_surface_lock_front_buffer](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/gbm/main/gbm.c#L749) 取得要呈现的 BO，应用登记或查找 fb_id，提交 `drmModeAtomicCommit`。锁住 BO 只阻止复用，仍要处理渲染完成同步。参考 [kmscube 的实际顺序](https://sources.debian.org/src/kmscube/0.0.0~git20210103-1/drm-atomic.c/)。
+5. **Wayland 窗口。** GLES 经 EGL 交换缓冲，Vulkan 经 WSI 请求呈现。最终由 [Wayland 合成器](https://wayland.freedesktop.org/docs/book/Architecture.html) 选择合成、硬件 plane 或直接扫描，并提交 KMS。客户端通常没有显示控制权。
+
+`/dev/dri/renderD*` 可供渲染，不能设置显示模式。直接操作显示通常使用具有相应控制权的 `/dev/dri/card*`。同一 SoC 上 GPU 和显示控制器可能由不同 DRM 设备驱动。单路显示从 A 切换到 B 时，先保证 B 写完，例如 plane 的 IN_FENCE_FD 指向渲染完成栅栏。切换生效后，若没有别的读者，再用 [gbm_surface_release_buffer](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.2.8/src/gbm/main/gbm.c#L767) 归还旧的 A。B 仍在扫描。
+
+### 同一份 GLES 离屏程序的两种实现
+
+本机用临时程序从 EGL 设备平台建 720×480 pbuffer，绑定 GLES 上下文，清成蓝色。顶点着色器把 (-1,-1)、(1,-1)、(-1,1) 直接输出到裁剪空间，片段着色器写红色。执行 `glDrawArrays(GL_TRIANGLES, 0, 3)` 后，以 GL 左下角为原点，用 `glReadPixels` 读两点。
+
+| EGL_VENDOR | GL_RENDERER | (101, 51) 的 RGBA | (600, 400) 的 RGBA |
+| --- | --- | --- | --- |
+| NVIDIA | T400 | (255, 0, 0, 255) | (0, 0, 255, 255) |
+| Mesa Project | llvmpipe，CPU 软件渲染 | (255, 0, 0, 255) | (0, 0, 255, 255) |
+
+两个可用实现均报告 EGL 1.5 和 GLES 3.2。另一个枚举到的 EGL 设备初始化失败。本次会话没有打开 DRM 节点的权限，GBM 测试停在打开设备，未实测 BO 分配、KMS 上屏或 Adreno 路径。
+
+## 第 3 章哪些值得精读
+
+[第 3 章索引](README.md#3_cuda_features)共 28 例。目录按主题分类。线程和 warp 分工、访存和数据复用、同步与依赖、CPU 和 GPU 的任务提交依然是基础。第 3 章里有 5 例围绕图、5 例围绕 Tensor Core、5 例围绕动态并行。同组优先精读一例再比较差异。[CUDA 最佳实践](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html)
+
+以下百分比按本仓库的学习目标估计投入，以 `reduction` 为 100% 参照，不代表实际项目使用率或预计加速比。
+
+| 建议投入 | 重点看哪一例 | 要能说清的问题 |
+| --- | --- | --- |
+| 95% | [simpleCudaGraphs 流捕获](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L65) 与 [显式建图](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L81) | 把输入拷贝、两级归约、结果回读和主机回调连起来，何时记录、实例化和重复提交？ |
+| 95% | [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L112) | 此处导出的是页对齐的锁页主机内存，和 EGLStream 的 fd 有何区别？ |
+| 90% | [memMapIPCDrv](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L195) 和 [ptxjit](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L129) | 跨进程共享分配时各自怎么映射？驱动怎样链接 PTX？ |
+| 90% | [globalToShmemAsyncCopy](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L136) 和 [cudaTensorCoreGemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L423) | 分别追踪下一块数据的搬运与当前块的计算，以及一个 warp 怎样合作完成矩阵乘加。其余精度先看差异。 |
+| 70%～80% | [jacobiCudaGraphs](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L310) 和 [warpAggregatedAtomicsCG](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L42) | 原图参数变化了怎样复用？同一个 warp 可以怎样减少原子更新？ |
+| 30%～50% 起步 | 动态并行先读 [cdpSimplePrint](../cpp/3_CUDA_Features/cdpSimplePrint/)，其余递归算法与专用硬件示例按需回看 | 先认出谁启动了子任务、依赖什么设备条件，暂时跳过重复算法的实现细节。 |
+
+[CUDA Graphs](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html) 适合多次提交相似的工作流，尤其是大量短核函数的启动开销已经可见时。图本身不会改写归约算法。T400 的计算能力为 7.5，部分示例有更高硬件门槛，例如 [BF16 示例](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L684) 要求 SM 8.0。可先读思路。此处仅规划学习顺序，未运行第 3 章。

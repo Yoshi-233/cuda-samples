@@ -1385,10 +1385,35 @@ CPU 遍历了所有编号，原版检查却只读第 0 列。线程 32768 的第
 
 </details>
 
+## 为什么发送 47 却收到 20
+
+在[跨进程回放](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/EGLStream_CUDA_CrossGPU.html#ipc)里找出应用的两个通信 socket。若把 47 当作普通整数发送，生产者能直接导入吗？若接收端拿到的是一张 NV12 图像的 dma-buf fd，又该怎么判断导入接口？
+
+<details>
+<summary>从文件描述符表查到它引用的对象</summary>
+
+45 和 21 是两端用来通信的 socket。`SCM_RIGHTS` 让内核给接收进程安装一个引用相同对象的 fd。发送端的 47 在这次接收时变成了 20，单发整数无法完成这一步。这里对象是 EGLStream，交给 `eglCreateStreamFromFileDescriptorKHR`。图像 dma-buf 要按格式、偏移、行距等信息导入 EGLImage，或通过 PRIME 交给 DRM。[对照传递过程](knowledge.md#为什么消费者先发-fd)
+
+</details>
+
+## 同一轮两份缓冲区的字节为什么一样
+
+把[逐帧回放](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/EGLStream_CUDA_CrossGPU.html#byte)从第 2 帧切到第 3 帧。A、B 两块显存如何从第一轮的 1 变成下一轮的 2？换成跨卡后能否保证生产者也会读到消费者写的 4？
+
+<details>
+<summary>对照轮号 j 和收回次数 flag</summary>
+
+第 1、2 帧共用 j=0，单卡时都是 1 → 7 → 4 → 2。生产者每收回一帧递增一次 flag，只有旧 flag 为偶数才递增重置值。因此第 3、4 帧都从 2 开始。跨卡分支跳过生产者的旧值检查，归还缓冲区不保证把消费者的写入复制回来。[字节变化](knowledge.md#一块缓冲区里的三次写入)与[设备条件](knowledge.md#怎样验证跨进程和跨设备)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
 | --- | --- |
+| 直接用 EGL 建 GLES 上下文，还需要 GLFW 吗？ | [区分窗口库、上下文和绘制入口](knowledge.md#嵌入式-linux-从一帧像素看图形栈) |
+| GLES、EGL、GBM、Gallium、Vulkan 和 DRM 分别管什么？用 GBM 写色条为什么能省掉 GLES？ | [从三角形到硬件命令](knowledge.md#同一个三角形怎样走到-adreno) · [五种显示和离屏路径](knowledge.md#gbm-用例究竟测到了什么) |
+| 第 3 章的高级特性要全部精读吗？ | [按学习目标选择代表例](knowledge.md#第-3-章哪些值得精读) |
 | GL 和 ES 都要经过 EGL 吗？ISP 与显示共享图像时，dma-buf、GEM、PRIME 和 EGLImage 分别负责什么？ | [接口层次、直显路径与 T400 实测](knowledge.md#eglmesa-和-linux-图像共享) |
 | 游戏里的碰撞检测也会先查附近的物体吗？物理计算会用到 CUDA 吗？ | [粗检测、精检测、响应与 CPU/GPU 分工](knowledge.md#游戏里的碰撞检测也会用到-cuda-吗) |
 | 实际 CUDA 排序常用双调吗？一个大数组和很多组短数组分别怎么选？ | [基数排序、归并排序与双调排序的适用场景](knowledge.md#实际排序怎么选) |

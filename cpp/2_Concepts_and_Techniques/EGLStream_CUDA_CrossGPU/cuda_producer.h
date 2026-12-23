@@ -39,27 +39,34 @@
 #include "cudaEGL.h"
 #include "eglstrm_common.h"
 
+// 生产者进程持有显存，交接时把描述符提交给 EGLStream。消费者会从本端映射取得访问入口。
 typedef struct _test_cuda_producer_s
 {
     //  Stream params
+    // context 是本进程的 CUDA 上下文。cudaConn 是 CUDA 生产端接入 EGLStream 后取得的连接。
     CUcontext             context;
     CUeglStreamConnection cudaConn;
     int                   cudaDevId;
+    // 本地 EGLDisplay 表示选中的 EGL 平台连接。eglStream 是由接收的 fd 导入的流句柄。
     EGLStreamKHR          eglStream;
     EGLDisplay            eglDisplay;
     unsigned int          charCnt;
     bool                  profileAPI;
+    // tempBuff 是 CPU 端的初始化数据。下面两份线性显存对应 A 和 B，默认各有 256 MiB。
     char                 *tempBuff;
     CUdeviceptr           cudaPtr;
     CUdeviceptr           cudaPtr1;
+    // CUDA 执行流串起检查、写入、提交和收回。另一进程使用自己的执行流，跨进程依赖由 EGLStream 交接建立。
     CUstream              prodCudaStream;
 } test_cuda_producer_s;
 
 CUresult    cudaProducerInit(test_cuda_producer_s *cudaProducer, TestArgs *args);
+// cudaEgl 按值传递，拷贝描述信息时不会拷贝一整帧像素。最后的 t 是轮次，一轮提交两帧。
 CUresult    cudaProducerPresentFrame(test_cuda_producer_s *parserArg, CUeglFrame cudaEgl, int t);
 CUresult    cudaProducerReturnFrame(test_cuda_producer_s *parserArg, CUeglFrame cudaEgl, int t);
 CUresult    cudaProducerDeinit(test_cuda_producer_s *cudaProducer);
 CUresult    cudaDeviceCreateProducer(test_cuda_producer_s *cudaProducer);
+// filter 定义在 kernel.cu。宽度参数按每行字节数传入，expectedVal 和 newVal 分别表示检查值与写入值。
 cudaError_t cudaProducer_filter(CUstream cStream,
                                 char    *pSrc,
                                 int      width,

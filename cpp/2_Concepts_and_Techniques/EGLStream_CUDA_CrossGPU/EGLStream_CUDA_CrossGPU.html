@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>两个进程如何共用一条 EGLStream · CUDA CrossGPU</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--page:#f3f6fa;--card:#fff;--ink:#15334a;--muted:#4b6378;--line:#cedbe6;--blue:#095e9e;--light:#e6f2ff;--green:#006a59;--mint:#e0f6ee;--warm:#a34311;--peach:#fff0e2}
+@media(prefers-color-scheme:dark){
+  :root{--page:#0e1b25;--card:#162834;--ink:#e0f1ff;--muted:#b0c7d9;--line:#385065;--blue:#8ecaff;--light:#173958;--green:#78e7c6;--mint:#153c35;--warm:#ffc291;--peach:#452e21}
+}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+main{max-width:980px;padding:28px 18px 52px;margin:auto}
+h1,h2,h3,p,figure{margin:0}
+h1{font-size:clamp(1.65rem,4vw,2.3rem);line-height:1.3;margin:.3em 0}
+h2{font-size:1.27rem}
+h3{font-size:1rem}
+p,nav{margin:.62em 0}
+a{color:var(--blue);text-underline-offset:.23em}
+header small,section small{color:var(--green);font-weight:700;letter-spacing:.065em}
+nav,footer,figcaption,.muted{color:var(--muted);font-size:.93rem}
+nav,.bar{display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;margin:20px 0;padding:clamp(13px,3vw,26px);scroll-margin-top:12px}
+.bar{margin:12px 0}
+button,select,input{font:inherit;color:inherit;accent-color:var(--blue);max-width:100%}
+button,select{padding:.25em .72em;border-radius:8px;border:1px solid var(--line);background:var(--card);cursor:pointer}
+button:hover,select:hover{border-color:var(--blue)}
+button[aria-pressed=true]{background:var(--blue);color:var(--card);border-color:var(--blue)}
+:focus-visible{outline:3px solid var(--warm);outline-offset:3px}
+input[type=range]{min-width:6em;flex:1;margin:.55rem 0;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.note,.metric{padding:10px 14px;background:var(--light);border-radius:10px;color:var(--blue)}
+.metric strong{font-size:1.34rem;display:block}
+.good{background:var(--mint);color:var(--green)}
+.warn{background:var(--peach);color:var(--warm)}
+code{font: .94em/1.6 ui-monospace,Consolas,monospace}
+@media(max-width:610px){.grid{grid-template-columns:1fr;gap:10px}main{padding:16px 10px 34px}body{font-size:15px}}
+@media print{section{break-inside:avoid}}
+#route{display:grid;grid-template-columns:1fr minmax(100px,.62fr) 1fr;align-items:stretch;margin:16px 0;gap:12px}
+#wire{display:flex;align-items:center;justify-content:center;flex-direction:column;font-weight:650;text-align:center;color:var(--muted)}
+#arrow{font-size:2rem;line-height:1.15;color:var(--ink)}
+#arrow .vertical{display:none}
+#route strong{margin:.4em 0;font:700 1.23em/1.4 ui-monospace,monospace}
+#route span{font-size:.94em}
+#stages,#values{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
+#stages button{padding:.48em .25em}
+#stepText{min-height:3.5em}
+#links a{font: .94em/1.5 ui-monospace,monospace}
+#values{position:relative}
+#values button{padding:12px 4px;line-height:1.55}
+#values button strong{display:block;font:700 1.8rem/1.5 ui-monospace,monospace}
+#values button span{font-size:.85em}
+#values button[aria-pressed=true]{background:var(--green);color:var(--card);border-color:var(--green)}
+#frame{min-width:9em}
+#position{font-weight:680}
+#readout{margin:12px 0}
+#history{display:grid;grid-template-columns:repeat(10,1fr);gap:5px;margin:12px 0}
+#history button{font-family:ui-monospace,monospace;padding:.26em .05em}
+#history small{display:block;color:inherit;letter-spacing:0}
+#history span{font-size:.9rem}
+#history button[aria-pressed=true]{font-weight:bold}
+summary{cursor:pointer;font-weight:600}
+details{margin:.95em 0}
+@media(max-width:705px){#route{grid-template-columns:1fr;gap:5px}#route strong{margin:.2em 0}#stages,#values{grid-template-columns:1fr 1fr}#wire{flex-direction:row;gap:12px}#arrow .horizontal{display:none}#arrow .vertical{display:inline}#history{grid-template-columns:repeat(5,1fr)}#stepText{min-height:0}#values button{padding:5px}}
+#cases,#pathCards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:14px 0}
+#cases button{padding:.55em .12em;font-weight:600}
+#pathCards{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+#pathCards .metric{border-top:4px solid currentColor}
+#pathCards strong{font-size:1.13em;margin:.45em 0}
+#pathCards span{font-size:.94rem;line-height:1.45}
+#calls{display:flex;flex-wrap:wrap;align-items:center;gap:.34em;color:var(--muted)}
+#calls code{padding:.22em .45em;background:var(--page);color:var(--ink);border:1px solid var(--line);border-radius:.4em;max-width:100%}
+#layerTitle{margin:1.2em 0 .5em}
+@media(max-width:735px){#cases{grid-template-columns:repeat(2,minmax(0,1fr))}#cases button:last-child{grid-column:1/-1}#pathCards{grid-template-columns:1fr}#pathCards .metric{border-left:4px solid currentColor;border-top:0}#pathCards strong{margin:.15em 0}#calls code{font-size:.84rem}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<small>CUDA　/　EGLStream_CUDA_CrossGPU　/　第 2 章</small>
+<h1>消费者先发 FD，生产者再送图像</h1>
+<p>同一个可执行文件，两个进程，一张 T400。先看两端怎样建立连接，再跟踪同一缓冲区里的三次写入。</p>
+<nav><a href="#ipc">两个进程怎样连接</a><a href="#byte">一个字节的往返</a><a href="#device">切换设备的条件</a><a href="#linux">嵌入式 Linux 图形栈</a><a href="../EGLStream_CUDA_Interop/EGLStream_CUDA_Interop.html">回看单进程版</a></nav>
+</header>
+<section id="ipc">
+<small>01　/　进程间通信</small>
+<h2>同一个流，两个进程各有自己的编号</h2>
+<p class="muted">切换步骤，观察生产者的 FD 20 怎样先用于监听，关闭以后又被分配给 EGLStream。数字来自一次系统调用跟踪，每次运行都可能变化。</p>
+<div id="stages" role="group" aria-label="交接阶段"><button>① 连接 socket</button><button>② 发送 FD</button><button>③ 导入并连接</button><button>④ 提交图像</button></div>
+<div id="route" aria-live="polite">
+<div class="metric"><b>消费者进程</b><strong id="cons"></strong><span id="ctext"></span></div>
+<div id="wire"><span id="what"></span><div id="arrow"></div></div>
+<div class="metric good"><b>生产者进程</b><strong id="prod"></strong><span id="ptext"></span></div>
+</div>
+<p class="note" id="stepText"></p>
+<nav id="links" aria-label="本步源码"></nav>
+<details><summary>为什么不能把整数 47 直接写进 socket？</summary>
+<p>47 是消费者进程文件描述符表里的一个下标。普通消息传整数只能复制数值。这里 <code>msg_iov</code> 里放一个字节 <code>x</code>，<code>msg_control</code> 里指定 <code>SOL_SOCKET / SCM_RIGHTS</code>，内核才会在接收进程安装一个引用同一内核文件对象的 FD。</p>
+<p>图像缓冲区的 dma-buf fd 也可以这样传递。接收方调用什么接口取决于被传递的对象。本例的接收方使用 <code>eglCreateStreamFromFileDescriptorKHR</code>，拿到可以承载多帧的 EGLStream。</p>
+</details>
+</section>
+<section id="byte">
+<small>02　/　GPU 0 上的双缓冲</small>
+<h2>盯住像素 (101, 51) 的第一个字节</h2>
+<p>ARGB 每像素 4 字节，行距为 8192 × 4 = 32768 字节。每个线程负责 1 字节。块号 1632 中的线程 404 正好访问这里，块和线程编号都从 0 开始。</p>
+<p class="note"><code>51 × 32768 + 101 × 4 = 1671572</code><br><code>1632 × 1024 + 404 = 1671572</code></p>
+<div class="bar"><label for="frame">选择帧</label><input type="range" id="frame" min="1" max="20" value="1" step="1"><output for="frame" id="position"></output></div>
+<div id="history" role="group" aria-label="选择轮次，数字是生产者送出的字节"></div>
+<p class="muted">轮次按钮下方的数字是生产者送出的字节。每轮提交两份 256 MiB 缓冲区 A、B，使用相同的轮号 j。下方按同一块缓冲区的读写依赖排列，两个进程可以交错执行。</p>
+<div id="values" role="group" aria-label="选择一次读写">
+<button>提交前检查<strong></strong><span>1 + j</span></button>
+<button>生产者写入<strong></strong><span>7 + j</span></button>
+<button>消费者写入<strong></strong><span>4 + j</span></button>
+<button>生产者收回后写入<strong></strong><span>2 + j</span></button>
+</div>
+<div id="readout" aria-live="polite"><p id="why" class="note good"></p><nav id="where" aria-label="字节变化对应的源码"></nav></div>
+<details><summary>为什么两份缓冲区的数值相同？</summary>
+<p>主循环对 A 和 B 各调用一次 Present，再各调用一次 Return，四次都传同一个 j。每次收回时，文件作用域的 <code>flag</code> 都会加一，但只有加之前为偶数时才递增 <code>cudaPresentReturnData</code>。所以每轮只递增一次。</p>
+<p>两个缓冲区使用相同测试值，单看这个字节无法证明 A、B 的身份。临时副本还另查了 20 次 Return 所写回的地址，这次都与生产者预期的设备指针一致。</p>
+</details>
+<nav><a href="main.cpp#L366">两份帧描述符</a><a href="main.cpp#L211">每轮获取两帧</a><a href="eglstrm_common.h#L89">初值与常量</a><a href="kernel.cu#L84">按字节写入</a></nav>
+</section>
+<section id="device">
+<small>03　/　验证范围</small>
+<h2>跨进程和跨 GPU 分开检查</h2>
+<div class="grid">
+<div class="metric good"><strong>单卡 · 已实测</strong>CUDA 13.2，T400。两个进程使用设备 0。默认 10 轮，20 帧。临时副本额外同步并回读所选字节，60 次读写前后都符合预期。两端错误计数均为 0。</div>
+<div class="metric warn"><strong>跨卡 · 本机跳过</strong>指定 <code>-crossdev</code> 后，程序没有找到 CUDA 集成 GPU。代码在跨卡时跳过生产者对旧值的检查，不能从 Return 成功推断消费者写入的 4 + j 已回到原卡。</div>
+</div>
+<p>创建时请求 FIFO 长度为 5，控制待取帧的排队方式。A、B 两份存储由生产者自己分配。10 是轮数，20 是总传输帧数，均与 FIFO 长度分开计算。</p>
+<nav><a href="helper.h#L122">检查集显</a><a href="eglstrm_common.cpp#L81">FIFO 长度</a><a href="eglstrm_common.cpp#L200">选择生产者设备</a><a href="kernel.cu#L109">跨卡校验分支</a><a href="../../../notes/knowledge.md#两个进程如何共用一条-eglstream">复现命令和验证</a></nav>
+</section>
+<section id="linux">
+<small>04　/　延伸阅读 · 嵌入式 Linux</small>
+<h2>同一块屏幕，五种图像路径</h2>
+<p>切换用例，沿一帧图像找出谁提供缓冲区、谁写像素、谁安排显示。前三种直接控制 KMS，第四种交给 Wayland 合成器，第五种停在离屏回读。</p>
+<div id="cases" role="group" aria-label="选择图像路径"><button>ISP 直显</button><button>CPU 写 GBM</button><button>GLES 直出</button><button>Vulkan 窗口</button><button>离屏回读</button></div>
+<div aria-live="polite">
+<h3 id="layerTitle"></h3>
+<div id="pathCards">
+<div class="metric"><b>① 缓冲区和目标</b><strong></strong><span></span></div>
+<div class="metric good"><b>② 谁写像素</b><strong></strong><span></span></div>
+<div class="metric warn"><b>③ 谁安排显示</b><strong></strong><span></span></div>
+</div>
+<div id="calls"></div>
+<p class="note" id="layerLesson"></p>
+</div>
+<details><summary>怎样用驱动日志判断走到了哪一层？</summary>
+<p>GBM 分配成功只能确认拿到了缓冲。Adreno 的 DRM_IOCTL_MSM_GEM_SUBMIT 表示有 GPU 工作提交，具体任务还要结合命令和同步来判断。DRM_IOCTL_MODE_ATOMIC 提交 KMS 状态，TEST_ONLY 只检查可行性。找到目标 plane 的 FB_ID、成功的实际翻转与对应完成事件，才能跟到显示端。</p>
+<p>单路显示从 A 切到 B 时，先等生产者写完 B。切换生效后，若 A 无其他使用者，才允许复用 A。此时 B 正被扫描。</p>
+</details>
+<p class="muted">前四项为典型实现示意。GLES 和 Vulkan 的硬件路径以使用 Mesa 和 msm DRM 的 Adreno 6xx 为例。本机实测只对应第 5 项，未执行 KMS 提交。这些流程独立于上面的 CUDA 示例。</p>
+<nav><a href="../../../notes/knowledge.md#嵌入式-linux-从一帧像素看图形栈">驱动层次与源码入口</a><a href="../../../notes/knowledge.md#第-3-章哪些值得精读">CUDA 第 3 章精读建议</a></nav>
+</section>
+<footer>前三节按单卡实测结果回放。切换步骤或帧号不会运行 CUDA。读回字节时仅在临时副本里增加同步和采样。</footer>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+function choose(id,selected,fn){
+  [...$(id).querySelectorAll("button")].forEach((b,i)=>{
+    b.setAttribute("aria-pressed",i===selected);
+    b.onclick=()=>fn(i);
+  });
+}
+function sources(id,refs){
+  $(id).replaceChildren(...refs.map(([label,ref])=>{
+    const a=document.createElement("a");
+    a.textContent=label+" ↗";
+    a.href=ref;
+    return a;
+  }));
+}
+const route=[
+  ["socket 45","创建 EGLStream，启动第二个进程，然后用 connect 连接。","监听 20 → 连接 21","先 bind、listen，accept 返回 21，关闭监听用的 20。","连接请求",1,
+   "默认先运行消费者。launchProducer 在当前目录再次启动同一个程序，传入 -proctype prod 和带 PID 的 socket 路径。这里由生产者监听，消费者主动连接。",
+   [["启动生产者","helper.h#L215"],["消费者连接","main.cpp#L168"],["监听与接收","eglstrm_common.cpp#L419"]]],
+  ["socket 45 · 流 47","从 EGLStream 导出 47，作为控制消息交给 sendmsg。","socket 21 · 流 20","从 recvmsg 的控制消息取到新 FD 20。这里的 20 已经换了用途。","x + SCM_RIGHTS",1,
+   "普通载荷只有 x 这 1 字节。传递的是流的引用，47 和 20 分属两张描述符表。这个动作在建连时做一次，随后两端可以连续交接多帧。",
+   [["导出流","main.cpp#L182"],["发送控制消息","eglstrm_common.cpp#L348"],["接收 FD","eglstrm_common.cpp#L464"]]],
+  ["ConsumerConnect","发送 FD 后，将消费者连接到本地创建的 EGLStream。","ProducerConnect","导入 20 后关闭它，等待流进入 CONNECTING，再连接生产者。","同一条 EGLStream",0,
+   "导出要求流还在 CREATED 状态。发送结束后两个进程独立运行，导入和消费者连接谁先完成都有可能。生产者等到消费者已连接才接入。每端各用自己的 EGLStreamKHR 句柄。",
+   [["消费者接入","main.cpp#L203"],["导入并关闭 FD","eglstrm_common.cpp#L253"],["查询状态","main.cpp#L339"],["生产者接入","main.cpp#L357"]]],
+  ["Acquire → Release","取得一帧、检查生产者写入的值、改写字节并释放。","Present → Return","每轮连续提交 A、B，再收回两帧，检查并重置数据。","图像帧",-1,
+   "图像由生产者送到消费者，方向和导出 FD 相反。两端各有一条本地 CUDA 执行流。Release 结束消费者这次访问，Return 才让生产者收回缓冲区。",
+   [["提交两帧","main.cpp#L373"],["读写映射数据","cuda_consumer.cpp#L151"],["释放访问权","cuda_consumer.cpp#L188"],["收回缓冲区","cuda_producer.cpp#L175"]]]
+];
+function connect(n){
+  const [c,ct,p,pt,label,direction,desc,refs]=route[n];
+  choose("stages",n,connect);
+  ["cons","ctext","prod","ptext","what","stepText"].forEach((id,i)=>$(id).textContent=[c,ct,p,pt,label,desc][i]);
+  $("arrow").innerHTML='<span class="horizontal">'+["←","↔","→"][direction+1]+'</span><span class="vertical">'+["↑","↕","↓"][direction+1]+'</span>';
+  sources("links",refs);
+}
+for(let j=0;j<10;j++){
+  const b=document.createElement("button");
+  b.innerHTML=`<small>j=${j}</small><span>${j+7}</span>`;
+  b.setAttribute("aria-label",`第 ${j+1} 轮，提交值 ${j+7}`);
+  $("history").appendChild(b);
+}
+let phase=2;
+function showFrame(){
+  const frame=Number($("frame").value), j=Math.floor((frame-1)/2), first=(frame%2)===1;
+  const buf=first?"A":"B", name=first?"cudaPtr":"cudaPtr1";
+  $("position").textContent=`${frame}/20　j=${j}　缓冲区 ${buf}`;
+  choose("history",j,k=>{$("frame").value=k*2+(first?1:2);showFrame()});
+  choose("values",phase,k=>{phase=k;showFrame()});
+  const [v0,v1,v2,v3]=[1+j,7+j,4+j,2+j];
+  const stages=[
+    [v0,j===0?`启动时用 INIT_DATA 填入 1，再拷贝到两份设备存储。第一次准备提交 ${name} 时，生产者先检查这里是否仍为 1。`:`上一轮收回 ${buf} 后已经写入 ${v0}。本轮生产者先检查 ${name} 的这个字节，期望读到 ${v0}，然后写入本轮值。`,[[j===0?"初始化两块显存":"上轮收回后重置",j===0?"cuda_producer.cpp#L269":"cuda_producer.cpp#L199"],["提交前检查","kernel.cu#L113"]]],
+    [v1,`生产者的线程 404 把这个字节从 ${v0} 改写为 ${v1}。写入和 Present 都使用 prodCudaStream，EGLStream 接到的是写好数据的帧。`,[["写入与提交","cuda_producer.cpp#L127"],["写入核函数","kernel.cu#L120"]]],
+    [v2,`消费者取得 ${buf}，从 pPitch[0] 指向的平面偏移 1671572 处读到 ${v1}，检查后写成 ${v2}。Acquire、读写和 Release 都使用 consCudaStream，释放排在本次写入之后。`,[["映射和传参","cuda_consumer.cpp#L145"],["检查与写入","kernel.cu#L134"],["释放","cuda_consumer.cpp#L188"]]],
+    [v3,`生产者收回 ${buf}，在这次单卡测试中读到 ${v2}。${first?"本轮第一次收回，计数值加一。":"本轮第二次收回，沿用第一次收回后更新的计数值。"}该字节写成 ${v3}，${j===9?"到此结束，没有第 11 轮。":"供下一轮提交前检查。"}`,[["收回后检查并重置","cuda_producer.cpp#L195"],["同卡分支","kernel.cu#L113"]]]
+  ];
+  [...$("values").querySelectorAll("strong")].forEach((e,i)=>e.textContent=stages[i][0]);
+  $("why").textContent=stages[phase][1];
+  sources("where",stages[phase][2]);
+}
+$("frame").oninput=showFrame;
+connect(1);
+showFrame();
+const linuxPaths=[
+  {
+    title:"相机预览 · 显示 plane 能直接读取 ISP 的 NV12",
+    cards:[
+      ["V4L2 / dma-buf","假设由 V4L2 缓冲池分配并导出，两个图像平面可引用同一个 fd。"],
+      ["ISP","ISP 写入亮度和色度。这个场景不要求 3D GPU 生成新图。"],
+      ["直显应用 → KMS","把 dma-buf 导入显示 DRM 文件，登记 framebuffer。显示控制器读取该帧。"]
+    ],
+    calls:["VIDIOC_EXPBUF","VIDIOC_DQBUF","drmPrimeFDToHandle","drmModeAddFB2","drmModeAtomicCommit"],
+    note:"这里举线性布局的例子。导入和登记可以按缓冲区缓存。必须核对 plane 支持的格式、modifier、缩放、色彩和同步条件，不能只看 fd 是否有效。"
+  },
+  {
+    title:"显色测试 · 用 CPU 填一张色条图",
+    cards:[
+      ["GBM BO","申请能被映射和扫描输出的缓冲区。设备是否支持这组用途要先确认。"],
+      ["CPU","gbm_bo_map 返回 CPU 地址和映射行距，应用按行写颜色，再 unmap。"],
+      ["直显应用 → KMS","这里假设 GBM 和显示共用同一个 DRM 打开文件。用 BO 的 handle 和布局登记 framebuffer。"]
+    ],
+    calls:["gbm_bo_create","gbm_bo_map","CPU 写像素","gbm_bo_unmap","drmModeAddFB2","drmModeAtomicCommit"],
+    note:"这个用例能验证缓冲区和显示路径。GBM_BO_USE_RENDERING 只声明用途。即使成功显示色条，也不能由此断言执行过顶点或片段着色器。"
+  },
+  {
+    title:"无桌面应用 · GLES 把相机画面和辅助线合到新目标",
+    cards:[
+      ["GBM surface + EGL","GBM 管一组输出 BO。EGL 建上下文和窗口表面，绑定当前线程。相机输入可另经 EGLImage 导入。"],
+      ["GLES → Adreno","Mesa 处理 GL 状态，state tracker 生成 Gallium 操作，Freedreno 组织 GPU 命令并提交给 msm DRM。"],
+      ["直显应用 → KMS","交换 EGL 缓冲后，应用锁定前台 BO，登记或查找 fb_id，设置同步并提交显示。"]
+    ],
+    calls:["eglMakeCurrent","glDrawArrays","eglSwapBuffers","gbm_surface_lock_front_buffer","查找或创建 fb_id","drmModeAtomicCommit"],
+    note:"这里的 EGL 与 GBM 在绘制前准备目标，在绘制后交接结果。glDrawArrays 不逐次进入 EGL。锁住 BO 也不代表 GPU 已写完，需满足设备间同步。"
+  },
+  {
+    title:"Wayland 客户端 · Vulkan 在窗口里绘制",
+    cards:[
+      ["WSI + 交换链","VkSurfaceKHR 表示呈现目标，交换链提供一组 VkImage。客户端获取其中一张。"],
+      ["Vulkan → Adreno","Vulkan Loader 分派到 Turnip。驱动记录和提交命令，原生硬件路径通常绕过 Gallium。"],
+      ["Wayland 合成器 → KMS","应用请求呈现。合成器可直接扫描客户端缓冲区，也可合成到自己的缓冲区再交给 KMS。"]
+    ],
+    calls:["vkAcquireNextImageKHR","vkCmdDraw","vkQueueSubmit","vkQueuePresentKHR","合成器提交 KMS"],
+    note:"这里假定每帧记录命令。应用不必显式调用 EGL 或 GBM。合成器内部仍可使用 GBM、EGL、GLES 或 Vulkan。GLES 窗口也能用 Wayland。"
+  },
+  {
+    title:"离屏绘制 · 两种实现都画出了红色三角形",
+    cards:[
+      ["EGL pbuffer","临时程序创建 720 × 480 的离屏表面和 GLES 上下文，主线程绑定绘制与读取目标。"],
+      ["GLES","同一份着色器分别由 NVIDIA T400 和 Mesa llvmpipe 执行。后者使用 CPU 软件光栅化。"],
+      ["只读回像素","在 GL 坐标 (101, 51) 读到红色，(600, 400) 读到蓝色。应用没有调用 KMS。"]
+    ],
+    calls:["eglCreatePbufferSurface","eglMakeCurrent","glClear","glDrawArrays","glReadPixels"],
+    note:"两次读数相同。API 一致不保证渲染器相同。用 eglQueryString 查询 EGL_VENDOR，并在绑定后用 glGetString 查询 GL_RENDERER。"
+  }
+];
+function displayLinuxPath(index){
+  choose("cases",index,displayLinuxPath);
+  const row=linuxPaths[index];
+  $("layerTitle").textContent=row.title;
+  $("layerLesson").textContent=row.note;
+  [...$("pathCards").children].forEach((el,i)=>{
+    el.querySelector("strong").textContent=row.cards[i][0];
+    el.querySelector("span").textContent=row.cards[i][1];
+  });
+  $("calls").replaceChildren();
+  row.calls.forEach((text,i)=>{
+    if(i) $("calls").append(" → ");
+    const cell=document.createElement("code");
+    cell.textContent=text;
+    $("calls").append(cell);
+  });
+}
+displayLinuxPath(2);
+</script>
+</body>
+</html>
