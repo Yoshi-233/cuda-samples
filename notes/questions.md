@@ -1462,6 +1462,41 @@ A 先打印 10 并写入条件 9。C 打印 9 到 1，最后把条件改成 0。
 
 </details>
 
+## 先算完负平方能否马上释放平方
+
+打开[显存依赖图](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.html)，选「完成取负」再点「释放平方」。若这时还在把平方拷回主机，哪些数组可以释放？反过来，若回传先结束呢？
+
+<details>
+<summary>分别检查哪一项操作还在读</summary>
+
+取负完成时，`d_input` 早已释放，`d_square` 要等平方回传完成，`d_negSquare` 在默认路径下要等负平方回传完成。反过来，若只完成了平方回传，`d_square` 还要等取负。两者均完成后，即使负平方仍在回传，也可以释放 `d_square`。[核对三个数组的最后一次读取](knowledge.md#释放平方为什么必须等两条分支)
+
+</details>
+
+## 两次漏等有何区别
+
+在 [doNegateSquaresInStream](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L369) 中，只去掉第二次等待和只去掉第三次等待，哪一种仍能生成图却缺少一条必要依赖？为什么 [main 的最后三轮](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L630)可以使用同一个设备地址，每轮分别释放一次？
+
+<details>
+<summary>核对捕获结果和分配次数</summary>
+
+少第二次等待时，辅助流可能在取负核函数还没读完时释放平方。少第三次等待时，辅助流没有汇合回原始捕获流，结束捕获失败。[捕获对照结果](knowledge.md#只在一条流开始录制为什么能录到另一条流)
+
+每次启动计算图都会再次执行分配节点。三轮使用相同的设备地址，分配和释放各发生三次。最后一轮的释放图只含一个节点，校验与释放的先后由图外的同一条流保证。[核对三次图外释放](knowledge.md#同一张计算图怎样在图外释放三次)
+
+</details>
+
+## 同样八张图为什么差八倍
+
+[单流复用](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L215)和[图内不释放](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L357)均创建 8 张图。每个分配都是 64 MiB，为什么前者只观察到 64 MiB，后者达到 512 MiB？后者调用八次 `cudaFree` 后，读数仍是 512 MiB，可以继续用旧指针吗？
+
+<details>
+<summary>区分地址、分配生存期与驱动保留的空间</summary>
+
+前者每次都释放，下一张图可复用前一张图的物理内存。后者的八个分配在各自图完成后仍有效。主机同步并逐个释放后，旧指针已经不能访问，CUDA 仍可以保留物理映射。之后再 trim，本次读数降到零。[核对四个观察点](knowledge.md#释放后为什么还有-512-mib) · [逐步重放](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.html)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

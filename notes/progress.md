@@ -6,11 +6,11 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-24 · 第 3 章 graphConditionalNodes，第 2/2 讲。** 建议 75%。[simpleCudaGraphs 两版中文注释、笔记和依赖演示](https://github.com/Yoshi-233/cuda-samples/commit/21f5bf5fa735de4ff1a2ee3c8385e4c585ca19cd)已推送。学习者已明确理解跳过 `clear()` 增加冗余边的原因。
+**2026-12-24 · 第 3 章 graphMemoryFootprint，第 1/1 讲。** 建议 75%。[上一例 graphMemoryNodes 的两讲](knowledge.md#图里的显存从哪一步开始能用)和[本例的四组对照](knowledge.md#八张图究竟占多少显存)均已讲解并在 T400 上运行。两例均已加中文注释，附带学习笔记、构建说明和同目录交互图。上一例的启动块数和校验问题已有 [PR #500](https://github.com/NVIDIA/cuda-samples/pull/500)，勿重复提交。
 
-**本讲读到**　从 [simpleDoWhileGraph](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L208) 讲到 [capturedWhileGraph](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L312) 的前置 A、WHILE 节点 B、循环体 C 和收尾 D，核对了[条件初值与两套计数顺序](knowledge.md#两种-while-写法为什么循环次数不同)和[手动插入 B 后的捕获依赖](knowledge.md#手动加完-b-还要让-d-等它)。上一讲涉及的 IF、IF/ELSE、SWITCH 缺边问题已有独立上游 [PR #499](https://github.com/NVIDIA/cuda-samples/pull/499)，勿重复提交。五个场景已在 T400 运行。学习者已明确表示看懂。五个场景和构建规则均已加中文注释，[交互演示](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.html#loops)可对照每轮打印值和条件值。学习分支保留原例的三处前驱数量。
+**本讲读到**　对照 [printMemoryFootprint](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L42) 和 [main 中四组实验](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L457)，最后读到 [unfreedAllocations](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L357) 的两次 trim。用[交互图](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.html)查看读数，尚待确认能否解释[同样八张图为什么差八倍](questions.md#同样八张图为什么差八倍)。
 
-**下次继续**　可用[为什么打印十个数，C 只运行九轮](questions.md#同样从-10-开始为什么-c-只执行九次)回顾两种 WHILE。按索引下一例 [graphMemoryNodes](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L441) 从 main 进入 [createNegateSquaresGraphExplicitly](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L151)，跟踪图里的显存分配、使用及释放。
+**下次继续**　按索引下一例 [jacobiCudaGraphs](../cpp/3_CUDA_Features/jacobiCudaGraphs/main.cpp#L164)，先对比三种提交方法，从[普通迭代](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L345)看每轮输入输出如何交换，再看两种图更新方式。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -85,6 +85,8 @@
 | 已讲解、加注释并运行单卡路径 | [EGLStream_CUDA_CrossGPU](knowledge.md#两个进程如何共用一条-eglstream) 对照[跨进程传流](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/EGLStream_CUDA_CrossGPU.html#ipc)和[一个字节的三次写入](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/EGLStream_CUDA_CrossGPU.html#byte)。 |
 | 两版均已讲解、运行并加注释 | [simpleCudaGraphs](knowledge.md#同一张图为什么能算出不同的和) 用[离线演示](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs.html)对照流捕获、手动添加依赖和六次启动。 |
 | 两讲已看懂、注释并运行 | [graphConditionalNodes](knowledge.md#条件节点等谁又选哪个分支) 对比分支数量和前驱数量，再[回放两种循环](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.html#loops)。 |
+| 已讲解并注释，六条路径均运行 | [graphMemoryNodes](knowledge.md#图里的显存从哪一步开始能用) 对照[双流与三个事件](knowledge.md#两条流怎样用三个事件保护同一份平方)和[图外释放](knowledge.md#同一张计算图怎样在图外释放三次)。 |
+| 已讲解、注释并运行 | [graphMemoryFootprint](knowledge.md#八张图究竟占多少显存) 对照[四组显存读数](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.html)，区分分配结束和物理内存回收。 |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -138,6 +140,8 @@
 | EGLStream_CUDA_CrossGPU | T400 默认 10 轮、20 帧，两个进程都正常退出。临时副本核对 60 次字节变化和 20 次归还地址。`-crossdev` 跳过。独立修复后的 6 组参数[都已验证](knowledge.md#怎样验证跨进程和跨设备)。 |
 | simpleCudaGraphs | T400 两版均有 5 个节点，各打印 6 次，和 CPU 独立求和匹配到显示的 6 位小数。[临时副本](knowledge.md#跟踪一个线程并验证结果)核对 4 条边、回调次数、块和与总和，未计时。另对照[手动添加或遗漏首条依赖](knowledge.md#手动建图时谁在等谁)的 13 个建图步骤。 |
 | graphConditionalNodes | T400 上原例和 [PR #499 修复版](https://github.com/NVIDIA/cuda-samples/pull/499) 均跑通，五段输出一致。[三张父图的查询](knowledge.md#为什么传了前驱地址还可能缺边)均从两个起点、零条边变为一个起点、一条边。另用临时副本核对[两种循环的七组计数与捕获依赖](knowledge.md#手动加完-b-还要让-d-等它)。 |
+| graphMemoryNodes | T400 上[原版与独立修复的测试](knowledge.md#图内存节点实测与边界检查)。默认显式图和捕获图均有 11 个节点、11 条边。另核对少一次等待的两组捕获结果、图外三轮读回值。修复后检查 7 种长度和 6 个单独注入错误的用例。 |
+| graphMemoryFootprint | T400 原例和临时对照各运行三次。[四组实验](knowledge.md#四组实验的差别)分别观察到 64、64、448、512 MiB，逐流单独同步后为 64 MiB。[先释放再 trim](knowledge.md#释放后为什么还有-512-mib)后读数降到 0。 |
 | [上游修复 PR #496](https://github.com/NVIDIA/cuda-samples/pull/496) 的独立构建 | 在三个模式下分别修改线程 0、1、58、32768、65535 的结果数和区间，原版漏报所有非零编号。修复后全部检出，合法的反向写入仍通过。另用 CUDA 事件的原始毫秒数复算，确认每方程微秒数。[计时与检查方法](knowledge.md#复现区间求根和核对计时) |
 | [上游修复 PR #495](https://github.com/NVIDIA/cuda-samples/pull/495) 的独立构建 | 默认参数下 NLM2diag 有 191 个块的红蓝标记与正常分支不符。独立修复后在五种噪声参数下均逐像素匹配，正常 NLM2 默认输出未变。另运行四种无窗口输出，和参考图逐通道最大差 1。[图块范围与诊断](knowledge.md#窗口和权重分别改变了什么) |
 | [上游修复 PR #494](https://github.com/NVIDIA/cuda-samples/pull/494) 的独立构建 | 原版用 -filename-result=four.dat 指定输出文件时异常退出。单独修复文件名的使用方式后，4 阶和 1024 阶的默认输出、自定义文件名和带空格的路径均与原例相应尺寸的默认输出逐字节一致。2048 阶默认输入通过参考校验。[文件名的归属](knowledge.md#输出文件名由谁管理) |

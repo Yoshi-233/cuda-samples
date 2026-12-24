@@ -3378,3 +3378,135 @@ cmake --build build/graphConditionalNodes --parallel 2
 3. [更新捕获前驱](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L371)传 `cudaStreamSetCaptureDependencies`，把前驱集合替换为 B。此时录下 D 才会形成 B → D。[另开一条流](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L389)把 C 填入 B 的子图，随后实例化整图。这里 D 的源码行早于 C，运行时 D 仍须等整个循环结束。[捕获依赖接口](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__STREAM.html)
 
 [查看对照](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.html#handoff)。T400、CUDA 13.2 的临时副本区分 A 和 C 的打印，第一种测了 1、3、10，第二种测了 0、1、3、10。第一种父图与子图分别有 1、3 个节点，第二种分别有 3、1 个。用 `cudaGraphGetEdges` 查到第二种父图有 A → B、B → D。只跳过更新前驱的对照得到 A → B、A → D，D 不再保证等到循环结束。对照图仅查询结构，未启动。
+
+## 图里的显存从哪一步开始能用
+
+[点选 11 个节点，切换两条读取分支的完成顺序](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.html) · [显式建图入口](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L615) · [NVIDIA 图内存节点文档](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html#graph-memory-nodes)
+
+这次跟踪 `createNegateSquaresGraphExplicitly(&graphExec, device, &hostArrays)`，第四个参数默认是 `NULL`，三个设备数组都在图中分配和释放。它们各存 8,000,000 个 `float`，每份 32,000,000 字节，约 30.52 MiB。[CPU 端的三个数组](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L117)由 `malloc` 另外分配。GPU 端还有一份用于校验的参考结果，不算在这三份图分配里。
+
+### 建图拿到地址，执行时按依赖使用
+
+1. 在 [allocParams](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L187) 里填每次分配的字节数、分配类型、位置和设备号。这里 `location.type = cudaMemLocationTypeDevice`，位置在选中的 GPU。虽然类型名有 `Pinned`，这里申请的是设备内存。以前给 CPU 申请锁页缓冲区用的是 `cudaMallocHost`。
+2. CPU 调用 [cudaGraphAddMemAllocNode](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L220)。返回的 `cudaError_t` 表示调用结果，`allocNodeInput` 接收节点句柄，`allocParams.dptr` 接收设备虚拟地址。下一行先把地址存进 `d_input`，因为同一个配置结构随后又用来申请 `d_square`，届时 `dptr` 会更新。CPU 现在可以把设备地址写进后续节点的参数。
+3. [实例化后销毁构图对象](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L327)，回到 [main 启动可执行图](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L616)。GPU 执行到分配节点，本轮分配的生存期才开始。对它的每一次读写都要在分配之后、释放之前完成。主机的 `cudaStreamSynchronize(stream)` 等待这条流此前提交的工作完成，然后 CPU 才检查拷回的结果。
+4. 在[第一次拷贝](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L235)中，目标是 `d_input`，直接前驱却是 `allocNodeSquare`。沿着箭头看，分配输入 → 分配平方 → 拷入输入。拷贝已经间接等了输入分配，所以不需要再加一条直达边。
+
+### 用下标 515 追踪两个地址
+
+[原例用随机输入](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L86)。下面是 T400、CUDA 13.2 的临时副本，两次启动同一个显式图。把输入数组和负平方数组先后用到的同一虚拟地址记为 P，平方数组地址记为 Q。这里记录的是地址比较，无法据此判断底层物理页是否相同。
+
+两个核函数各自用 `blockIdx.x = 1`、`threadIdx.x = 3` 的线程处理下标 `1 × 512 + 3 = 515`。三个数组都是 `float` 数组，偏移为 515 个元素，即 2060 字节。核函数之间经由显存 Q 交接，第二次启动核函数时不依赖前一次的线程寄存器。
+
+| 本轮固定输入 | [squareArray 从 P 读，写到 Q](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L49) | [negateArray 从 Q 读，写到新分配的 P](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L62) |
+| --- | --- | --- |
+| 0.5 | 0.25 | −0.25 |
+| 0.75 | 0.5625 | −0.5625 |
+
+[平方完成 → 释放输入 → 分配负平方](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L270)保证两次使用 P 的时间不重叠。原地址可以复用，旧内容不可依赖。即使另一台设备给负平方数组不同的虚拟地址，计算仍应成立。这里还有一个间接依赖，`negateKernelNode` 只直接等 [allocNodeNegSquare](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L292)，而沿上述路径已经等到了平方计算。
+
+### 释放平方为什么必须等两条分支
+
+| 缓冲区 | 最后还可能读取它的操作 | 释放节点的直接前驱 |
+| --- | --- | --- |
+| `d_input` | 计算平方 | [squareKernelNode](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L270) |
+| `d_square` | 拷回平方、计算负平方 | [copyNodeSquare 和 negateKernelNode](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L296) |
+| `d_negSquare` | 拷回负平方 | [copyNodeNegSquare](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L318) |
+
+两条分支都只读 `d_square`，图中允许它们重叠。若取负先完成，`copyNodeSquare` 可能仍在读 Q。若回传先完成，`negateKernelNode` 可能仍在读 Q。因此释放 Q 要同时等它们。回传负平方只读 P，释放 Q 无需等这项拷贝。三个数组中同时有效的最多两份，合计 64,000,000 字节。这个数表示图内三份分配的有效字节数峰值，实际物理显存用量还涉及其他分配、分配粒度和缓存。
+
+### 图内存节点实测与边界检查
+
+```bash
+cmake -S cpp/3_CUDA_Features/graphMemoryNodes -B build/graphMemoryNodes -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/graphMemoryNodes --parallel 2
+./build/graphMemoryNodes/graphMemoryNodes
+```
+
+- 原例在 T400 上打印六次 `Validation PASSED!`，两次报告 `d_negSquare` 和 `d_input` 使用相同虚拟地址。第一次在建图阶段就完成了[指针比较](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L281)。临时副本查询默认显式图得到 11 个节点、11 条边，两次启动后逐元素比较两个输出，各 8,000,000 个值均与 CPU 计算一致。
+- [原版的块数计算](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L108)对已经除过一次的块数取余。默认 8,000,000 ÷ 512 正好是 15,625，实际启动 15,626 块，最后一块所有线程均被边界判断挡住。临时改到 262,145 个元素后，原例只启动 512 块，两个输出都漏算下标 262,144。
+- [上游 PR #500](https://github.com/NVIDIA/cuda-samples/pull/500)用元素数判断余数，初始化校验标志，并在清理后返回六次校验合并的退出状态。独立修复版在 1、511、512、513、262144、262145、8000000 七种规模下通过全部路径。另在 262144 个元素下，每次只对一条路径注入一个结果错误，原版六次都打印失败但返回 0，修复版六次均返回 1，清理正常。学习分支保留原例。
+
+### 两条流怎样用三个事件保护同一份平方
+
+[交互对照三个事件](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.html#streams) · [双流函数](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L369) · [NVIDIA 跨流捕获规则](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html#cross-stream-dependencies-and-events)
+
+[第一条路径](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L594)把 `main` 的 `stream` 作为 `stream1` 传进来，函数内另建 `stream2`。沿每条流分别看顺序。`cudaMallocAsync` 在主机调用时把设备地址写回指针变量，设备端的分配和释放按照流的顺序生效。在另一条流使用它们时，需要明确建立相应的先后关系。
+
+- [第一次等待](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L397)保护读之前的写。`stream1` 计算平方，记录 `squareKernelCompleteEvent`。`stream2` 等到该位置，才允许把平方从 GPU 拷到 CPU。此处只等到平方写完，后面的取负和负平方回传无需一起等完。
+- [第二次等待](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L428)保护释放之前的两次读。`stream2` 自己的平方回传排在释放前，同流顺序已保证这一项。`stream1` 的 `negateArray` 也需要读平方，取负完成后[记录事件](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L413)。`stream2` 在回传后、释放前等这个事件。这样两个读取者可以各自推进，释放时再汇合。若把等待移到回传之前，回传也被迫等取负。
+- [第三次等待](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L432)反向交接。`stream2` 在释放平方之后记录 `squareFreeEvent`，`stream1` 等它。直接执行时，[CPU 只同步第一条流](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L595)就能覆盖第二条流这段工作。捕获时，这一步让第二条流汇合回开始录制的那条流。
+
+`cudaStreamWaitEvent` 约束目标流中随后提交的工作。CPU 可以继续提交，主机等待发生在显式同步等位置。这里主机数组由 `malloc` 分配，涉及可分页主机内存的 `cudaMemcpyAsync` 也可能阻塞主机。图中允许并行的两项操作在一次运行中是否真的重叠，需要时间线验证。[CUDA 拷贝的同步行为](https://docs.nvidia.com/cuda/cuda-runtime-api/api-sync-behavior.html)
+
+### 只在一条流开始录制为什么能录到另一条流
+
+[第二条路径](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L604)在 [createNegateSquaresGraphWithStreamCapture](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L463) 中创建一条录制流，复用同一个双流函数。录制时 `cudaMallocAsync` 和 `cudaFreeAsync` 成为图中的分配和释放节点。`stream2` 等待本次捕获中记录的第一个事件时加入同一张图。两个方向的事件依赖转成图上的顺序关系。结束捕获后实例化，再由 `main` 的流启动这张图。
+
+在 T400、CUDA 13.2 上用临时副本查询，直接执行时两条流都没有捕获。录制时，`cudaStreamIsCapturing` 返回的状态显示第二条流在第一次等待前为未捕获，调用后为捕获中。下表仅比较默认在图内释放负平方的版本。
+
+| 对照 | 结束捕获 | 用 `cudaGraphGetEdges` 核对 |
+| --- | --- | --- |
+| 三次等待齐全 | 成功 | 11 个节点、11 条边，与手动版逐条一致 |
+| 只去掉第二次等待 | 成功 | 11 个节点、10 条边，少了取负 → 释放平方。只查结构，未启动 |
+| 只去掉第三次等待 | `cudaErrorStreamCaptureUnjoined`，错误码 904 | 没有生成图 |
+
+### 同一张计算图怎样在图外释放三次
+
+[切换三轮执行顺序](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.html#release) · [是否传出指针](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L315) · [NVIDIA 图分配的生存期](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html#graph-memory-nodes)
+
+[构造保留负平方结果的图](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L630)传入 `&d_negSquare`，函数通过 `float **d_negSquare_out` 把设备地址写回主机指针变量。于是构图时跳过最后的释放节点，实测计算图只有 10 个节点、10 条边。负平方仍会拷回主机，图外的 [validateGPU](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L514) 还会直接读取设备数组，和 [prepareRefArrays](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L483) 预存的设备参考结果比较。它与计算图提交到同一条流，所以会等图执行完。
+
+| 路径 | 谁保证最后一次读先于释放 | 临时副本的下标 515 |
+| --- | --- | --- |
+| [第 4 轮](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L631) | CPU 先用 `cudaStreamSynchronize` 等到校验结束，再调用 `cudaFree` | 0.5 → 0.25 → −0.25 |
+| [第 5 轮](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L649) | 同流顺序为计算图 → 校验 → `cudaFreeAsync`，CPU 在后面等再查标志 | 0.75 → 0.5625 → −0.5625 |
+| [第 6 轮](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L662) | 同流顺序为计算图 → 校验 → [只有一个释放节点的图](../cpp/3_CUDA_Features/graphMemoryNodes/graphMemoryNodes.cu#L130)，图内零条边 | 0.25 → 0.0625 → −0.0625 |
+
+第 4～6 轮只建一次计算图，分别启动三次。每次执行到分配节点时，新的分配在同一个虚拟地址上生效，上一轮的释放结束了上一轮的生存期。原例没有在这三轮之间更改输入。临时副本每轮修改下标 515 并同步更新参考值，在校验后和释放前同流额外拷回一个 float，得到上表结果。六条路径的两份主机输出均逐元素核对，每份 8,000,000 个值，无差异。
+
+## 八张图究竟占多少显存
+
+[逐步切换实验和读数](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.html) · [main 的四次调用](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L457) · [NVIDIA 图内存管理](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html#physical-memory-footprint)
+
+`graphMemoryFootprint` 每次分配 `64 × 1024 × 1024 = 67,108,864` 字节，即 64 MiB。判断能否复用时，先找上一次释放和下一次分配的顺序。上一份数据仍需保留时，即使所有图在一条流中串行执行，后面的分配也要有自己的空间。
+
+### 读懂 FOOTPRINT
+
+[printMemoryFootprint](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L42) 查询 `cudaDeviceGetGraphMemAttribute(device, (cudaGraphMemAttributeType)0, &footprint)`。第一个参数指定设备，返回的 `cudaError_t` 表示调用结果，最后一个参数接收字节数。CUDA 13.2 的 `driver_types.h` 将枚举 0 定义为 `cudaGraphMemAttrUsedMemCurrent`。要把三个量分开看。
+
+| 观察方式 | 能确定什么 |
+| --- | --- |
+| 比较 `d_a == d_b` | 两个设备虚拟地址的数值是否相同。建图时就能比较，不能只靠它判断物理页 |
+| `cudaGraphMemAttrUsedMemCurrent` | 当前至少被一个图映射的物理内存总量，同一份物理内存可以对应不同的虚拟地址 |
+| `cudaGraphMemAttrReservedMemCurrent` | 当前进程中，驱动在指定设备上为图分配保留的物理内存总量 |
+
+[CUDA 图管理接口](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__GRAPH.html)查询的范围有限。其他分配和上下文仍可能占用显存。即便两种属性的当前值都归零，也不能据此判断整张显卡没有显存占用。
+
+### 四组实验的差别
+
+1. [单图内比较地址](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L79)。顺序是分配 A → 释放 A → 分配 B → 释放 B。B 的前驱是 `freeNodeA`，本次两个虚拟地址相等，图完成后读到 64 MiB。临时对照改成分配 A → 分配 B → 释放 A → 释放 B。两个数组要同时有效，地址不同，读数为 128 MiB。
+2. [同一条流上复用物理内存](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L215)。创建 8 张图，每张都是分配 → 核函数 → 释放。实例化完读数为 0。G0 启动两次，接着 G1 至 G7 各启动一次，共 9 次。第一次启动后到第九次提交后，每次都是 64 MiB。[逐对比较](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L267)确认 8 个虚拟地址互不相同。前一张图释放的 64 MiB 可以通过不同的虚拟地址供后续图使用。
+3. [分流提交](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L310)。创建 8 条流和 8 张图，但[启动循环](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L320)从 1 开始，只提交 G1 到 G7。各流可以重叠，本次依次读到 64、128、192、256、320、384、448 MiB。临时对照在每次提交后立刻同步那条流，下一张图启动前前一张图已经完成，七次均为 64 MiB。不同流并不必然占用多份物理空间。提交后查询是主机侧的观察点，不能凭它断言七个核函数同时在执行。
+4. [单流中只分配不释放](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L357)。每张图只有一个分配节点，指针保存在 `dPtrs[i]`。这次从 0 启动到 7，图结束后八份分配仍然有效，共 512 MiB。上一讲用这个特性在图外执行 `validateGPU`。
+
+[clockBlock](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L137) 用来延长图执行时间。[构图参数](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L175)按 64 MiB ÷ 4 ÷ 512 得到 32,768 个块。本机查询的峰值频率为 1,425,000 kHz，目标 5 微秒换算为 7,125 个周期。以第 1 号块的线程 3 为例，它只读 `clock()`，用无符号差值判断是否达到阈值。没有设备数组指针传给它，也就没有上例的下标 515 读写。实际运行时间受到时钟频率和调度影响，5 微秒是单个线程的换算目标。
+
+### 释放后为什么还有 512 MiB
+
+| [最后一组操作](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L388) | 仍有效的分配数 | 映射量 | 保留量 |
+| --- | ---: | ---: | ---: |
+| 同步后 | 8 | 512 MiB | 512 MiB |
+| [首次 trim](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L391) | 8 | 512 MiB | 512 MiB |
+| [八次 cudaFree](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L398) | 0 | 512 MiB | 512 MiB |
+| [再次 trim](../cpp/3_CUDA_Features/graphMemoryFootprint/graphMemoryFootprint.cu#L406) | 0 | 0 | 0 |
+
+同步保证此前的工作已完成。`cudaFree` 结束分配的生存期，旧指针此时不能继续读写。CUDA 可以保留映射，避免下次启动付出重新分配和映射的开销。`cudaDeviceGraphMemTrim(device)` 请求收回空闲图内存，未释放的分配以及已调度或正在运行的图所需的空间不受影响。第二次 trim 时图实例还没有销毁。做持续推理时通常希望复用，阶段结束后若要把空间让给其他任务，再考虑 trim。图内存与 `cudaMemPoolTrimTo` 操作的普通异步分配池分开管理。
+
+在 T400、CUDA 13.2 上从仓库根目录运行。原程序只打印映射量，保留量来自临时对照程序。原例和对照各运行三次，本机三次读数一致。多流情况下的分配量可能随设备和调度变化。
+
+```bash
+cmake -S cpp/3_CUDA_Features/graphMemoryFootprint -B build/graphMemoryFootprint -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/graphMemoryFootprint --parallel 2
+./build/graphMemoryFootprint/graphMemoryFootprint
+```

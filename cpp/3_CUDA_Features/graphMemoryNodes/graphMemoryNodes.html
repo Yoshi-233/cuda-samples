@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>图里的显存能释放了吗？ · graphMemoryNodes</title>
+<style>
+:root{color-scheme:light;--ink:#142f3d;--muted:#4e6874;--line:#cbdad9;--sea:#086657;--mint:#daefe6;--paper:#f3f6f4;--warm:#884609}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1160px;margin:auto;padding:25px 26px}
+h1,h2,p{margin:0}h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.035em;line-height:1.25;margin:6px 0 10px}
+h2{font-size:18px}a{color:var(--sea);text-underline-offset:3px}
+code,.num{font-family:ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
+.kicker{font:600 13px/1.4 ui-monospace,monospace;color:var(--sea);letter-spacing:.04em}
+small,.hint,footer{color:var(--muted);font-size:13px}
+button{font:inherit;color:inherit;cursor:pointer;background:#fff;border:1px solid var(--line);border-radius:8px;padding:7px 12px}
+button:focus-visible,a:focus-visible{outline:3px solid #d2913b;outline-offset:3px}
+button:hover:enabled{border-color:var(--sea)}button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true],#next{background:var(--sea);color:white;border-color:var(--sea)}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.controls{margin:18px 0 14px}.controls strong{margin-left:auto}.controls button{font-size:14px}
+.board{display:grid;grid-template-columns:minmax(390px,1.04fr) minmax(380px,1fr);gap:16px;align-items:start}
+.panel{background:#fff;padding:18px;border:1px solid var(--line);border-radius:15px}
+.top{justify-content:space-between}
+#map{position:relative;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:repeat(9,48px);gap:18px 28px;margin:14px 0}
+#paths{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.node{position:relative;padding:3px 4px;text-align:center;font-size:14px;line-height:1.4;border-radius:9px;min-width:0}
+.node small{display:block;font-size:12px;color:inherit}
+.node[data-mode=done]{background:#eff7f4;color:var(--sea);border-color:#bcd8cd}
+.node[data-mode=ready]{background:var(--sea);color:white;border-color:var(--sea)}
+.node[data-mode=blocked]{border-style:dashed;background:#f7f8f9;color:var(--muted)}
+.node.current{box-shadow:0 0 0 2px #82bfa9}
+.node.wanted{border:2px solid #bf6d1b;background:#fff3df;color:var(--warm)}
+.legend{grid-area:1/2/5/3;align-self:center;padding:5px 4px 5px 10px;font-size:14px}
+.legend p{margin:8px 0}.legend strong{color:var(--sea)}
+.thread{font-size:14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0}
+.thread button{padding:4px 10px}
+#action{margin:14px 0;background:#edf6f2;border-radius:10px;padding:14px}
+#action[data-alert=true]{background:#fff3df;color:#733c07}
+#action h2{font-size:16px;margin-bottom:5px}
+#action a{display:inline-block;margin-top:6px;font:14px ui-monospace,monospace}
+#action p{min-height:3.1em}
+.slot{border-top:1px solid var(--line);padding:10px 0;display:flex;gap:10px;align-items:center}
+.slot b{display:grid;place-items:center;width:34px;height:34px;flex-shrink:0;background:#e4eeed;color:var(--sea);border-radius:9px;font-family:monospace}
+.slot output{margin-left:auto;overflow-wrap:anywhere;text-align:right;font-size:14px}
+.slot .live{font-weight:bold;color:var(--sea)}
+#readers{margin-top:10px;background:#f4f6f8;border-radius:10px;padding:12px}
+#readers p{font-size:14px;margin-top:6px}
+#readers span{display:block;font-size:14px;line-height:1.9}
+#readers [data-done=yes]{color:var(--sea);font-weight:600}
+.host{display:flex;flex-wrap:wrap;gap:10px;padding:10px 0;font-size:14px}
+footer{margin-top:15px}footer nav{display:flex;gap:16px;flex-wrap:wrap;margin-top:8px}
+@media(max-width:870px){.board{grid-template-columns:1fr}.controls strong{margin-left:0}main{padding:15px}.panel{padding:14px}.legend{padding:2px;font-size:13px}#map{gap:17px 18px}}
+@media(max-width:510px){.node{font-size:13px}.node small{font-size:11px}.controls button{font-size:13px;padding:6px 8px}.legend p{margin:5px 0}.panel{padding:12px}.slot{gap:5px;font-size:13px}}
+.jump{display:flex;gap:16px;flex-wrap:wrap;margin:10px 0;font-size:14px}
+.part2{margin-top:18px;scroll-margin-top:12px}
+.part2 h2{margin:5px 0}
+.part2 .hint{margin-top:12px}
+.switches{margin:14px 0;font-size:14px}
+.lanes{display:grid;grid-template-columns:minmax(0,1fr) 68px minmax(0,1fr);align-items:stretch;text-align:center;font-size:14px;row-gap:5px}
+.lanes>*{padding:7px 3px;display:flex;align-items:center;justify-content:center}
+.lanes div{display:block;border-radius:6px;background:#f3f6f6;overflow-wrap:anywhere}
+.lanes b,.bridge{color:var(--sea);font-weight:700}
+.lanes [data-omit=true],.finding[data-alert=true]{color:#7b410b;background:#fff2db}
+.finding{margin-top:12px;border-radius:9px;background:#edf6f2;padding:12px 16px;overflow-wrap:anywhere}
+.finding p{margin-top:4px}
+.sequence{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.sequence a{background:#f3f6f6;border-radius:7px;padding:12px;font-size:14px;overflow-wrap:anywhere}
+.sequence small{display:block;margin-bottom:5px}
+@media(max-width:650px){.sequence{grid-template-columns:1fr 1fr}.lanes{font-size:12px;grid-template-columns:minmax(0,1fr) 42px minmax(0,1fr)}.switches button{padding:6px 8px}.jump{gap:10px}}
+</style>
+<main>
+<header>
+<div class="kicker">CUDA 03　/　graphMemoryNodes</div>
+<h1>图里的显存能释放了吗？</h1>
+<p>跟踪下标 515。先点「完成取负」，再点「释放平方」。还差哪个节点？</p>
+<nav class="jump"><a href="#streams">两条流与三个事件 ↓</a><a href="#release">三种图外释放方式 ↓</a></nav>
+</header>
+<div class="row controls">
+<button id="reset">回到建图</button><button id="prev">上一步</button><button id="next">下一步</button>
+<strong>直接试一次</strong><button id="beforeCopy">完成取负</button><button id="beforeNeg">完成平方回传</button>
+</div>
+<div class="board">
+<section class="panel">
+<div class="row top"><h2>手动建图的 11 个节点</h2><span id="progress" class="num"></span></div>
+<div id="map">
+<svg id="paths" aria-hidden="true"></svg>
+<div class="legend">
+<strong>点击节点试着执行</strong>
+<p>深绿可执行，浅绿已完成。点击虚线框，查看还要等谁。</p>
+<p>两次读取谁先完成都行，实际执行也可以重叠。</p>
+</div>
+</div>
+<p class="hint">点击深绿节点代表该节点执行完毕。箭头表示依赖。可在两条分支之间自由选择下一步。</p>
+</section>
+<section class="panel">
+<h2>第 1 号块 · 第 3 号线程</h2>
+<p class="hint">从 0 编号，1 × 512 + 3 = 515，数组内偏移 2060 字节。</p>
+<div class="thread"><span>切换算例 <code>input[515]</code></span>
+<button id="v1" aria-pressed="true">0.5</button><button id="v2" aria-pressed="false">0.75</button></div>
+<div id="action" role="status" aria-live="polite"><h2 id="label"></h2><p id="detail"></p><a id="src"></a></div>
+<div class="row top"><h2>设备虚拟地址</h2><strong class="num" id="bytes"></strong></div>
+<p class="hint">每个数组 32 MB。只统计三个数组中当前有效的分配，不计参考数组和内存池保留量。</p>
+<div class="slot"><b>P</b><span id="owner"></span><output id="valueP" class="num"></output></div>
+<div class="slot"><b>Q</b><span>d_square</span><output id="valueQ" class="num"></output></div>
+<p class="hint">P、Q 代指地址。这里复现一次 T400 上观察到的同址复用，其他运行也可能分配不同地址。</p>
+<div id="readers"><strong>释放 d_square 要等两项都完成</strong>
+<span id="rd1"></span><span id="rd2"></span><p id="why"></p>
+</div>
+<div class="host"><strong>主机输出</strong><code>square[515] = <span id="hs"></span></code><code>negSquare[515] = <span id="hn"></span></code></div>
+<p class="hint">这里只显示本轮已拷回的结果。主机在示例中等待 stream 完成后再校验。</p>
+</section>
+</div>
+<section class="panel part2" id="streams">
+<div class="kicker">02　/　doNegateSquaresInStream</div>
+<h2>同一份平方，两条流怎么交接？</h2>
+<p>沿每一列从上往下读。横向箭头表示接收方的后续操作要等到哪里。行间距不代表耗时。</p>
+<div class="row switches" id="cases" role="group" aria-label="切换捕获实验">
+<button>原版捕获</button><button>去掉第二次等待</button><button>去掉第三次等待</button>
+</div>
+<div class="lanes" aria-label="两条流的执行依赖">
+<b>stream1 · 主流</b><span></span><b>stream2 · 辅助流</b>
+<div>分配、拷入、算平方<br><code>d_square[515] = 0.25</code></div><span></span><div>初始时未参与捕获</div>
+<div>记录平方完成</div><a href="graphMemoryNodes.cu#L401" class="bridge">① →</a><div>等平方写好，加入捕获</div>
+<div>释放输入，分配负平方<br>读取 0.25，写入 −0.25</div><span></span><div>读取平方，传回主机<br><code>square[515] = 0.25</code></div>
+<div>记录取负完成</div><a href="graphMemoryNodes.cu#L428" id="edge2" class="bridge"></a><div id="wait2"></div>
+<div>回传负平方，释放负平方</div><span></span><div>释放平方</div>
+<div id="wait3"></div><a href="graphMemoryNodes.cu#L437" id="edge3" class="bridge"></a><div>记录平方释放完成</div>
+</div>
+<div class="finding" id="captureResult" role="status"><strong id="captureCount"></strong><p id="captureNote"></p></div>
+<p class="hint">T400 和 CUDA 13.2 临时副本的实验结果。只在依赖完整时启动图，另外两种情况仅查询捕获结果。点击箭头可定位对应的 <code>cudaStreamWaitEvent</code>。</p>
+</section>
+<section class="panel part2" id="release">
+<div class="kicker">03　/　d_negSquare_out</div>
+<h2>计算图跑完了，负平方还能读吗？</h2>
+<p>这三轮都传入 <code>&amp;d_negSquare</code>，计算图里少了最后一次释放。沿用同一个图和同一个虚拟地址，每轮计算都重新分配。</p>
+<div class="row switches" id="methods" role="group" aria-label="切换图外释放方式">
+<button>第 4 轮 · cudaFree</button><button>第 5 轮 · cudaFreeAsync</button><button>第 6 轮 · 释放图</button>
+</div>
+<div class="sequence" id="freeSteps"></div>
+<div class="finding" role="status"><strong id="sampleValue"></strong><p id="freeNote"></p></div>
+<p class="hint">上面展示原例的操作顺序。数值来自临时副本，三轮分别修改输入和对应参考值，在校验后、释放前另读回下标 515。原例复用同一份随机输入。</p>
+</section>
+<footer>页面离线演示执行顺序。第一张图使用默认参数 d_negSquare_out = NULL。页面不调用 GPU，也不测量物理显存。
+<nav><a href="graphMemoryNodes.cu#L176">手动建图</a><a href="graphMemoryNodes.cu#L296">两个前驱</a><a href="graphMemoryNodes.cu#L615">启动与同步</a><a href="../../../notes/knowledge.md#图里的显存从哪一步开始能用">课堂笔记</a></nav>
+</footer>
+</main>
+<script>
+"use strict";
+const $=s=>document.getElementById(s);
+const nodeData=[
+  ["in","分配输入","d_input",220,1,1,[],"GPU 执行分配节点，P 现在属于输入数组。只有地址有效，数据还没传过去。"],
+  ["sq","分配平方","d_square",227,2,1,["in"],"Q 保存中间结果。两个数组接下来要同时读写，所以本例中它们占用不同地址。"],
+  ["copy","拷入输入","CPU → GPU",235,3,1,["sq"],"输入写到 P。虽然拷贝只写 d_input，但沿依赖向前走也能找到分配输入的节点。"],
+  ["square","逐项平方","squareArray",253,4,1,["copy"],"线程 515 从 P 读输入，计算平方并写入 Q。此时输入用完了，平方接下来还有两处要读。"],
+  ["freeIn","释放输入","d_input",270,5,1,["square"],"平方已经算完，接下来两个读者都只读 Q。现在可以释放 P，不必等平方回传。"],
+  ["neg","分配负平方","d_negSquare",274,6,1,["freeIn"],"输入已释放。这次新的分配也拿到 P，旧输入的内容已失效，新数组还没写入。"],
+  ["negate","逐项取负","negateArray",292,7,1,["neg"],"第二个核函数读取 Q 中的平方，把负值写入 P。它用的是平方，不再需要最初的输入。"],
+  ["copySq","回传平方","GPU → CPU",256,5,2,["square"],"从 Q 复制平方到主机数组。取负核函数也只读 Q，这两项工作互相不依赖。"],
+  ["freeSq","释放平方","d_square",300,8,2,["copySq","negate"],"两个读者都已完成，Q 可以释放。回传负平方只读 P，无需等它完成。"],
+  ["copyNeg","回传负平方","GPU → CPU",305,8,1,["negate"],"把 P 中的负平方复制到主机数组。它与释放 Q 没有直接的先后要求。"],
+  ["freeNeg","释放负平方","d_negSquare",318,9,1,["copyNeg"],"负平方已经拷回主机。默认参数没有要求图外继续访问 P，所以这次分配在图内结束。"]
+];
+const graph=new Map();
+for(const [id,label,code,line,row,col,parents,note] of nodeData){
+  const btn=document.createElement("button");
+  btn.id=id;btn.className="node";btn.style.gridArea=row+" / "+col;
+  btn.append(label);
+  const small=document.createElement("small");small.textContent=code;btn.append(small);
+  btn.onclick=()=>attempt(id);
+  $("map").append(btn);graph.set(id,{btn,label,line,parents,note});
+}
+const sequence=Array.from(graph.keys());
+const edges=Array.from(graph,([to,o])=>o.parents.map(from=>[from,to])).flat();
+let historySteps=[],view=null,x=0.5;
+const done=id=>historySteps.includes(id);
+const missing=id=>graph.get(id).parents.filter(p=>!done(p));
+const label=id=>graph.get(id).label;
+function draw(){
+  const diagram=$("map").getBoundingClientRect();
+  const path=(p,t)=>{
+    const a=$(p).getBoundingClientRect(),b=$(t).getBoundingClientRect();
+    const cross=b.left>a.right;
+    const x1=(cross?a.right:a.left+a.width/2)-diagram.left;
+    const y1=(cross?a.top+a.height/2:a.bottom)-diagram.top;
+    const x2=b.left+b.width*(cross&&t==="freeSq"?0.24:0.5)-diagram.left,y2=b.top-diagram.top-3;
+    const d=cross?"M"+x1+" "+y1+" H"+(x2-7)+" q7 0 7 7 V"+y2:"M"+x1+" "+y1+" V"+y2;
+    const color=done(p)?"#228273":"#9fb3b6";
+    return '<path d="'+d+'" fill="none" stroke="'+color+'" stroke-width="1.8"/><path fill="'+color+'" d="M'+x2+' '+(y2+3)+'l-4 -7h8z"/>';
+  };
+  $("paths").innerHTML=edges.map(([a,b])=>path(a,b)).join("");
+}
+function attempt(id){
+  view=id;
+  if(!done(id)&&!missing(id).length)historySteps.push(id);
+  render();
+}
+function preset(ids){
+  historySteps=ids.slice(); view=ids.at(-1)||null;render();
+}
+function render(){
+  const failed=view&&!done(view);
+  for(const [id,{btn,label:title}] of graph){
+    const phase=done(id)?"done":missing(id).length?"blocked":"ready";
+    const state={done:"已完成",blocked:"待前驱完成",ready:"可执行"}[phase];
+    btn.dataset.mode=phase;btn.classList.toggle("current",view===id);
+    btn.classList.toggle("wanted",Boolean(failed&&id===view));
+    btn.setAttribute("aria-label",title+"，"+state);
+    btn.title=state+(phase==="blocked"?"，还要等"+missing(id).map(label).join("、"):"");
+  }
+  $("progress").textContent=historySteps.length+" / 11";
+  $("next").disabled=historySteps.length===11;
+  $("prev").disabled=!historySteps.length;
+  $("action").dataset.alert=String(Boolean(failed));
+  $("label").textContent=failed?"还不能"+label(view):view?"已完成 · "+label(view):"建图完成 · 还没启动";
+  const wait=failed?missing(view).map(label).join("、"):"";
+  $("detail").textContent=failed?"还要等待"+wait+"。"+(view==="freeSq"?"提早释放会让尚未读完的操作访问已失效的 d_square。":"先完成所需的前驱节点。"):
+    view?graph.get(view).note:"建图时已拿到设备虚拟地址，可以填进后续节点。GPU 执行分配节点后，这块空间才可以使用。";
+  const line=view?graph.get(view).line:222;
+  $("src").textContent="graphMemoryNodes.cu · L"+line;
+  $("src").href="graphMemoryNodes.cu#L"+line;
+  const a=done("in")&&!done("freeIn"),b=done("sq")&&!done("freeSq"),c=done("neg")&&!done("freeNeg");
+  $("bytes").textContent=32*(Number(a)+Number(b)+Number(c))+" MB";
+  $("owner").textContent=a?"d_input":c?"d_negSquare":"无有效分配";
+  const value=(id,live,v,has)=>{
+    $(id).textContent=!live?"不可访问":has?String(v):"尚未写入";
+    $(id).classList.toggle("live",live);
+  };
+  value("valueP",a||c,a?x:-x*x,done(a?"copy":"negate"));
+  value("valueQ",b,x*x,done("square"));
+  for(const [key,id] of [["rd1","copySq"],["rd2","negate"]]){
+    $(key).dataset.done=done(id)?"yes":"no";
+    $(key).textContent=(done(id)?"✓  已完成":"○  未完成")+"　"+label(id);
+  }
+  $("why").textContent=done("freeSq")?"Q 已释放。":!b?"Q 还没有分配。":missing("freeSq").length?
+    "仍需等待"+missing("freeSq").map(label).join("、")+"。":"两个读者均已完成，可以释放 Q。";
+  $("hs").textContent=done("copySq")?x*x:"—";
+  $("hn").textContent=done("copyNeg")?-x*x:"—";
+  draw();
+}
+$("next").onclick=()=>{const id=sequence.find(k=>!done(k)&&!missing(k).length);if(id)attempt(id)};
+$("prev").onclick=()=>preset(historySteps.slice(0,-1));
+$("reset").onclick=()=>preset([]);
+$("beforeCopy").onclick=()=>preset(sequence.slice(0,7));
+$("beforeNeg").onclick=()=>preset([...sequence.slice(0,4),"copySq"]);
+for(const [id,v] of [["v1",0.5],["v2",0.75]])$(id).onclick=()=>{
+  x=v;
+  $("v1").setAttribute("aria-pressed",String(v===0.5));$("v2").setAttribute("aria-pressed",String(v===0.75));
+  render();
+};
+new ResizeObserver(draw).observe($("map"));
+preset(sequence.slice(0,4));
+function compareModes(id, show) {
+  const choices = Array.from($(id).querySelectorAll("button"));
+  choices.forEach((b,i)=>b.onclick=()=>{
+    choices.forEach((entry,j)=>entry.setAttribute("aria-pressed",String(i===j)));
+    show(i);
+  });
+  choices[0].click();
+}
+compareModes("cases",i=>{
+  for (const [n,symbol,arrow] of [[2,"②","→"],[3,"③","←"]]) {
+    const omit=i===n-1;
+    $("edge"+n).textContent=symbol+(omit?" ×":" "+arrow);
+    $("edge"+n).dataset.omit=$("wait"+n).dataset.omit=String(omit);
+  }
+  $("wait2").textContent=i===1?"没等取负完成":"等待取负完成";
+  $("wait3").textContent=i===2?"没等辅助流收尾":"等辅助流完成释放，结束捕获";
+  $("captureResult").dataset.alert=String(i!==0);
+  $("captureCount").textContent=[
+    "捕获成功 · 11 个节点，11 条边",
+    "捕获成功 · 11 个节点，10 条边",
+    "捕获失败 · cudaErrorStreamCaptureUnjoined (904)"
+  ][i];
+  $("captureNote").textContent=[
+    "平方的回传和取负都读完后，辅助流才能释放平方。主流最后等辅助流收尾，图的依赖与手动版相同。",
+    "少了从取负到释放平方的依赖。辅助流完成自己的拷贝后就可能释放平方，而主流还可能在读。捕获成功也要核对依赖。",
+    "辅助流通过第一个事件加入了捕获，最后一项工作却没有汇合回主流。结束捕获时拿不到图。"
+  ][i];
+});
+compareModes("methods",i=>{
+  const examples=[
+    {x:0.5,steps:[[631,"主流","启动计算图"],[633,"主流","校验负平方"],[638,"CPU","等待主流完成"],[639,"CPU","调用 cudaFree"]],
+     note:"CPU 先等计算和校验全部完成，随后才释放设备地址对应的本轮分配。"},
+    {x:0.75,steps:[[649,"主流","启动计算图"],[650,"主流","校验负平方"],[653,"主流","顺序执行 cudaFreeAsync"],[654,"CPU","等待主流完成"]],
+     note:"主流中校验排在释放之前，因此 CPU 可以先提交释放，再等待这轮操作结束，检查校验标志。"},
+    {x:0.25,steps:[[663,"主流","启动计算图"],[664,"主流","校验负平方"],[667,"主流","启动释放图"],[669,"CPU","等待主流完成"]],
+     note:"释放图只有一个释放节点。它在图内没有前驱，和前一次校验的先后顺序由同一条主流保证。"}
+  ];
+  const {x:input,steps,note}=examples[i];
+  $("freeSteps").replaceChildren();
+  steps.forEach(([line,who,operation],k)=>{
+    const a=document.createElement("a"),step=document.createElement("small");
+    step.textContent=(k+1)+" · "+who+" · L"+line;
+    a.href="graphMemoryNodes.cu#L"+line;
+    a.append(step,operation);
+    $("freeSteps").append(a);
+  });
+  $("sampleValue").textContent="下标 515　"+input+" → "+input*input+" → "+(-input*input);
+  $("freeNote").textContent=note;
+});
+</script>
+</html>

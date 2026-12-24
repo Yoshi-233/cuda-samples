@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>8 张图为什么只占 64 MiB？ · graphMemoryFootprint</title>
+<style>
+:root{--ink:#163345;--dim:#496476;--accent:#006b5b;--soft:#dbefe7;--line:#c9d8d9;--bg:#f2f6f5;--warm:#934609}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.56 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1100px;margin:auto;padding:27px 22px}
+h1,h2,p{margin:0}h1{font-size:clamp(24px,4.3vw,38px);line-height:1.25;margin:5px 0 10px;letter-spacing:-.03em}h2{font-size:19px}
+a{color:var(--accent);text-underline-offset:3px;overflow-wrap:anywhere}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+small,.muted{font-size:13px;color:var(--dim)}
+code,.key,.metric{font-family:ui-monospace,Consolas,monospace;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.key{color:var(--accent);font-size:14px;font-weight:bold}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:white;border-radius:9px;color:var(--ink);padding:7px 13px}
+button:disabled{opacity:.5;cursor:default}button:hover:enabled{border-color:var(--accent)}
+button:focus-visible,a:focus-visible{outline:3px solid #bb701a;outline-offset:3px}
+#groups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:18px 0 12px}
+#groups button{text-align:left;padding:12px}
+#groups span{font-size:13px;display:block;margin-bottom:6px}#groups b{font-size:17px}
+#groups button[aria-pressed=true],#more{background:var(--accent);color:white;border-color:var(--accent)}
+.panel{background:#fff;border:1px solid var(--line);border-radius:15px;padding:21px;margin-bottom:12px}
+.split{justify-content:space-between}
+#modes{display:flex;flex-wrap:wrap;gap:5px}#modes button{padding:6px 10px;font-size:14px}
+#modes [aria-pressed=true]{color:var(--accent);background:var(--soft);border-color:var(--accent);font-weight:600}
+#path{background:#f0f5f7;border-radius:8px;padding:10px 14px;line-height:1.8;margin:13px 0 15px}
+#meter{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:5px;margin:10px 0 6px}
+.chunk{background:#e6edee;padding:6px 0;border-radius:5px;text-align:center;font:14px/1.6 ui-monospace,monospace;color:#627780}
+.chunk.on{color:white;background:var(--accent)}.chunk.retained{color:#763800;background:#fce4be}
+.metric{font-size:clamp(22px,4vw,32px);font-weight:700;line-height:1.2}
+#detail{margin-top:16px;background:#edf6f1;padding:13px;border-radius:9px}
+#detail[data-cached=true]{background:#fff5e4}
+#detail b{display:block;font-size:16px;margin-bottom:4px}
+#detail a{display:inline-block;margin-top:6px;font-size:14px}
+.stops{display:flex;gap:6px;margin:8px 0 12px;align-items:flex-end}
+.stop{flex:1;min-width:0;padding:0 0 4px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:146px;gap:1px;border-color:transparent;border-radius:6px;font-size:13px}
+.stop i{display:block;background:#96cabe;width:65%;max-width:80px;min-height:2px;border-radius:4px 4px 0 0}
+.stop small{line-height:1.55;white-space:nowrap}
+.stop[aria-pressed=true]{background:#e9f6f0;border-color:var(--accent);font-weight:700}
+.stop[aria-pressed=true] i{background:var(--accent)}
+.stop[aria-pressed=true] small{color:var(--accent)}
+footer{font-size:14px;color:var(--dim);padding:5px}footer nav{margin-top:8px}
+@media(max-width:730px){main{padding:14px}#groups{grid-template-columns:1fr 1fr}.panel{padding:14px}.chunk{font-size:12px}.stops{gap:2px}.stop,.stop small{font-size:11px}.stop i{width:80%}.metric{font-size:23px}#groups b{font-size:15px}}
+@media(max-width:500px){#groups{gap:6px}#groups button{padding:9px}#meter{gap:3px}.chunk{font-size:10px}.stop,.stop small{font-size:10px}.stop small{writing-mode:vertical-rl;line-height:1.1;min-height:32px;font-family:system-ui,sans-serif}.stop{height:164px}.panel{padding:11px}}
+</style>
+<main>
+<header><div class="key">CUDA 03　/　graphMemoryFootprint</div>
+<h1>8 张图为什么只占 64 MiB？</h1>
+<p>选一个实验，再点下方的柱子看提交顺序。每次分配都是 64 MiB。数值来自 T400 上的 CUDA 13.2 实测。</p>
+</header>
+<div id="groups" role="group" aria-label="选择实验">
+<button><span>01　单图两次分配</span><b>虚拟地址能复用吗？</b></button>
+<button><span>02　八张图 · 单流</span><b>八个地址共用显存</b></button>
+<button><span>03　七张图 · 七条流</span><b>逐条等待会怎样？</b></button>
+<button><span>04　图内只申请</span><b>释放和 trim 的区别</b></button>
+</div>
+<section class="panel">
+<div class="row split"><h2 id="name"></h2><div id="modes" role="group" aria-label="更改依赖条件"></div></div>
+<div id="path"></div>
+<div class="row split"><div><strong>FOOTPRINT</strong>　<code>UsedMemCurrent</code></div><output id="total" class="metric"></output></div>
+<div id="meter" aria-hidden="true"></div>
+<p class="muted" id="legend"></p>
+<div id="detail" aria-live="polite"><b id="title"></b><p id="reason"></p><a id="source"></a></div>
+</section>
+<section class="panel">
+<div class="row split"><h2>逐步看读数 <small>单位 MiB</small></h2><small id="counter"></small></div>
+<div id="stops" class="stops" role="group" aria-label="选择观察点"></div>
+<div class="row split"><div class="row"><button id="start">开头</button><button id="less">上一步</button><button id="more">下一步</button></div><small id="context"></small></div>
+</section>
+<footer>
+<p>每格代表 64 MiB 的统计量，未跟踪具体物理页。运行中的读数取自提交之后的主机查询，不能据此推断每个核函数准确的起止时刻。对照组使用临时副本，页面本身不调用 CUDA。</p>
+<nav class="row"><a href="graphMemoryFootprint.cu#L429">main</a><a href="graphMemoryFootprint.cu#L42">查询代码</a><a href="../../../notes/knowledge.md#八张图究竟占多少显存">课堂笔记</a><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html#physical-memory-footprint">NVIDIA 文档</a></nav>
+</footer>
+</main>
+<script>
+"use strict";
+const $=s=>document.getElementById(s);
+const controls=[
+  ["A 和 B 的有效期",["先释放 A","先分配 B"]],
+  ["同一条流 · 启动九次",[]],
+  ["七条流 · 七次提交",["连续提交","每次提交后同步"]],
+  ["计算完成和空间归还",[]]
+];
+const state={group:1,mode:0,pos:9};
+function experiment(which,alt){
+  const data=[];
+  function add(tick,title,mib,note,line,cached=false){data.push({tick,title,mib,note,line,cached})}
+  let path;
+  if(which===0){
+    path=alt?"分配 A → 分配 B → 释放 A → 释放 B":"分配 A → 释放 A → 分配 B → 释放 B";
+    add("建图","CPU 已取得两个设备地址",0,alt?"对照组把 B 的分配放在释放 A 之前。这次 d_a 与 d_b 不同。":"B 的分配依赖 A 的释放。还没启动图，主机就能比较指针，这次 d_a 和 d_b 相等。",94);
+    add("同步","图执行完毕，两个分配均已结束",alt?128:64,alt?"A、B 曾经同时有效，运行中要有两份空间。同步后本次仍保留了两份映射。":"A 和 B 有明确的先后顺序。这次两者轮流使用一份空间。同步后映射仍然保留。",127,true);
+    add("销毁","对照查询 · 已销毁可执行图和流",alt?128:64,"此时没有活跃的数组，驱动仍可能保留物理内存用于后续图分配。",130,true);
+    add("清理","收回空闲图内存",0,"本次 trim 后图内存读数归零，设备的其他开销另计。",422);
+  }else if(which===1){
+    path="同一条流　G0 → G0 → G1 → … → G7。每张图都执行分配 → clockBlock → 释放。";
+    add("建图","八张图都已实例化",0,"本例还没有上传或启动图。八个不同的设备虚拟地址已经确定，图内存读数仍是零。",234);
+    add("G0","第一次提交 G0",64,"当前流第一次为图的分配准备了 64 MiB。",239);
+    add("重放","同一条流再次提交 G0",64,"上一次的释放先于这一次的分配，所需空间没有增加。",245);
+    for(let g=1;g<=7;g++)add("G"+g,"提交 G"+g+" · 第 "+(g+2)+" 次启动",64,"G"+g+" 与 G"+(g-1)+" 的虚拟地址不同。同一条流保证先前的图已释放数组，驱动可以复用物理内存。",257);
+    add("清理","同步、销毁并清理",0,"原例在销毁之后调用 cleanupMemory。补充实验中销毁后仍为 64 MiB，trim 后才降到零。",462);
+  }else if(which===2){
+    path=alt?"S1 提交 G1 → 等 S1 完成 → S2 提交 G2 → 等 S2 完成 → … → 等 S7 完成":"G1 到 G7 各自提交到 S1 到 S7。原例的启动循环从 1 开始，跳过了 G0。";
+    add("建图","八张图和八条流都已创建",0,"共创建 8 组资源。本段实际发起 7 次图执行。",316);
+    for(let g=1;g<=7;g++)add("G"+g,"S"+g+" 提交 G"+g+(alt?" 并同步":""),alt?64:g*64,
+      g===1?"第一张实际启动的图使用了 64 MiB。":alt?"这次提交前，上一张图已经完成并释放了分配。虽然换了流，本次仍复用先前的空间。":"本次又增加了 64 MiB。各流没有先后依赖，CUDA 需要防止生存期重叠的分配共用物理页。换设备或提交节奏时数值可能不同。",322);
+    add("清理","逐流同步、销毁并清理",0,"全部完成之后调用 trim，当前读数降到零。",466);
+  }else{
+    path="同一条流　G0 → G1 → … → G7。每张图只有分配节点。八份分配一直有效到主机逐个释放。";
+    add("建图","创建八张只分配的图",0,"没有添加释放节点。每张图的设备指针都保存到 dPtrs，交给图外使用。",370);
+    for(let g=0;g<8;g++)add("G"+g,"提交 G"+g,64*(g+1),"已有 "+(g+1)+" 个分配请求。前面图的分配不会随图执行结束自动释放。",381);
+    add("清理①","流已同步，第一次 trim",512,"八个数组仍可被后续合法操作访问。trim 不能收回这些仍然有效的分配。",391);
+    add("释放","八次 cudaFree 后",512,"八个旧指针都不能再访问。本次图内存的物理映射仍保留了 512 MiB，已可供复用。",399,true);
+    add("清理②","第二次 trim",0,"此时八个分配都已释放，可执行图还在。驱动收回空闲图内存，读数降为 0 MiB。",406);
+  }
+  return {data,path};
+}
+function render(){
+  const {group,mode,pos}=state;
+  const {data,path}=experiment(group,mode);
+  const point=data[pos];
+  $("name").textContent=controls[group][0];
+  $("path").textContent=path;
+  $("context").textContent=mode?"临时副本对照":"原例与补充查询";
+  $("total").textContent=point.mib+" MiB";
+  $("title").textContent=point.title;
+  $("reason").textContent=point.note;
+  $("detail").dataset.cached=String(point.cached);
+  $("legend").textContent=point.cached?"每格 64 MiB。橙色表示此时数组已释放，图内存读数尚未下降。":"每格 64 MiB。实色格数表示当前图内存查询值。";
+  $("source").href="graphMemoryFootprint.cu#L"+point.line;
+  $("source").textContent=(mode?"对照原例":"对应源码")+" · L"+point.line;
+  $("counter").textContent=(pos+1)+" / "+data.length+"　·　"+(point.mib*1048576).toLocaleString("en-US")+" 字节";
+  $("more").disabled=pos===data.length-1;
+  $("less").disabled=$("start").disabled=pos===0;
+  $("meter").replaceChildren();
+  for(let i=0;i<8;i++){
+    const el=document.createElement("div"),on=i*64<point.mib;
+    el.className="chunk"+(on?(point.cached?" retained":" on"):"");
+    el.textContent=on?"64":"–";
+    $("meter").append(el);
+  }
+  for(const [id,chosen] of [["groups",group],["modes",mode],["stops",pos]]){
+    [...$(id).children].forEach((el,i)=>el.setAttribute("aria-pressed",String(chosen===i)));
+  }
+}
+function go(pos){state.pos=pos;render()}
+function choose(group,mode,pos){
+  Object.assign(state,{group,mode,pos});
+  $("modes").replaceChildren();
+  controls[group][1].forEach((value,i)=>{
+    const b=document.createElement("button");b.textContent=value;
+    b.onclick=()=>{choose(group,i,state.pos);$("modes").children[i].focus({preventScroll:true})};
+    $("modes").append(b);
+  });
+  const {data}=experiment(group,mode);
+  $("stops").replaceChildren();
+  data.forEach(({tick,title,mib},idx)=>{
+    const b=document.createElement("button"),bar=document.createElement("i"),label=document.createElement("small");
+    b.className="stop";b.textContent=mib;b.title=title+" · "+mib+" MiB";
+    b.setAttribute("aria-label",b.title);b.onclick=()=>go(idx);
+    bar.style.height=(mib/512*94)+"px";label.textContent=tick;
+    b.append(bar,label);$("stops").append(b);
+  });
+  render();
+}
+[...$("groups").children].forEach((b,i)=>b.onclick=()=>choose(i,0,[1,9,7,10][i]));
+$("less").onclick=()=>go(state.pos-1);
+$("more").onclick=()=>go(state.pos+1);
+$("start").onclick=()=>go(0);
+choose(1,0,9);
+</script>
+</html>
