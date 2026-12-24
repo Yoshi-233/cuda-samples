@@ -1563,6 +1563,50 @@ A 的组长是 lane 1，lane 6 在 A 内始终排第 4，rank 为 3。A 先申�
 
 </details>
 
+## 自己的拷贝完成了为什么还要等全块
+
+在[单阶段核函数](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L441)中，线程 (3, 2) 已经从 `pipe.consumer_wait()` 返回。固定块 (1, 1)、第一轮、k = 5，下一次乘法读取的两个共享内存元素分别由谁搬入？如果删掉第二个 `__syncthreads()`，哪次写入会影响这一轮的读取？
+
+<details>
+<summary>分别检查读之前与覆盖之前的条件</summary>
+
+当前线程搬的是 As[2][3] 和 Bs[2][3]。乘法需要的 As[2][5] 由线程 (5, 2) 搬入，Bs[5][3] 由线程 (3, 5) 搬入。第一次块同步让全块都完成各自的等待后再计算。第二次块同步保证慢线程读完本轮数据后，快线程才能让下一轮的拷贝覆盖同一格。[拖动 k 检查来源](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html) · [三种等待](knowledge.md#交给流水线与交给全块的等待)
+
+</details>
+
+## 四个槽为什么还要等读完
+
+[4 号核函数](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L532)中，假设一共 5 段。把预取上界改为严格小于之后，外层 i = 1 时先写哪个槽、再读哪个槽？刚才 i = 0 的慢线程可能还在读哪个槽？
+
+<details>
+<summary>对照 i、iStage 和上一轮读槽</summary>
+
+首轮预取段 0～3。进入 i = 1 时 iStage = 4，所以先向槽 0 提交段 4，再从槽 1 读段 1。虽然这一轮的读写槽不同，慢线程可能仍在读上一轮的槽 0。当前例子的线程级 consumer_release 不会等待其他 warp，所以复用前需要全块完成读取。[五段演示](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html#stages) · [为什么还要同步](knowledge.md#改预取上界后为什么还要同步)
+
+</details>
+
+## 没搬数据的线程能算哪一列
+
+[切换到 x = 11](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html#roles)。固定 Block (1, 1)、线程 (11, 2)、第 0 段、k = 5，A 是 32 × 80，B 是 80 × 48。这个线程在 7 号里是否搬数据？它要写哪个 C？7 号和 3 号各由谁提供这次乘法的两个数？
+
+<details>
+<summary>先算 t4x，再把 k 分别代入两张小表</summary>
+
+t4x = 44，超出表宽 16，所以跳过搬运。它写 C[18][27]，下标 891。乘法读取 As[2][5] 和 Bs[5][11]。7 号分别由 (1, 2) 和 (2, 5) 填入，正确的 B 源地址应为 B[5][27]，原版误读了 B[35][11]。3 号在槽 0 中分别由 (5, 16) 和 (11, 17) 填入。[线程分工](knowledge.md#一次搬四个数由谁负责) · [地址对照](knowledge.md#为什么默认通过换成带列标记的数据只得到-26)
+
+</details>
+
+## 第五段什么时候允许写回槽零
+
+在 [3 号核函数](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L656)中，第 0～3 段都已提交，线程 (3, 2) 已读完第 0 段，但另一个消费者还没读完。生产者现在能把段 4 写入槽 0 吗？为什么与 4 号不同？
+
+<details>
+<summary>找出这次 acquire 要等的 release</summary>
+
+还不能写。3 号在块内共享流水线状态，256 个消费者都释放槽 0 之后生产者才能复用它。4 号每个线程各有一条流水线，无法通过该线程自己的释放操作获知其他线程是否还在读。[四个槽和第九个 warp](knowledge.md#额外的一个-warp-怎样填满两张表)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

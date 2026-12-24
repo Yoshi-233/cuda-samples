@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>矩阵乘法 · 谁把数据搬进了共享内存？</title>
+<style>
+:root{--bg:#f3f6f5;--ink:#183448;--dim:#4c6270;--green:#006353;--orange:#9d3d06;--blue:#2351af;--faint:#d4e0df}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg);font-variant-numeric:tabular-nums}
+main{max-width:1040px;margin:auto;padding:22px 18px}h1,h2,p{margin:0}h1{font-size:clamp(22px,4vw,34px);margin:4px 0 6px}h2{font-size:17px;margin-bottom:7px}
+a,.tag{color:var(--green);text-underline-offset:3px}.tag,small,footer{font-size:13px}.tag{font-weight:750;letter-spacing:.04em}
+small,footer{color:var(--dim)}code{font-size:14px;overflow-wrap:anywhere}
+section,article{border:1px solid var(--faint);border-radius:14px;padding:15px;background:white;margin-top:12px;min-width:0}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:9px 16px}.apart{justify-content:space-between}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:8px 18px;margin:9px 0}
+label{display:flex;align-items:center;gap:7px;font-size:14px}
+label b{width:26px;text-align:right}input{accent-color:var(--green);flex:1;min-width:50px}
+button{font:inherit;font-size:13px;background:white;color:var(--ink);border-radius:8px;padding:5px 10px;border:1px solid #a4bcbd;cursor:pointer}
+button:disabled{opacity:.55;cursor:default}button:hover{background:#e9f8f4}button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}.cols article{display:grid;grid-template-columns:minmax(135px,202px) 1fr;gap:9px;align-items:center}
+svg{width:100%;height:auto;display:block;max-width:250px;margin:auto}
+.own{color:var(--blue)}.picked{color:var(--orange)}.stripe{color:var(--green)}
+.big{font-weight:700;font-size:17px}.metric{padding:8px 0;line-height:1.65}.metric b{display:block}
+#result{padding:8px 11px;background:#eff5ff;border-left:4px solid var(--blue);font-weight:bold}
+#equation{color:var(--orange);margin:2px 0 8px;font-size:16px;font-weight:bold}
+ol{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;list-style:none;padding:0;margin:9px 0}
+li{padding:10px;border-radius:9px;background:var(--bg)}li a{font-weight:700;display:block;margin-bottom:4px}li span{font-size:14px}
+footer{padding:13px 3px}footer p{margin-bottom:6px}
+@media(max-width:850px){.cols article{grid-template-columns:1fr}ol{grid-template-columns:1fr 1fr}h2,.big{font-size:16px}}
+@media(max-width:600px){main{padding:12px 9px}section,article{padding:11px}.controls{grid-template-columns:1fr}.cols{gap:7px}.cols article{padding:8px}.big,h2{font-size:14px}article{font-size:13px}article code{font-size:12px}ol{grid-template-columns:1fr}button{padding:4px 7px}}
+#stages{scroll-margin-top:12px}
+#stages h2{font-size:clamp(21px,3vw,28px);margin:3px 0 6px}
+#stages .switches{margin:12px 0}
+#stages select{font:inherit;color:inherit;padding:5px 8px;border:1px solid #aac3c8;background:white;border-radius:8px;max-width:100%}
+#stages label{max-width:100%;flex-wrap:wrap}
+#stages .slide{display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin:12px 0}
+#stages .slide label{flex:1 1 200px}
+#stages .slide output{font-weight:700;min-width:54px}
+#stages .matrix{padding:9px 11px;border-left:4px solid var(--blue);background:#f0f5ff;color:#1b3f7a}
+#stages .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#stages article{padding:12px;margin:10px 0 0;background:#f9fbfa}
+#stages h3{font-size:17px;margin:0 0 6px}
+#stages #raw h3{color:var(--orange)}#stages #fixed h3{color:var(--green)}
+.track{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:10px 0 8px}
+.track div{display:flex;flex-direction:column;align-items:center;padding:8px 0;border:1px solid #c3d6db;border-radius:8px;background:white}
+.track .use{border:2px solid var(--green);padding:7px 0;background:#d9f3e8;color:#094d40}
+.track .over{border-color:#a23e0d;color:#892e02;background:#ffead6}
+.track strong{font-size:14px}
+.traceText{font-size:14px;min-height:42px}
+#stages .outcome{font-size:14px;margin-top:9px;padding-top:8px;border-top:1px solid var(--faint)}
+#stages .verdict{font-weight:bold;font-size:16px;margin:5px 0 0}
+#stages .foot{margin-top:12px}#stages nav{margin-top:10px}
+@media(max-width:780px){#stages .pair{grid-template-columns:1fr}#stages article{margin-top:2px}#stages .traceText{min-height:auto}#stages .matrix{margin-bottom:10px}}
+@media(max-width:480px){#stages article{padding:9px}.track strong,.track small{font-size:12px}}
+#roles{scroll-margin-top:12px}
+#roles h2{font-size:clamp(21px,3vw,28px);margin:3px 0 7px}
+#roles h3{font-size:17px;margin:0 0 6px}
+#roles .keys,#roles nav,#roleTip{margin-top:10px;font-size:14px}
+#roles .keys b:first-child{color:var(--blue)}
+#roles .formula{background:#eff5ff;border-left:4px solid var(--blue);padding:9px 12px;margin-top:10px;overflow-wrap:anywhere}
+#roles .correct{color:var(--green);border-color:var(--green);background:#e5f8ef}
+#roles .wrong{color:var(--orange);border-color:var(--orange);background:#fff2e6}
+#roles .formula code{display:block;line-height:1.7}
+.rolePair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}
+.rolePair article{background:#fafcfc}
+.rolePair svg{max-width:274px}
+#roles .own{margin-top:6px}
+#termStrip{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:4px;margin:8px 0}
+#termStrip button{padding:4px 0;font-size:12px}
+#termStrip strong{display:block;font-size:16px}
+#termStrip .one{background:#def6ec;color:var(--green)}
+#termStrip button[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--blue);border-color:var(--blue)}
+#termStrip button:focus-visible{outline-offset:0}
+@media(max-width:730px){.rolePair{grid-template-columns:1fr}#termStrip{grid-template-columns:repeat(8,minmax(0,1fr))}#roles .controls{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<header id="single">
+<div class="tag">CUDA 03　/　globalToShmemAsyncCopy　/　第一讲　6 号与 5 号</div>
+<h1>算一个 C 元素，谁把 A、B 搬进来？</h1>
+<p>固定 Block (1, 1)，矩阵宽高均为 1280，块边长 16。拖动 k 看本次乘法读哪两个格子，再换一轮看相同格子装入哪些新数据。下标从 0 开始。</p>
+<nav class="row"><a href="#stages">第二讲 · 看四个槽怎样轮换 ↓</a><a href="#roles">第三讲 · 谁搬谁算 ↓</a></nav>
+</header>
+<section>
+<div class="row apart"><h2>选一个线程和一次乘加</h2>
+<div class="row"><button id="reset">课堂例子</button><button id="next">下一轮</button><button id="last">最后一次乘加</button></div></div>
+<div class="controls">
+<label>线程 x <input id="x" type="range" min="0" max="15" value="3"><b id="vx"></b></label>
+<label>线程 y <input id="y" type="range" min="0" max="15" value="2"><b id="vy"></b></label>
+<label>轮次 t <input id="t" type="range" min="0" max="79" value="0"><b id="vt"></b></label>
+<label>块内 k <input id="k" type="range" min="0" max="15" value="5"><b id="vk"></b></label>
+</div>
+<p id="result" aria-live="polite"></p>
+</section>
+<div class="row" style="margin-top:12px">
+<b class="own">蓝框　自己搬入</b><b class="stripe">浅绿　整轮要读</b><b class="picked">橙色　本次取用</b><small>粗线分隔 warp，每两行组成一个 warp</small>
+</div>
+<div class="cols">
+<article>
+<svg id="As" viewBox="0 0 180 180" role="img" aria-label="A 的共享内存小表"></svg>
+<div><h2>As · 取一行</h2>
+<div class="metric own"><b id="aCell"></b><code id="aOwn"></code></div>
+<div class="metric picked"><b id="aRead"></b><code id="aSource"></code></div>
+<p id="aWho"></p></div>
+</article>
+<article>
+<svg id="Bs" viewBox="0 0 180 180" role="img" aria-label="B 的共享内存小表"></svg>
+<div><h2>Bs · 取一列</h2>
+<div class="metric own"><b id="bCell"></b><code id="bOwn"></code></div>
+<div class="metric picked"><b id="bRead"></b><code id="bSource"></code></div>
+<p id="bWho"></p></div>
+</article>
+</div>
+<section>
+<h2>这一项累加到哪里？</h2>
+<p id="equation"></p><p id="sum"></p>
+<small>用 JavaScript 的 Math.fround 模拟逐项 FP32 累加。原例 A 全为 1.0f，B 全为 2.10f，所有输出的数学参考值均为 2688。</small>
+</section>
+<section>
+<h2>从 6 号的两条赋值到 5 号的单阶段流水线</h2>
+<p>两个版本都用上面两张小表。<a href="globalToShmemAsyncCopy.cu#L754">6 号</a>直接赋值，<a href="globalToShmemAsyncCopy.cu#L419">5 号</a>按以下顺序执行。</p>
+<ol>
+<li><a href="globalToShmemAsyncCopy.cu#L429">1　发起并提交</a><span>各线程分别搬 A、B 的一个 float，两次拷贝作为同一批次提交。</span></li>
+<li><a href="globalToShmemAsyncCopy.cu#L441">2　等本线程的拷贝</a><span id="wait"></span></li>
+<li><a href="globalToShmemAsyncCopy.cu#L445">3　全块到齐再读</a><span id="block"></span></li>
+<li><a href="globalToShmemAsyncCopy.cu#L462">4　全块读完再覆盖</a><span id="reuse"></span></li>
+</ol>
+<p>只有一对 As、Bs。提交后紧接着等待，这里还没有提前搬下一轮的数据。</p>
+</section>
+<footer>
+<p>T400 实测 5、6 号均通过。CUDA 13.2 面向 compute_75 编译时两者都使用普通加载和存储，面向 compute_80 时 5 号才出现 cp.async。后者仅作编译对照。</p>
+<nav class="row"><a href="globalToShmemAsyncCopy.cu#L943">启动配置</a><a href="globalToShmemAsyncCopy.cu#L454">共享内存取值</a><a href="globalToShmemAsyncCopy.cu#L470">写回 C</a><a href="../../../notes/knowledge.md#谁在等共享内存里的数据">复习笔记</a></nav>
+</footer>
+<section id="stages" aria-labelledby="multiTitle">
+<div class="tag">CUDA 03　/　第二讲　4 号 · MatrixMulAsyncCopyMultiStage</div>
+<h2 id="multiTitle">四个槽，什么时候能再写第 0 槽？</h2>
+<p>把点积沿 K 方向每 16 项分成一段。每个槽保存一对 16 × 16 的 A、B 小表。看第一轮的提交顺序，再点“下一轮”看哪一槽被重新使用。</p>
+<div class="row apart switches">
+<label>点积分段数
+<select id="count" aria-label="点积分段数">
+<option>4</option><option selected>5</option><option>6</option><option>9</option><option>80</option>
+</select></label>
+<label>每段的输入
+<select id="values">
+<option value="A">A 逐段加 1，B 全为 1</option>
+<option value="B">B 逐段加 1，A 全为 1</option>
+<option value="ones">A、B 全为 1</option>
+</select></label>
+<button id="demo" type="button">还原 5 段例子</button>
+</div>
+<div class="slide">
+<button type="button" id="back">上一轮</button>
+<label>计算轮次 i <input id="round" type="range" min="0" max="4" value="0"><output id="current" for="round"></output></label>
+<button type="button" id="forward">下一轮</button><button type="button" id="finish">看最后一轮</button>
+</div>
+<p class="matrix" id="matrix"></p>
+<div class="pair" aria-live="polite">
+<article id="raw"><h3>原版 · 包含右端点 ≤</h3><div class="output"></div></article>
+<article id="fixed"><h3>修复版 · 排除右端点 &lt; 并保护复用</h3><div class="output"></div></article>
+</div>
+<p class="foot" id="takeaway"></p>
+<p class="foot" id="safe"></p>
+<small>框中显示完成本轮提交后各槽最后收到的段号。高亮的槽是当前计算读取的位置。原版按 T400 的同步回退路径推演。段号和槽号从 0 算起，已用过的槽在重写前仍显示旧内容。每次只展示一轮，没有按时间比例模拟硬件执行。</small>
+<nav class="row"><a href="globalToShmemAsyncCopy.cu#L524">计算计数器</a><a href="globalToShmemAsyncCopy.cu#L532">预取上界</a><a href="globalToShmemAsyncCopy.cu#L559">读槽位置</a><a href="globalToShmemAsyncCopy.cu#L571">释放阶段</a><a href="../../../notes/knowledge.md#四个槽能提前搬几段">复习与实测</a><a href="https://github.com/NVIDIA/cuda-samples/pull/503/files">修复差异</a><a href="#roles">第三讲 · 谁搬谁算</a><a href="#single">回到第一讲</a></nav>
+</section>
+<section id="roles" aria-labelledby="rolesTitle">
+<div class="tag">CUDA 03　/　第三讲　7、1、0、2 号与 3 号</div>
+<h2 id="rolesTitle">算同一项乘法，换谁来搬？</h2>
+<p>固定 A 为 32 × 80，B 为 80 × 48，Block (1, 1)，线程 y = 2。图中每格代表一个线程，横轴 x，纵轴 y，每两行是一个 warp。下标从 0 开始。</p>
+<div class="controls">
+<label>线程 x <input type="range" id="roleX" min="0" max="15" value="3"><b id="vRoleX"></b></label>
+<label>段号 t <input type="range" id="roleT" min="0" max="4" value="0"><b id="vRoleT"></b></label>
+<label>段内 k <input type="range" id="roleK" min="0" max="15" value="5"><b id="vRoleK"></b></label>
+<div class="row"><button id="roleReset" type="button">还原课堂例子</button><button id="roleOther" type="button">看 x = 11</button></div>
+</div>
+<p class="formula" id="roleFormula" aria-live="polite"></p>
+<p class="keys"><b>蓝框</b> 计算线程　<span class="stripe">绿色底</span> 参与搬运　<b class="picked">A、B</b> 本次乘法的数据由这两个线程提供</p>
+<div class="rolePair">
+<article>
+<h3>每行 4 人兼任搬运</h3>
+<div class="row apart"><small>7、1、0、2 号</small><small>64 人搬 · 256 人算</small></div>
+<svg id="wideMap" viewBox="0 0 216 218" role="img" aria-label="16 行线程中每行前四个兼任搬运"></svg>
+<p id="wideA"></p><p id="wideB"></p><p class="own" id="wideOwn"></p>
+</article>
+<article>
+<h3>多一个 warp 专门搬运</h3>
+<div class="row apart"><small>3 号</small><small>32 人搬 · 另外 256 人算</small></div>
+<svg id="warpMap" viewBox="0 0 216 218" role="img" aria-label="18 行线程中最后两行只负责搬运"></svg>
+<p id="warpA"></p><p id="warpB"></p><p class="own" id="warpOwn"></p>
+</article>
+</div>
+<p class="keys">两边每段都搬 2 KiB。左边每人从 A、B 各搬 4 个 float。右边每人按列搬 8 行，每行从 A、B 各搬 1 个 float。图中的 A、B 可能重合。</p>
+<article>
+<h3>沿 7 号的 B 地址查错</h3>
+<p>A 全为 1。B 只有第 16～31 列为 1，其余为 0。当前输出列在这条亮带里，正确的 80 次乘法都应得到 1。</p>
+<div class="rolePair">
+<div class="formula correct"><strong>按 B 的行宽寻址</strong><code id="rightB"></code></div>
+<div class="formula wrong"><strong>原版沿用了 A 的偏移和行宽</strong><code id="wrongB"></code></div>
+</div>
+<p id="roleTip"></p>
+<div id="termStrip" aria-label="原版的 16 项乘积，点击选择 k"></div>
+<p id="roleTotal"></p>
+<small>格子上方为 k，下方为原版乘积，蓝框为当前项。这个对照只改 B 的读地址。0 号还涉及第二讲的槽位覆盖，图中没有混入那个问题。</small>
+</article>
+<nav class="row"><a href="globalToShmemAsyncCopy.cu#L832">7 号四元素搬运</a><a href="globalToShmemAsyncCopy.cu#L247">1 号单阶段</a><a href="globalToShmemAsyncCopy.cu#L148">0 号多阶段</a><a href="globalToShmemAsyncCopy.cu#L354">2 号屏障</a><a href="globalToShmemAsyncCopy.cu#L636">3 号分工</a><a href="../../../notes/knowledge.md#一次搬四个数由谁负责">复习与实测</a><a href="#stages">上一讲</a></nav>
+</section>
+</main>
+<script>
+const get=id=>document.getElementById(id);
+const put=(id,str)=>{get(id).textContent=str};
+const axes=['x','y','t','k'];
+const sums=[0];
+for(let i=1;i<=1280;i++) sums.push(Math.fround(sums[i-1]+Math.fround(2.1)));
+function tile(id,horizontal,x,y,k){
+  const rect=(x,y,w,h,color,attr='')=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${color}" ${attr}/>`;
+  const label=(x,y,v)=>`<text x="${x}" y="${y}" font-size="6.8" text-anchor="middle" fill="#294357">${v}</text>`;
+  let s=rect(16,16,160,160,'#f2f6f5');
+  s+=horizontal?rect(16,16+y*10,160,10,'#ace3d3'):rect(16+x*10,16,10,160,'#ace3d3');
+  for(let i=0;i<=16;i++){
+    const a=16+i*10;
+    s+=`<path d="M${a} 16V176" stroke="#bcd0d0" stroke-width=".55"/><path d="M16 ${a}H176" stroke="${i%2?'#c2d0d0':'#889fac'}" stroke-width="${i%2 ? .55 : .95}"/>`;
+    if(i<16)s+=label(a+5,11,i)+label(8,a+7,i);
+  }
+  s+=rect(17+(horizontal?k:x)*10,17+(horizontal?y:k)*10,8,8,'#c4510b');
+  s+=rect(16.6+x*10,16.6+y*10,8.8,8.8,'none','stroke="#174bb2" stroke-width="1.6"');
+  get(id).innerHTML=s;
+}
+function update(){
+  const [x,y,t,k]=axes.map(id=>{const v=Number(get(id).value);put('v'+id,v);return v});
+  const row=16+y,col=16+x,base=16*t,j=base+k;
+  const loc=(r,c)=>r*1280+c;
+  const coord=(x,y)=>`(${x}, ${y})`;
+  const warp=(x,y)=>Math.floor((16*y+x)/32);
+  const who=(a,b)=>`由${a===x&&b===y?'当前线程':'线程'} ${coord(a,b)} 搬入，属于 warp ${warp(a,b)}。`;
+  const src=(name,r,c)=>`${name}[${r}][${c}] = ${name}[${loc(r,c)}]`;
+  put('result',`线程 ${coord(x,y)} · warp ${warp(x,y)} · lane ${(16*y+x)%32}　→　${src('C',row,col)}`);
+  tile('As',true,x,y,k);tile('Bs',false,x,y,k);
+  put('aCell',`As[${y}][${x}] ←`);put('aOwn',src('A',row,base+x));
+  put('bCell',`Bs[${y}][${x}] ←`);put('bOwn',src('B',base+y,col));
+  put('aRead',`As[${y}][${k}] ←`);put('aSource',src('A',row,j));put('aWho',who(k,y));
+  put('bRead',`Bs[${k}][${x}] ←`);put('bSource',src('B',j,col));put('bWho',who(x,k));
+  put('equation',`Csub += As[${y}][${k}] × Bs[${k}][${x}]　→　A[${row}][${j}] × B[${j}][${col}]`);
+  put('sum',`点积下标 16 × ${t} + ${k} = ${j}。累计到第 ${j+1} 项，数学值为 ${((j+1)*2.1).toFixed(1)}，FP32 约为 ${sums[j+1].toFixed(6)}。`);
+  put('wait',`consumer_wait() 等本线程提交的 As[${y}][${x}] 和 Bs[${y}][${x}] 就绪。`);
+  put('block',`全块 256 个线程在此同步。k = ${k} 时要读 ${coord(k,y)} 和 ${coord(x,k)} 搬的值。`);
+  put('reuse',t===79?'最后一轮也执行块同步，然后每个线程写回自己的一个 C 元素。':`第 ${t} 轮的 16 项都用完后，全块同步，再用原来的格子装第 ${t+1} 轮。`);
+  get('next').disabled=t===79;
+}
+axes.forEach(id=>get(id).oninput=update);
+get('next').onclick=()=>{get('t').stepUp();update()};
+get('last').onclick=()=>{get('t').value=79;get('k').value=15;update()};
+get('reset').onclick=()=>{axes.forEach((id,i)=>get(id).value=[3,2,0,5][i]);update()};
+update();
+// 单个输出沿 K 方向累加，每段含 16 次乘加。只跟踪有效的拷贝提交。
+function pipelineExample(){
+  const n=Number(get('count').value), mode=get('values').value;
+  get('round').max=n-1;
+  const i=Number(get('round').value), j=i%4;
+  get('forward').disabled=get('finish').disabled=i===n-1;
+  get('back').disabled=i===0;
+  put('current',`${i} / ${n-1}`);
+  put('matrix',`A 为 32 × ${n*16}，B 为 ${n*16} × 48。线程 (3, 2) 仍在块 (1, 1)，计算 C[18][19]。本轮要读第 ${i} 段，内积下标 ${16*i}～${16*i+15}，槽号 ${i} % 4 = ${j}。`);
+  const value=(tile,which)=>mode===which?tile+1:1;
+  const term=q=>16*value(q,'A')*value(q,'B');
+  const ref=Array.from({length:n},(_,t)=>term(t)).reduce((a,b)=>a+b);
+  function view(id,span){
+    const slots=[null,null,null,null], steps=[];
+    let issued=0,sum=0;
+    for (let r=0;r<n;r++){
+      const copies=[];
+      while (issued<n&&issued<r+span){
+        slots[issued%4]=issued;
+        copies.push(issued);
+        issued++;
+      }
+      const used=slots[r%4];
+      sum+=term(used);
+      steps.push({slots:slots.slice(),copies,used,sum});
+    }
+    const now=steps[i], s=now.used, wrong=s!==i;
+    const line=now.copies.map(t=>`段 ${t} → 槽 ${t%4}`).join('，')||'后续段已全部提交，本轮只消费';
+    const cells=now.slots.map((q,slot)=>{
+      const mark=slot!==j?'':wrong?'use over':'use';
+      return `<div class="${mark}"><small>槽 ${slot}</small><strong>段 ${q}</strong><small>${slot===j?(wrong?'读错段':'正在读'):'　'}</small></div>`;
+    }).join('');
+    const history=steps.map(step=>step.used);
+    const order=n<=9?history.join(' → '):[...history.slice(0,5),'…',...history.slice(-5)].join(' → ');
+    get(id).querySelector('.output').innerHTML=`
+      <p class="traceText">本轮提交　${line}</p>
+      <div class="track">${cells}</div>
+      <p class="${wrong?'picked':'stripe'}"><b>读到第 ${s} 段</b>　16 × ${value(s,'A')} × ${value(s,'B')} = ${term(s)}</p>
+      <p>本轮结束　Csub = <b>${now.sum}</b></p>
+      <div class="outcome">全程读段顺序<br><span>${order}</span>
+      <p class="verdict">最终值 ${sum}　参考值 ${ref}</p></div>`;
+    return now;
+  }
+  const original=view('raw',5);
+  view('fixed',4);
+  put('takeaway',n===4?'只有 4 段，第 5 个候选被 aStage <= aEnd 挡住，因此不会发生覆盖。':
+    (original.used!==i?`原版还没读段 ${i}，段 ${i+4} 就写到了同一槽。`:'现在进入收尾阶段，原版这一轮能读到正确的段，先前漏掉的贡献仍未补回。')+
+    (mode==='ones'?'两套输入都相同，取错段也能算出相同结果。切换为逐段加 1 可以看见误差。':''));
+  put('safe',i+4<n?`修复版算完段 ${i} 后，全块先同步，下一轮才能把段 ${i+4} 放进槽 ${j}。`:
+    '修复版不会再写入新段，剩下各轮只等数据就绪并计算，不需要再为重写槽位增加一次同步。');
+}
+get('count').onchange=()=>{get('round').value=0;pipelineExample()};
+get('values').onchange=get('round').oninput=pipelineExample;
+get('forward').onclick=()=>{get('round').stepUp();pipelineExample()};
+get('back').onclick=()=>{get('round').stepDown();pipelineExample()};
+get('finish').onclick=()=>{get('round').value=get('round').max;pipelineExample()};
+get('demo').onclick=()=>{get('values').value='A';get('count').value='5';get('round').value=0;pipelineExample()};
+pipelineExample();
+
+// 图里画线程坐标。数据格子的位置另由 As[y][k]、Bs[k][x] 决定。
+function drawRoles(id,rows,x,srcA,srcB){
+  const label=(cx,cy,s,color='#426070')=>`<text x="${cx}" y="${cy}" text-anchor="middle" font-size="7.5" fill="${color}">${s}</text>`;
+  const rect=(i,j,w,h,color,attr='')=>`<rect x="${22+10*i}" y="${18+10*j}" width="${10*w}" height="${10*h}" fill="${color}" ${attr}/>`;
+  let s=label(11,14,'y')+label(192,14,'x');
+  for(let i=0;i<16;i++) s+=label(27+10*i,13,i);
+  for(let y=0;y<rows;y++){
+    s+=label(12,25.5+10*y,y);
+    if(y%2===0) s+=label(198,31+10*y,'W'+y/2);
+    for(let i=0;i<16;i++){
+      const moves=rows===16?i<4:y>=16;
+      const a=i===srcA[0]&&y===srcA[1],b=i===srcB[0]&&y===srcB[1];
+      s+=rect(i,y,1,1,a||b?'#9d3d06':moves?'#b1e6ce':'#edf2f6','stroke="white" stroke-width=".65"');
+      if(a||b) s+=label(27+10*i,25.5+10*y,a&&b?'★':a?'A':'B','white');
+    }
+    if(y%2===1) s+=`<path d="M22 ${28+10*y} h160" stroke="#96b3bb" stroke-width=".6"/>`;
+  }
+  s+=rect(x,2,1,1,'none','stroke="#2351af" stroke-width="1.8"');
+  if(srcA[0]===srcB[0]&&srcA[1]===srcB[1]) s+=label(103,212,'★ 同一个线程搬这两个数','#9d3d06');
+  get(id).innerHTML=s;
+}
+function roleWalk(){
+  const [x,t,k]=['X','T','K'].map(key=>{
+    const n=Number(get('role'+key).value);
+    put('vRole'+key,n);
+    return n;
+  });
+  const col=16+x,absK=16*t+k;
+  const a=[Math.floor(k/4),2], b=[Math.floor(x/4),k];
+  const pa=[k,16], pb=[x,16+k%2];
+  const xy=p=>`(${p[0]}, ${p[1]})`;
+  const group=i=>`${4*i}～${4*i+3}`;
+  put('roleFormula',`线程 (${x}, 2) 写 C[18][${col}]。这一项需要 As[2][${k}] × Bs[${k}][${x}]，也就是 A[18][${absK}] × B[${absK}][${col}]。`);
+  drawRoles('wideMap',16,x,a,b);
+  drawRoles('warpMap',18,x,pa,pb);
+  put('wideA',`A 由 ${xy(a)} 搬入。它搬第 2 行的第 ${group(a[0])} 列。`);
+  put('wideB',`B 由 ${xy(b)} 搬入。它搬第 ${k} 行的第 ${group(b[0])} 列。`);
+  put('wideOwn',x<4?`蓝框线程给两张表的第 2 行各搬第 ${group(x)} 列，最后写一个 C。`:`蓝框线程 t4x = ${4*x}，跳过搬运，仍然计算一个 C。`);
+  put('warpA',`A 由 ${xy(pa)} 搬入。它沿第 ${k} 列搬偶数行。`);
+  put('warpB',`B 由 ${xy(pb)} 搬入。它沿第 ${x} 列搬${k%2?'奇':'偶'}数行。`);
+  put('warpOwn',`蓝框线程只计算。读完槽 ${t%4} 后调用 consumer_release()。`);
+  const badIndex=(q,i)=>1280+16*q+80*i+x;
+  const v=idx=>(idx%48>=16&&idx%48<32)?1:0;
+  const bad=badIndex(t,k);
+  const good=absK*48+col;
+  const address=idx=>`B[${idx}] = B[${Math.floor(idx/48)}][${idx%48}] = ${v(idx)}`;
+  put('rightB',`${16+768*t} + 48 × ${k} + ${x} → ${address(good)}`);
+  put('wrongB',`${1280+16*t} + 80 × ${k} + ${x} → ${address(bad)}`);
+  put('roleTip',`第 ${t} 段原版读到第 ${bad%48} 列，${v(bad)?'恰好也为 1。数值相同不能证明地址正确。':'落在亮带外，这项从 1 变成了 0。'}`);
+  const counts=Array.from({length:5},(_,q)=>Array.from({length:16},(_,i)=>v(badIndex(q,i))).reduce((s,n)=>s+n,0));
+  [...get('termStrip').children].forEach((btn,i)=>{
+    const term=v(badIndex(t,i));
+    btn.className=term?'one':'';
+    btn.setAttribute('aria-pressed',String(i===k));
+    btn.setAttribute('aria-label',`k 等于 ${i}，原版乘积 ${term}`);
+    btn.lastElementChild.textContent=term;
+  });
+  put('roleTotal',`这段有 ${counts[t]} 项为 1。原版五段合计 ${counts.join(' + ')} = ${counts.reduce((s,n)=>s+n,0)}。按 B 的地址读取，5 × 16 = 80。`);
+}
+for(let i=0;i<16;i++){
+  const btn=document.createElement('button');
+  btn.type='button';
+  btn.innerHTML=`${i}<strong></strong>`;
+  btn.onclick=()=>{get('roleK').value=i;roleWalk()};
+  get('termStrip').append(btn);
+}
+['roleX','roleT','roleK'].forEach(id=>get(id).oninput=roleWalk);
+get('roleOther').onclick=()=>{get('roleX').value=11;roleWalk()};
+get('roleReset').onclick=()=>{get('roleX').value=3;get('roleT').value=0;get('roleK').value=5;roleWalk()};
+roleWalk();
+</script>
+</body>
+</html>

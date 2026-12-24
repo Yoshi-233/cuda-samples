@@ -3212,7 +3212,7 @@ cmake --build "build/$sample" --target "$sample" --parallel
 | 95% | [simpleCudaGraphs 流捕获](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L76) 与 [显式建图](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L97) | 把输入拷贝、两级归约、结果回读和主机回调连起来，何时记录、实例化和重复提交？ |
 | 95% | [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L112) | 此处导出的是页对齐的锁页主机内存，和 EGLStream 的 fd 有何区别？ |
 | 90% | [memMapIPCDrv](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L195) 和 [ptxjit](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L129) | 跨进程共享分配时各自怎么映射？驱动怎样链接 PTX？ |
-| 90% | [globalToShmemAsyncCopy](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L136) 和 [cudaTensorCoreGemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L423) | 分别追踪下一块数据的搬运与当前块的计算，以及一个 warp 怎样合作完成矩阵乘加。其余精度先看差异。 |
+| 90% | [globalToShmemAsyncCopy](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L154) 和 [cudaTensorCoreGemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L423) | 分别追踪下一块数据的搬运与当前块的计算，以及一个 warp 怎样合作完成矩阵乘加。其余精度先看差异。 |
 | 70%～80% | [jacobiCudaGraphs](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L407) 和 [warpAggregatedAtomicsCG](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L50) | 原图参数变化了怎样复用？同一个 warp 可以怎样减少原子更新？ |
 | 30%～50% 起步 | 动态并行先读 [cdpSimplePrint](../cpp/3_CUDA_Features/cdpSimplePrint/)，其余递归算法与专用硬件示例按需回看 | 先认出谁启动了子任务、依赖什么设备条件，暂时跳过重复算法的实现细节。 |
 
@@ -3861,3 +3861,221 @@ valueInBuckets[i] 11  7   36  12  25  8   42  90  全 0
 [上游 PR #502](https://github.com/NVIDIA/cuda-samples/pull/502) 逐桶对照 CPU 计数，任一不匹配直接判失败。CPU 每个元素恰好计数一次，逐桶相等就保证总数也相等。另一处最大值校验中 `finalElems` 从未更新，直接使用比较结果即可。最后让进程退出状态和打印结果一致。分桶函数通过同一个清理路径释放两块主机数组和两块显存，包含 200,000,000 字节的索引数组。学习分支保留原例，修复分支没有改动核函数。
 
 T400 上两版默认输入均通过。临时副本另外测试全部报入首桶、首两桶各偏差一项且总数相同、末桶少一项、全部报入末桶、一个桶的最大值错误、过滤数量错误。原版首种误报成功，其他五种打印 FAILED 且退出码为 0。修复版六种均打印 FAILED 且退出码为 1。在 `mapIndicesToBuckets` 调用前后用 `cudaMemGetInfo` 观察可用显存，本次原版减少 192 MiB，修复版净变化为 0。该差值是这次运行的观测值，分配请求按前面的实际字节数计算。
+
+## 谁在等共享内存里的数据
+
+[6 号常规版](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L711) · [5 号单阶段版](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L389) · [拖动 k 观察共享内存读写](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html)
+
+[枚举](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L70)列了 8 种核函数，命令行省略 `-kernel` 时默认选 0。先看 6 和 5，保持点积、数据布局、线程块大小不变，只比较一轮中怎样装入共享内存。[主机端 cudaMemcpyAsync](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L937) 把主机输入送到设备。核函数中的 `cuda::memcpy_async` 则由 GPU 线程发起，本例的源是 GPU 全局内存，目标是本块共享内存。
+
+### 同一个线程搬入和消费的元素
+
+[main 中的 matrixBlock = 32](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L1136) 只参与计算默认尺寸 10 × 4 × 32 = 1280。实际[块边长](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L91)是 16。[这两个版本的启动配置](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L943)为 80 × 80 个块，每块 16 × 16 = 256 个线程，共 8 个 warp。每块用两张 16 × 16 的 float 表 As、Bs，共 2048 字节静态共享内存。
+
+下标从 0 起，线程与块的坐标写作 (x, y)，矩阵坐标写作 [行][列]。以 blockIdx = (1, 1)、threadIdx = (3, 2) 为例，块内线性编号 2 × 16 + 3 = 35，属于 warp 1 的 lane 3。这个线程写回 C 的第 18 行、第 19 列，在线性数组中的下标为 18 × 1280 + 19 = 23059。[内核末尾](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L470)只有一次标量赋值，原英文注释里提到的四个元素与该语句不符。
+
+对这个块，aBegin = 20480，bBegin = 16。每轮 A 沿列前进 16 个元素，B 向下移动 16 行，步长为 20480 个元素。下表固定 k = 5，比较[搬入的两个元素](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L433)与[点积取出的两个元素](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L454)。
+
+| 轮次 t | 线程 (3, 2) 搬到 As[2][3] | 搬到 Bs[2][3] | k = 5 读 As[2][5] | k = 5 读 Bs[5][3] |
+| --- | --- | --- | --- | --- |
+| 0 | A[18][3] 即 A[23043] | B[2][19] 即 B[2579] | A[18][5] 即 A[23045] | B[5][19] 即 B[6419] |
+| 1 | A[18][19] 即 A[23059] | B[18][19] 即 B[23059] | A[18][21] 即 A[23061] | B[21][19] 即 B[26899] |
+
+As[2][5] 由线程 (5, 2) 搬入，块内编号 37，属于 warp 1。Bs[5][3] 由线程 (3, 5) 搬入，编号 83，属于 warp 2。每轮同一组共享内存格子接收不同的源数据。第 t 轮的第 k 项取 A 的列号与 B 的行号都为 16 × t + k。
+
+### 交给流水线与交给全块的等待
+
+[6 号](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L754)直接赋值再同步。[5 号创建的 pipe](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L419) 作用域为 `cuda::thread_scope_thread`。`aligned_size_t<alignof(float)>(sizeof(float))` 表达 4 字节对齐且拷贝 4 字节，两个调用分别搬一个 float。
+
+| 按执行顺序 | 这一步保证什么 |
+| --- | --- |
+| [producer_acquire → 两次 memcpy_async → producer_commit](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L429) | 本线程开始一个阶段，把 A 和 B 的两次拷贝作为同一批提交。提交本身不证明数据已经可读。 |
+| [consumer_wait](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L441) | 调用线程等自己这批数据就绪。线程 (3, 2) 可以确认自己负责的两个格子，无法据此推断线程 (3, 5) 的工作也已完成。 |
+| [第一次 __syncthreads](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L445) | 本块所有线程都执行完自己的等待再继续，随后允许跨线程读取共享内存中整行与整列的数据。 |
+| [第二次 __syncthreads](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L462) | 全块都用完这一轮的元素，才能让更快的线程在下一轮覆盖相同位置。它不等其他块，也不让 CPU 参与。 |
+
+本机 CUDA 13.2 的 `cuda/pipeline` 头文件中，`pipeline<thread_scope_thread>` 的 `producer_acquire()` 和 `consumer_release()` 都是空函数。此版本没有显式调用后者。单阶段版本在提交后紧接着等待，仅有一对缓冲区，尚未把下一轮的搬运与本轮乘加交错安排。其他流水线作用域的阶段管理要分别看。[NVIDIA 流水线说明](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/pipelines.html)
+
+### 两个编译目标的搬运指令
+
+[全局内存到共享内存的硬件异步拷贝](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/async-copies.html)从计算能力 8.0 开始支持。下面按函数名分别截取 CUDA 13.2 生成的 PTX，列出循环里的关键指令。PTX 是编译结果，这里没有统计硬件指令的执行次数。
+
+| 编译目标 | 6 号 MatrixMulNaive | 5 号 MatrixMulAsyncCopySingleStage |
+| --- | --- | --- |
+| compute_75 | `ld.global.f32` → `st.shared.f32` | `ld.global.u32` → `st.shared.u32` |
+| compute_80 | `ld.global.f32` → `st.shared.f32` | `cp.async.ca.shared.global`，随后有 `cp.async.commit_group` 和等待指令 |
+
+`u32` 在这里搬运 float 的 32 位原始内容，数据没有做浮点到整数的数值转换。两个目标的两个版本都保留了块级屏障。T400 为 7.5，运行验证使用该设备，compute_80 只做了交叉编译。
+
+从仓库根目录分别复现两个版本。
+
+```bash
+cmake -S cpp/3_CUDA_Features/globalToShmemAsyncCopy -B build/globalToShmemAsyncCopy -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/globalToShmemAsyncCopy --parallel 2
+./build/globalToShmemAsyncCopy/globalToShmemAsyncCopy -kernel=6
+./build/globalToShmemAsyncCopy/globalToShmemAsyncCopy -kernel=5
+```
+
+若要看 PTX，可在同一目录执行以下命令。生成物放入临时目录，先定位 `MatrixMulAsyncCopySingleStage` 对应的 `.entry`，以免把另七个核函数的指令混在一起。
+
+```bash
+ptx_dir=$(mktemp -d)
+for arch in 75 80; do
+    nvcc --ptx -arch=compute_${arch} -std=c++17 -O3 --extended-lambda -ICommon \
+        cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu -o "$ptx_dir/$arch.ptx"
+    echo "compute_$arch"
+    sed -n '/^\.visible \.entry .*MatrixMulAsyncCopySingleStage/,/^}/p' "$ptx_dir/$arch.ptx" | grep -E 'ld\.global|st\.shared|cp\.async|bar\.sync'
+done
+```
+
+两次默认尺寸均打印 `Result = PASS`。编译器另对 [3 号核函数的共享状态](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L631)给出 #20054-D 警告，本讲未运行 3 号。
+
+[默认输入](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L904)为 A 全 1.0f，B 全 2.10f。临时程序用原版 6、5 号核函数分别计算 1,638,400 个输出，两版逐项一致。数学结果为 2688，实际 C[23059] 均为 2688.01294，和逐步模拟 FP32 累加一致。单次计时差不代表硬件异步拷贝带来的加速。
+
+常量输入难以发现取错地址。另用 `A[i] = i + 1` 和 `B[i] = -(i + 1)` 标记线性下标。临时记录版对两套输入、两种实现都跟踪了块 (1, 1) 中 256 个线程的 1280 项点积，核对了各自搬运的格子、实际参与乘法的格子以及最终写回值。
+
+## 四个槽能提前搬几段
+
+[4 号原版](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L479) · [逐轮对照四个槽](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html#stages) · [PR #503 的两处改动](https://github.com/NVIDIA/cuda-samples/pull/503/files)
+
+沿点积方向，每 16 项算一段。每段需要一张 16 × 16 的 A 小表和一张 16 × 16 的 B 小表。5 号核函数只有一对表，提交这一段就等待并使用。4 号把表扩成 [As 和 Bs 各四份](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L488)，每个块为这些数组占 4 × 2 × 16 × 16 × 4 = 8192 字节。这里称对应的 As[j]、Bs[j] 为槽 j。
+
+理想的四槽调度同时容纳当前要算的一段和后面最多三段。先把 0、1、2、3 段的搬运提交，再等待最早的一批。第 0 段已经可以计算时，其余段的搬运可能还在进行。是否真正重叠取决于硬件和执行时序。T400 的计算能力是 7.5，走上一讲核对过的普通加载和存储路径。[NVIDIA 的流水线说明](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/pipelines.html) · [异步拷贝的硬件支持](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/async-copies.html)
+
+### 先分清计算位置和预取位置
+
+| 变量 | 表示什么 | 怎么前进 |
+| --- | --- | --- |
+| [i](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L524) | 外层当前要计算的段号 | 算完 16 次乘加后加 1 |
+| a、b | 当前计算段的 A、B 起点 | 分别前进 16 和 16 × wB，4 号代码中 b 自增但没有参与实际读取 |
+| [iStage、aStage、bStage](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L532) | 预取循环下一候选段的编号和源地址 | 在外层循环开始前初始化一次，内层前进后保留，不会每轮回到 0 |
+| [写入时的 j](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L536) | `iStage % 4` | 第 0、4、8 段都写槽 0 |
+| [计算时的 j](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L559) | `i % 4` | 两个 j 位于不同作用域。计算段 1 时可以先向槽 0 提交段 4 |
+
+[第 533 行](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L533)的 `aStage <= aEnd` 判断源矩阵里还有没有有效数据。收尾时内层计数仍可能前进，超过 aEnd 的候选不再提交拷贝。[B 的实际地址](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L545)用的是 `bStage + wB * threadIdx.y + threadIdx.x`。
+
+### 跟着五段数据看槽 0
+
+固定块 (1, 1)、线程 (3, 2)，仍然算 C[18][19]。为了恰好走五轮，实验用 A 为 32 × 80、B 为 80 × 48，C 的一维下标变为 18 × 48 + 19 = 883。A 每行按列分成五段，段内分别全为 1、2、3、4、5，B 全为 1。这里所有编号从 0 开始。
+
+aBegin = 80 × 16 = 1280，aEnd = 1359，bBegin = 16。A 横向每段 16 项，B 下移 16 行，每段步长 16 × 48 = 768。线程 (3, 2) 负责各槽小表的 [2][3]。
+
+| 段 | aStage | bStage | 写槽 | 自己搬入的 A、B 一维下标 | 本段贡献 |
+| ---: | ---: | ---: | ---: | --- | ---: |
+| 0 | 1280 | 16 | 0 | 1443、115 | 16 |
+| 1 | 1296 | 784 | 1 | 1459、883 | 32 |
+| 2 | 1312 | 1552 | 2 | 1475、1651 | 48 |
+| 3 | 1328 | 2320 | 3 | 1491、2419 | 64 |
+| 4 | 1344 | 3088 | 0 | 1507、3187 | 80 |
+
+[原版预取上界](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L532)为 `aStage <= a + aStep * maxPipelineStages`。首轮上界是 1280 + 16 × 4 = 1344，等于 1344 也会进入，而且 1344 ≤ 1359，所以一口气提交 5 批，写槽顺序为 0、1、2、3、0。在 T400 的同步回退路径上，计算开始前段 4 已覆盖段 0。比如 k = 5，线程原本应从槽 0 读取 A[18][5] 和 B[5][19]，却读到了 A[18][69] 和 B[69][19]。B 全为 1，A 从 1 变成了 5。
+
+| i | 修复版在这一轮新提交 | 读取槽号 | 原版实测段号 | 原版 Csub | 修复版实测段号 | 修复版 Csub |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0、1、2、3 | 0 | 4 | 80 | 0 | 16 |
+| 1 | 4 | 1 | 1 | 112 | 1 | 48 |
+| 2 | 无 | 2 | 2 | 160 | 2 | 96 |
+| 3 | 无 | 3 | 3 | 224 | 3 | 160 |
+| 4 | 无 | 0 | 4 | 304 | 4 | 240 |
+
+默认输入 A 全 1.0f、B 全 2.10f，每段贡献一样，默认运行仍会显示 PASS。上面的次序来自 T400。真正使用异步拷贝的设备不应依赖冲突时的读写顺序。
+
+### 改预取上界后为什么还要同步
+
+把预取上界改为 `aStage < a + aStep * maxPipelineStages` 后，首轮只提交 0～3 段。第 1 轮开头要搬段 4，目标是刚刚用于计算段 0 的槽 0。上一讲中线程 (3, 2) 要读线程 (3, 5) 搬的 Bs[0][5][3]，两者位于不同 warp。若生产者先进入下一轮，它就可能把这个格子改成 Bs 中段 4 的数据。
+
+- [consumer_wait() 和第一次块同步](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L551)让整块在读取前等到当前批次就绪。已提交的后续批次不必在这里全部完成。
+- [consumer_release()](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L571) 操作的是线程自己的流水线。本机 CUDA 13.2 的这个线程级特化中它是空函数，无法让另一个 warp 也完成读取。
+- [独立修复](https://github.com/NVIDIA/cuda-samples/pull/503/files)在释放后增加 `if (aStage <= aEnd) { __syncthreads(); }`。条件只依赖本块统一的循环位置。还有有效预取时，整个块都读完才能复用。所有段都已提交时，后面只计算，省去这次防覆盖的同步。
+
+### 四槽实验的验证结果
+
+T400、CUDA 13.2 上，原例 `./build/globalToShmemAsyncCopy/globalToShmemAsyncCopy -kernel=4` 的默认输入通过。上面五段实验由临时程序直接调用核函数，固定 3 × 2 个块，每块 16 × 16 个线程，逐项比较 CPU 参考值。两份带记录的临时副本还分别取回了表中的每轮累加结果。
+
+| 版本 | 五段输入下的输出 | Compute Sanitizer 的 Racecheck |
+| --- | --- | --- |
+| 学习分支原版 | 1536 项全部为 304，期望 240 | 未报告冲突，顺序执行也可能读错段 |
+| 仅改成严格小于 | 这次 1536 项都是 240 | 报告了共享内存读写竞争 |
+| 限制预取数量并在复用前同步 | 1536 项都为 240 | 未报告冲突 |
+
+修复副本还用 1、2、3、4、5、6、8、9、13、80 段分别测试全 1、A 逐段递增、B 逐段递增、两者都是带正负号的非均匀整数，40 组各运行 3 次，均与 CPU 结果一致。4、5、9 段的非均匀输入另通过 racecheck、synccheck、memcheck。SM 8.0 仅做编译对照，没有在该硬件上运行。
+
+## 一次搬四个数由谁负责
+
+[线程分工与 B 地址交互图](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html#roles) · [前一讲的四槽实验](#四个槽能提前搬几段)
+
+`globalToShmemAsyncCopy` 第三讲，仍然算 A[32 × 80] 乘 B[80 × 48]。每个块负责 C 的 16 × 16 个数，沿 K 分成 5 段。以下坐标都从 0 开始，线程写成 (x, y)，矩阵写成 [行][列]。固定块 (1, 1) 的线程 (3, 2)，它输出 C[18][19]，线性下标 18 × 48 + 19 = 883。
+
+| 版本 | 一段内谁搬 A 和 B | 何时能读取和复用 |
+| --- | --- | --- |
+| [7 号普通赋值](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L832) | 每行前 4 个线程各搬两个 float4 | 一对表。计算前后各一次块同步 |
+| [1 号单阶段](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L247) | 同样 64 人，改用两次异步拷贝 | 搬运者先等自己的拷贝，再全块同步。读完还要全块同步 |
+| [0 号多阶段](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L148) | 同样 64 人，四对表循环使用 | 线程级流水线。原版仍有上一讲的预取上界和复用问题 |
+| [2 号块级屏障](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L344) | 同样 64 人，拷贝绑定到同一个 bar | 一对表。全块先等拷贝完成，再等所有人读完 |
+| [3 号分工](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L636) | 额外 32 人逐个 float 搬运，原有 256 人计算 | 块级流水线按槽协调生产者和消费者 |
+
+### 搬第 12 到 15 列的线程算哪一列
+
+[7 号核函数](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L803)用 `t4x = 4 * threadIdx.x` 定位连续四个 float 的起点。`t4x < 16` 选出 x = 0、1、2、3，分别负责两张共享小表同一行的第 0～3、4～7、8～11、12～15 列。x = 4 时起点已经是 16，直接跳过搬运。每行 4 个线程，共 64 个，分布在 8 个 warp 里，每个 warp 有两行。
+
+`float4` 在这里占 16 字节，要求 16 字节对齐。`alignas(alignof(float4))` 保证共享数组起点对齐，整行的字节数和 `t4x * sizeof(float)` 也都是 16 的倍数。指针转换只改变如何解释地址，真正搬运发生在 `*A4s = *A4` 和 `*B4s = *B4`。1 号的 [shape4](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L232)把拷贝大小和对齐保证传给异步拷贝接口，调用者负责满足对齐条件。每段总量仍是 64 × 2 × 16 = 2048 字节，速度还取决于生成的指令和硬件。
+
+以第 0 段的正确寻址为准，线程 (3, 2) 的 t4x = 12，搬入下面两组数据。
+
+| 表中目的地 | 应读的源坐标 | 一维下标 |
+| --- | --- | --- |
+| As[2][12～15] | A[18][12～15] | 1280 + 80 × 2 + 12 = 1452，连续到 1455 |
+| Bs[2][12～15] | B[2][28～31] | 16 + 48 × 2 + 12 = 124，连续到 127 |
+
+[计算](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L855)仍用原来的 x 和 y。k = 5 时，As[2][5] 来自线程 (1, 2) 搬的第 4～7 列，Bs[5][3] 来自线程 (0, 5) 搬的第 0～3 列。线程 (3, 2) 这次乘法的两个数都是别人提供的。循环完 80 次乘加只写一个 C 元素。几个版本的英文注释提到每人写四个元素，复习时以 C 的实际写回语句为准。
+
+### 只有 64 个搬运者为什么要等 256 次到达
+
+[2 号屏障初始化](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L301)和每段循环里的两次等待要分开看。`bar` 是块内共享的屏障对象。初始化一次之后分阶段复用。`blockDim.x * blockDim.y = 256` 是本例每个阶段预期的线程到达次数。
+
+1. 初始化后执行 `__syncthreads()`，让全块都能安全使用已经初始化的屏障。原版 `threadIdx.x == 0` 同时选中了 (0, 0) 到 (0, 15) 共 16 个线程。这个二维块只需 (0, 0) 执行一次 `init`，所有线程依然要走到同步点。
+2. 64 个线程各发起两次 [cuda::memcpy_async](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L354)。目的地址在共享内存，源地址在全局内存，长度各 16 字节，最后的 `bar` 关联当前阶段。全体 256 个线程都调用[第一次 arrive_and_wait](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L360)。只有线程全部到达、关联拷贝全部完成，大家才能读取 As、Bs。拷贝完成的跟踪交给接口，初始化时不用手工再加 128。
+3. [第二次 arrive_and_wait](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L374)已是下一阶段。等所有乘法都用完这一对表，下一轮才可以覆盖。这里没有绑定新的拷贝。参见 [NVIDIA 的拷贝与屏障示例](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/async-copies.html)。
+
+### 额外的一个 warp 怎样填满两张表
+
+[3 号启动配置](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L949)是 16 × 18，共 288 个线程。输出仍是一块 16 × 16，所以 grid 高度按 16 除。日志里的 [WorkgroupSize](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L1055)用的是普通版本的 `threads.x * threads.y`，在这里会打印 256。
+
+| threadIdx.y | 从 0 数的 warp | [任务分配](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L653) |
+| --- | --- | --- |
+| 0～15 | 0～7 | 256 个消费者。每人累加一个 C 元素 |
+| 16 | 8 的前半 | 16 个生产者。x 固定为列，依次搬 0、2、4、6、8、10、12、14 行 |
+| 17 | 8 的后半 | 16 个生产者。x 固定为列，依次搬 1、3、5、7、9、11、13、15 行 |
+
+`rowId` 从 `threadIdx.y - 16` 开始，步长 `18 - 16 = 2`。每次分别搬 A 和 B 的一个 float。32 人 × 每人 8 行 × 两张表 × 4 字节，仍是每段 2 KiB。第 0 段 k = 5，线程 (3, 2) 乘的还是 As[0][2][5] 和 Bs[0][5][3]，现在分别由线程 (5, 16) 和 (3, 17) 提供。前者搬偶数行时经过第 2 行，后者搬奇数行时经过第 5 行。
+
+[块内共享的四阶段流水线](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L631)把每个槽的写入与读完联系起来。生产者 `producer_acquire()` 等槽可写，发出该阶段的拷贝后调用  `producer_commit()`。消费者 [consumer_wait()](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L681) 等该槽就绪，做完 16 次乘加后 [consumer_release()](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L691)。一个线程释放只代表自己读完。
+
+这里内层上界同样写了 `<=`。当有 5 段时，生产者可以尝试第 5 次申请，但要复用槽 0，必须等 256 个消费者都释放段 0。消费者在另外 8 个 warp，能在生产者等待期间完成乘加。上一讲 4 号的流水线归每个线程自己所有，缺少这项跨线程的保护。参见 [NVIDIA 流水线说明](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/pipelines.html)。
+
+### 为什么默认通过换成带列标记的数据只得到 26
+
+[7 号](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L840)、[1 号](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L252)、[2 号](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L350)读取 B 时用了 `a + wA * threadIdx.y + t4x`。对应 B 的式子应为 `b + wB * threadIdx.y + t4x`。[0 号](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L157)预取用的也应该是 bStage 和 wB。即使 A 和 B 行宽相同，两个起点也可能不同。若输出行数大于列数，照搬 A 的下标还可能超出 B 的分配范围。
+
+取 A 全 1。B 的每一行只让列 16～31 为 1，其他列为 0。线程 (3, 2) 所求的 C[18][19] 应该读 B 的第 19 列，80 项全为 1。分清两个地址。
+
+- 线程 (3, 2) 自己搬的 B 数据从 B[124] 开始才对。7 号原版读 B[1452]，即 B[30][12]。
+- 线程 (3, 2) 在第 0 段 k = 5 真正乘的是 Bs[5][3]。提供它的线程 (0, 5) 搬四个数，再取其中下标为 3 的那一个。正确下标 16 + 48 × 5 + 3 = 259，对应 B[5][19] = 1。原版下标 1280 + 80 × 5 + 3 = 1683，对应 B[35][3] = 0。
+
+7 号的错误地址每次 k 加一就增加 80，实际行宽只有 48。第 0 段的列号按 35、19、3 循环，只有 k = 1、4、7、10、13 时读到 1。对其余段同样取余，五段相加得到 5 + 5 + 6 + 5 + 5 = 26。[逐项点击看余数](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html#roles)。
+
+在 T400、CUDA 13.2 上，5 个原版的默认输入都显示 PASS。下面改用临时测试程序，在 3 × 2 个块上逐项比较 CPU 结果。官方命令行没有这两种输入模式。
+
+| 版本 | A 全 1，B 带列标记，观察 C[18][19] | A 每段分别为 1～5，B 全 1 |
+| --- | ---: | ---: |
+| CPU 参考、原版 3 号 | 80 | 240 |
+| 原版 7、1、2 号 | 26 | 240 |
+| 原版 0 号 | 26 | 304 |
+| 2 号只改为单线程初始化 | 26 | 240 |
+| 修复副本 7、2 号 | 80 | 240 |
+
+带列标记时，4 个原版宽拷贝核函数各有 1536 项与参考值不同。2 号只改 B 下标也能在这次测试中得到 80，不能据此判断多线程同时初始化屏障是安全的。0 号还存在提前覆盖，让 A 逐段递增就能把它和地址问题区分开。默认输入 A、B 各自为常数，读到同一矩阵里的其他值仍然相同。
+
+- 7、2 号的[英文修复 PR #504](https://github.com/NVIDIA/cuda-samples/pull/504/files)独立于学习分支。另有 [PR #263](https://github.com/NVIDIA/cuda-samples/pull/263/files)涉及 0、1 号，[PR #503](https://github.com/NVIDIA/cuda-samples/pull/503/files)涉及 4 号。
+- 修复副本 7、2 号以及原版 3 号都核对了 1、2、3、4、5、6、8、9、13、80 段和四种输入，另在 K = 80 下交叉检查 M = 16、32、64 和 N = 16、32、48，逐项匹配 CPU。SM 8.0 仅编译。
+- 在 64 × 80 乘 80 × 32 的非均匀输入上，三者的 memcheck、synccheck 未报错。Racecheck 在 T400 上对 2 号修复前后和 3 号都报告了共享内存读写冲突。独立的 64 线程对照实验中，两组结果都正确，使用 `bar.arrive_and_wait()` 有报告，换 `__syncthreads()` 就没有。按 [NVIDIA 的工具支持说明](https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html#racecheck-support-for-cuda-barrier)，Racecheck 从 Ampere 才能识别 `cuda::barrier` 同步。T400 是 Turing，仍需在支持的设备上复查，不能把数值吻合当作没有竞争的证明。
