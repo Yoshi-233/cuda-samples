@@ -1541,6 +1541,28 @@ lane 0 读到 33，是奇数组的 0 号，负责更新奇数个数和奇数和�
 
 </details>
 
+## 组内编号不变为什么输出下标会变
+
+在[课堂输入 A](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.html) 中，只有 lane 1、3、4、6、7 通过。计数从 100 开始，另一组 B 要 3 个位置。A 先申请时，lane 6 写到哪里？如果让 B 先申请，广播的值、lane 6 的组内编号和最终计数各有什么变化？
+
+<details>
+<summary>核对两组旧值与输出区间</summary>
+
+A 的组长是 lane 1，lane 6 在 A 内始终排第 4，rank 为 3。A 先申请时，[atomicAdd](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L63) 返回 100，lane 6 把 1 写到 103。B 先申请时先占用 100～102，A 得到的旧值变成 103，lane 6 写到 106。两次最终计数都是 108。[对照两次输出](knowledge.md#两组先后申请会改变什么)
+
+</details>
+
+## 最大值来自 lane 7 为什么由 lane 3 写回
+
+在[分桶演示](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.html#buckets)中把桶 2 设为已有 3 项、最大值 99。lane 3 和 7 都属于桶 2，参与比较的值为 12 和 90。两个原下标各自写到哪一格？谁提交本组最大值？这次完成后，桶 2 的下一写入位置和最大值各是多少？
+
+<details>
+<summary>分开看两个核函数的输出</summary>
+
+组长 lane 3 一次加 2 拿到旧值 20,000,003。两个成员分别加 0、1，写 `indicesBuckets[20000003] = 3` 和 `indicesBuckets[20000004] = 7`，计数器变成 20,000,005。独立的最大值核函数中，lane 7 提供 90，经归约两人都拿到 90，组长 lane 3 调用 `atomicMax`。桶里已有 99，所以最大值保持 99。[对照三组初始值](knowledge.md#最大值来自谁又由谁提交)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

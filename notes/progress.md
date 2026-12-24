@@ -6,11 +6,11 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-24 · 第 3 章 binaryPartitionCG，第 1/1 讲。** 建议 70%。前一例 [StreamPriorities](knowledge.md#先提交的流会先跑完吗) 的中文注释、实测时间线和笔记已随 [765b42c](https://github.com/Yoshi-233/cuda-samples/commit/765b42c9744ca840478484a7cc628b898bf3b728) 推送。本例已在 T400 上运行，讲解、源码注释、构建说明和离线演示均已完成。
+**2026-12-24 · 第 3 章 warpAggregatedAtomicsCG，第 2/2 讲。** 建议投入 85%。两讲已讲解，原例、固定输入和全量对照已在 T400 运行。两讲的源码注释、构建说明、演示和笔记均已完成，保留了示例原有逻辑。上游校验问题另在干净分支修复，已提交英文 [PR #502](https://github.com/NVIDIA/cuda-samples/pull/502)。
 
-**本讲读到**　从 [oddEvenCountAndSumCG](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L72) 中 [binary_partition](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L92) 的返回值跟到每组 rank 为 0 的线程做原子加、[原 tile 再同步](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L130)，最后读到[拷回与输出](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L180)。可在[离线演示](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.html)里跟踪 lane 3，尚待确认能否解释[为什么会有两个组长](questions.md#一个-warp-里为什么能有两个-0-号线程)。
+**本讲读到**　从 [main 的两次调用](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L388) 跟到 [atomicAggIncMulti](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L97) 和 [atomicAggMaxMulti](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L208)，再对照 [CPU 校验](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L286)。可在[分桶演示](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.html#buckets)中切换桶 2 的已有数据，尚待确认能否解释[最大值由谁提供、由谁写回](questions.md#最大值来自-lane-7-为什么由-lane-3-写回)。
 
-**下次继续**　建议投入 85%，预计两讲。按索引下一例为 [warpAggregatedAtomicsCG](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L42)。可从 [filter_arr](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L59) 调用 atomicAggInc 入手，观察一次原子加怎样让组内各线程拿到不同的写入下标。
+**下次继续**　下一例为 [globalToShmemAsyncCopy](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L60)，建议 90%，预计 3 讲。先从熟悉的 [MatrixMulNaive](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L606) 对照[单阶段异步拷贝](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L344)，追踪一对矩阵元素从全局内存进入共享内存后何时能读、何时能覆盖。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -90,6 +90,7 @@
 | 两讲已讲解并注释，三种模式均已运行 | [jacobiCudaGraphs](knowledge.md#为什么每轮交换两个解向量) 从线程 3 的写回地址追到[两种图更新](knowledge.md#同一张图怎样交换两个指针)，可[模拟第 2 轮漏更新](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobiCudaGraphs.html#methods)。 |
 | 已讲解、注释并运行 | [StreamPriorities](knowledge.md#先提交的流会先跑完吗) 对比两条流的事件时间线，[交换优先级](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.html)后跟踪同一个线程搬运的元素。 |
 | 已讲解、注释并运行 | [binaryPartitionCG](knowledge.md#一个-warp-怎样按奇偶分组) 跟踪[同一 lane 的两轮输入](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.html)，对照组内编号、归约与原子加。 |
+| 两讲已讲解、注释并运行 | [warpAggregatedAtomicsCG](knowledge.md#一次原子加怎样分出多个下标) 比较[两组先后申请位置](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.html)，再对照[同组成员分配下标与求最大值](knowledge.md#同一个桶里分别写下标和最大值)。 |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -148,6 +149,7 @@
 | jacobiCudaGraphs | T400 原例与 [PR #501](https://github.com/NVIDIA/cuda-samples/pull/501) 三种模式都在第 2954 轮通过。临时副本核对两份数组的全部分量和[每轮改动总量](knowledge.md#为什么第-2953-轮还不能停)，并核对分组位置的线程参与数。 另核对[两种模式的更新次数与漏更新结果](knowledge.md#第二轮漏更新会发生什么)，在临时图中增加空节点复现返回码 910。 |
 | StreamPriorities | T400 优先级范围为 0 至 −5。原例 5 次、[临时对照](knowledge.md#两条时间线分别包含什么) 3 组各 5 次均通过两份数据校验。控制提交顺序对调优先级，优先级较高的流每次都先完成。 |
 | binaryPartitionCG | T400 启动 6 × 1024 个线程。默认输入和四类边界情况的临时副本均[逐项核对](knowledge.md#分组结果的实测核对)子组编号、大小、组内和及全局统计。 |
+| warpAggregatedAtomicsCG | T400 原例输出 PASSED。[单独核对过滤结果](knowledge.md#过滤结果怎样核对)时保留 8,001,536 项，临时副本逐项检查下标唯一性、写入值和各值出现次数，核对两种组间顺序和三种边界输入，并[逐项核对分桶和五个最大值](knowledge.md#两个分桶核函数的全量核对)，[校验修复](knowledge.md#桶的计数为什么可能被误判)通过六种错误注入测试。 |
 | [上游修复 PR #496](https://github.com/NVIDIA/cuda-samples/pull/496) 的独立构建 | 在三个模式下分别修改线程 0、1、58、32768、65535 的结果数和区间，原版漏报所有非零编号。修复后全部检出，合法的反向写入仍通过。另用 CUDA 事件的原始毫秒数复算，确认每方程微秒数。[计时与检查方法](knowledge.md#复现区间求根和核对计时) |
 | [上游修复 PR #495](https://github.com/NVIDIA/cuda-samples/pull/495) 的独立构建 | 默认参数下 NLM2diag 有 191 个块的红蓝标记与正常分支不符。独立修复后在五种噪声参数下均逐像素匹配，正常 NLM2 默认输出未变。另运行四种无窗口输出，和参考图逐通道最大差 1。[图块范围与诊断](knowledge.md#窗口和权重分别改变了什么) |
 | [上游修复 PR #494](https://github.com/NVIDIA/cuda-samples/pull/494) 的独立构建 | 原版用 -filename-result=four.dat 指定输出文件时异常退出。单独修复文件名的使用方式后，4 阶和 1024 阶的默认输出、自定义文件名和带空格的路径均与原例相应尺寸的默认输出逐字节一致。2048 阶默认输入通过参考校验。[文件名的归属](knowledge.md#输出文件名由谁管理) |

@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>过滤、分桶与最大值 · warpAggregatedAtomicsCG</title>
+<style>
+:root{--ink:#16314a;--sub:#496579;--paper:#f2f6f5;--green:#006554;--teal:#dff4ec;--amber:#864308;--gold:#fff0d9;--edge:#ccdcdc;--focus:#2152ad}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1070px;padding:24px 18px;margin:auto}
+h1,h2,p{margin:0}h1{font-size:clamp(24px,4vw,35px);line-height:1.32;margin:5px 0 8px}h2{font-size:18px}
+a{color:var(--green);text-underline-offset:4px}code,a{overflow-wrap:anywhere}
+.sub,small,footer{color:var(--sub);font-size:13px}.tag{letter-spacing:.06em;font-size:13px;color:var(--green);font-weight:750}
+section{border:1px solid var(--edge);border-radius:15px;padding:17px;margin-top:13px;background:white}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}.apart{justify-content:space-between}
+button,select{font:inherit;border:1px solid var(--edge);border-radius:8px;color:inherit;background:white;cursor:pointer}
+select{max-width:100%;padding:5px 9px;font-size:14px}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+.cells{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px;margin:12px 0}
+.cells button,.slot{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:6px 1px;line-height:1.4;min-height:54px;border-radius:8px}
+.cells button{background:#f4f7f8;color:var(--sub)}
+.cells button:hover{border-color:var(--focus)}.cells span{font-size:12px}.cells b{font-size:16px}
+.cells .kept,.slot{background:var(--teal);color:var(--green);border:1px solid #a7d4c4}
+.cells .lead,.slot.b{color:var(--amber);background:var(--gold);border-color:#e5c490}
+.cells [aria-pressed="true"],.slot.pick{outline:3px solid var(--focus);outline-offset:-2px}
+#trace{border-left:4px solid var(--focus);padding:7px 11px;background:#f1f6ff;color:#193d78;font-weight:650}
+.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
+.steps div{background:#f2f6f5;border-radius:10px;padding:11px}
+.steps b{display:block;font-size:18px;margin:3px 0;color:var(--green)}
+.steps code{font-size:13px}
+#out:empty{margin:0}footer{padding:14px 2px}nav{margin-top:6px}
+@media(min-width:850px){#lanes{grid-template-columns:repeat(16,minmax(0,1fr))}}
+@media(max-width:685px){.steps{grid-template-columns:1fr}.cells{grid-template-columns:repeat(4,minmax(0,1fr))}main{padding:15px 10px}section{padding:13px}.cells button{min-height:47px}h2{font-size:17px}}
+#buckets{scroll-margin-top:12px}
+#bucketTitle{font-size:clamp(20px,3vw,26px);margin:3px 0}
+.controls{margin-top:12px}.controls button{font-size:14px;padding:5px 9px}
+.controls button:hover{background:var(--teal);border-color:var(--green)}
+#bucketLanes button{padding:5px 0}
+#bucketLanes button b{font-size:14px}
+.focusLine{border-left:4px solid var(--focus);padding:8px 11px;background:#f1f6ff;color:#193d78;font-weight:650;margin:12px 0}
+#ledger{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
+#ledger button{padding:8px 3px;background:var(--paper)}
+#ledger button[aria-pressed="true"]{border-color:var(--green);background:var(--teal);color:var(--green)}
+#ledger span{display:block;font-size:13px}
+#bWrite,#bAtomic{display:block;font-weight:650}
+@media(min-width:850px){#bucketLanes{grid-template-columns:repeat(16,minmax(0,1fr))}}
+@media(max-width:880px){#ledger{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:540px){#ledger{grid-template-columns:repeat(2,minmax(0,1fr))}#ledger span{font-size:12px}}
+</style>
+</head>
+<body>
+<main>
+<header id="filter">
+<div class="tag">CUDA 03　/　warpAggregatedAtomicsCG　/　filter_arr</div>
+<h1>一次原子加，怎样给每个线程分配下标？</h1>
+<p>只保留大于 0 的数。点选 A 中的 lane，沿着组内编号、原子加返回的旧值和广播结果，找到它写入的格子。</p>
+<nav class="row"><a href="#buckets">跳到第 2 讲 · 查看同一组如何分桶和求最大值 ↓</a></nav>
+</header>
+<section>
+<div class="row apart">
+<h2>1　哪些线程进了分支？</h2>
+<div class="row">
+<label>输入 <select id="scenario">
+<option value="a">课堂输入 A</option>
+<option value="ab">A 先申请，B 后申请</option>
+<option value="ba">B 先申请，A 后申请</option>
+<option value="one">仅 lane 6 通过</option>
+<option value="all">全部通过</option>
+<option value="none">全部为零</option>
+</select></label>
+<label>起始计数 <select id="start"><option>100</option><option>0</option></select></label>
+</div>
+</div>
+<p class="sub">上面是原 lane，下面是读到的值。绿色表示保留，金色标出组长，蓝框跟踪选中的线程。每个非空 warp 的通过者按同一活跃组推演。</p>
+<div id="lanes" class="cells" role="group" aria-label="选择 A 中的线程"></div>
+<p id="trace" aria-live="polite"></p>
+</section>
+<section>
+<h2>2　A 内部怎样共用一个起点？</h2>
+<div class="steps">
+<div><a href="warpAggregatedAtomicsCG.cu#L55">发现活跃组</a><b id="group"></b><code id="rank"></code></div>
+<div><a href="warpAggregatedAtomicsCG.cu#L63">组长申请连续位置</a><b id="counter"></b><code id="add"></code></div>
+<div><a href="warpAggregatedAtomicsCG.cu#L69">从组内 0 号广播</a><b id="broadcast"></b><code id="shfl"></code></div>
+</div>
+<p id="address"></p>
+</section>
+<section>
+<div class="row apart"><h2>3　每个成员写回一个值</h2><strong id="total"></strong></div>
+<div id="out" class="cells" aria-label="本次新增的输出"></div>
+<p id="order"></p>
+</section>
+<footer>
+<p>课堂用例在 T400 上以起始计数 100 单独核对过。A、B 的两种先后用顺序启动两个单 warp 核函数复现。实际执行时，哪个组先取得位置由原子操作的顺序决定。原例从 0 开始，页面可切换起点重算。</p>
+<nav class="row"><a href="warpAggregatedAtomicsCG.cu#L89">过滤条件与写入</a><a href="warpAggregatedAtomicsCG.cu#L74">下标计算</a><a href="warpAggregatedAtomicsCG.cu#L358">拷回数量</a><a href="../../../notes/knowledge.md#一次原子加怎样分出多个下标">回看推导和实测</a></nav>
+</footer>
+<section id="buckets" aria-labelledby="bucketTitle">
+<div class="tag">第 2 讲　/　labeled_partition</div>
+<h2 id="bucketTitle">同一组线程，分配下标和求最大值各写什么？</h2>
+<p>沿用第一讲的课堂输入 A。上面的过滤、下面的分桶和求最大值都读原数组。分桶时 0 也有效。每格有两份输入，桶号来自 srcArr，数值来自 valueInBuckets。</p>
+<div class="row apart controls">
+<div class="row" id="examples">
+<button type="button" data-pick="3">看组长 lane 3</button>
+<button type="button" data-pick="7">看最大值来源 lane 7</button>
+<button type="button" data-pick="6">看单独成组的 lane 6</button>
+</div>
+<label>桶 2 的已有数据
+<select id="previous">
+<option value="0">空桶</option>
+<option value="60">已有 3 项，最大值 60</option>
+<option value="99">已有 3 项，最大值 99</option>
+</select></label>
+</div>
+<div id="bucketLanes" class="cells" role="group" aria-label="选择要追踪的线程"></div>
+<p class="sub">蓝框选中当前线程，金色为同组组长，绿色为同组其他成员。下方按桶号列出本轮由各组长分配的区间，单位是 int 元素。</p>
+<p id="bucketTrace" class="focusLine" aria-live="polite"></p>
+<div id="ledger" role="group" aria-label="选择一个桶以追踪它的组长"></div>
+</section>
+<section aria-labelledby="mapHeading">
+<h2 id="mapHeading">①　按桶存原下标</h2>
+<div class="steps">
+<div><a href="warpAggregatedAtomicsCG.cu#L105">按桶号分组</a><b id="bRank"></b><span id="bSize"></span></div>
+<div><a href="warpAggregatedAtomicsCG.cu#L111">组长预留位置</a><b id="bCounter"></b><code id="bOld"></code></div>
+<div><a href="warpAggregatedAtomicsCG.cu#L116">广播后加组内编号</a><b id="bIndex"></b><code id="bWrite"></code></div>
+</div>
+<p id="bRange"></p>
+</section>
+<section aria-labelledby="maxHeading">
+<h2 id="maxHeading">②　按桶求最大值</h2>
+<div class="steps">
+<div><a href="warpAggregatedAtomicsCG.cu#L244">读取另一份数组</a><b id="bItem"></b><code id="bRead"></code></div>
+<div><a href="warpAggregatedAtomicsCG.cu#L217">组内取最大值</a><b id="bReduce"></b><span id="bSource"></span></div>
+<div><a href="warpAggregatedAtomicsCG.cu#L223">组长更新桶的最大值</a><b id="bMax"></b><code id="bAtomic"></code></div>
+</div>
+<p id="bExplain"></p>
+</section>
+<footer>
+<p>本讲独立于第一讲的过滤控件。用一个 warp 的 32 项人工输入，保留原例每个桶 1000 万项的容量。三个选项均已在 T400 上单独核对。后两项直接预设计数器和已有最大值，用来模拟其他组先提交的结果。</p>
+<nav class="row"><a href="warpAggregatedAtomicsCG.cu#L159">桶的起点</a><a href="warpAggregatedAtomicsCG.cu#L141">写入原下标</a><a href="warpAggregatedAtomicsCG.cu#L388">两个独立调用</a><a href="../../../notes/knowledge.md#同一个桶里分别写下标和最大值">两条路径的实测对照</a><a href="#filter">回到第一讲</a></nav>
+</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+const text=(id,value)=>{el(id).textContent=value};
+const classroom=[0,3,0,2,4,0,1,2,...Array(24).fill(0)];
+const other=[4,1,3]; // B 的 32 项中只有 lane 0、2、4 通过。
+let lane=6;
+for(let i=0;i<32;i++){
+  const btn=document.createElement('button');
+  btn.type='button';
+  btn.innerHTML=`<span>lane ${i}</span><b></b>`;
+  btn.onclick=()=>{lane=i;render()};
+  el('lanes').append(btn);
+}
+function render(){
+  const scenario=el('scenario').value, start=Number(el('start').value);
+  const data=scenario==='one'?Array.from({length:32},(_,i)=>Number(i===6)):
+    scenario==='none'?Array(32).fill(0):scenario==='all'?Array(32).fill(1):classroom;
+  const members=data.map((v,i)=>v>0?i:-1).filter(i=>i>=0);
+  const size=members.length, rank=members.indexOf(lane);
+  const withB=scenario==='ab'||scenario==='ba', bFirst=scenario==='ba';
+  const old=start+(bFirst?other.length:0), after=old+size;
+  const total=after+(scenario==='ab'?other.length:0);
+  Array.from(el('lanes').children).forEach((btn,i)=>{
+    const r=members.indexOf(i);
+    btn.className=r<0?'':r===0?'lead':'kept';
+    btn.lastElementChild.textContent=data[i];
+    btn.setAttribute('aria-pressed',String(i===lane));
+    btn.setAttribute('aria-label',`lane ${i}，值 ${data[i]}，`+(r<0?'跳过':`组内编号 ${r}`));
+  });
+  text('trace',`lane ${lane} 读取 src[${lane}] = ${data[lane]}　→　`+
+    (rank<0?'跳过，不申请下标':`rank ${rank}　→　dst[${old+rank}] = ${data[lane]}`));
+  text('group',size?`${size} 个成员 · 组长 lane ${members[0]}`:'无成员');
+  text('rank',rank<0?`lane ${lane} 未进入分支`:`active.thread_rank() = ${rank}`);
+  text('counter',size?`nres 从 ${old} 增至 ${after}`:`nres 保持 ${old}`);
+  text('add',size?`atomicAdd(nres, ${size}) 返回 ${old}`:'没有调用 atomicAdd');
+  text('broadcast',size?`组内每人都得到 ${old}`:'没有广播');
+  text('shfl',size?`active.shfl(res, 0) → ${old}`:'没有线程进入 atomicAggInc');
+  text('address',rank<0?`lane ${lane} 不参与广播，也不写 dst。`:
+    `lane ${lane} 得到的下标为 ${old} + ${rank} = ${old+rank}。`+
+    (rank===0?'它是组长，广播时提供自己的旧值。':`它的 res 在广播前为 0，广播后取组长 lane ${members[0]} 的旧值。`));
+  const a=members.map(i=>({name:'A',value:data[i],source:i}));
+  const b=withB?other.map((v,i)=>({name:'B',value:v,source:2*i})):[];
+  const entries=bFirst?[...b,...a]:[...a,...b];
+  el('out').replaceChildren();
+  entries.forEach(({name,value,source},i)=>{
+    const cell=document.createElement('div');
+    cell.className='slot'+(name==='B'?' b':source===lane?' pick':'');
+    cell.innerHTML=`<span>dst[${start+i}]</span><b>${value}</b><span>${name} · lane ${source}</span>`;
+    el('out').append(cell);
+  });
+  text('total',`${Number(size>0)+Number(withB)} 次原子加 · 最终 nres = ${total}`);
+  text('order',withB?`B 保留 4、1、3。当前 ${bFirst?'B':'A'} 先取得起点 ${start}。切换先后，两组各自写入的区间随之变化，总数相同。`:
+    size?`A 使用下标 ${old}～${after-1}，下一组从 ${after} 起申请。原子加先预留位置，各线程随后完成写入。`:
+    '没有新增输出。计数器原有的值保持不变。');
+}
+el('scenario').onchange=el('start').onchange=render;
+render();
+// 第一讲的下拉框只控制过滤。分桶和求最大值沿用固定输入 A，各自读取原始数据。
+const values=[11,7,36,12,25,8,42,90,...Array(24).fill(0)];
+const byBucket=Array.from({length:5},()=>[]);
+classroom.forEach((key,i)=>byBucket[key].push(i));
+const fmt=n=>n.toLocaleString('en-US');
+let chosen=7;
+function pick(i){chosen=i;showBucket()}
+el('examples').querySelectorAll('button').forEach(btn=>btn.onclick=()=>pick(Number(btn.dataset.pick)));
+classroom.forEach((key,i)=>{
+  const btn=document.createElement('button');
+  btn.type='button';
+  btn.innerHTML=`<span>lane ${i}</span><b>桶 ${key}</b><span>值 ${values[i]}</span>`;
+  btn.onclick=()=>pick(i);
+  el('bucketLanes').append(btn);
+});
+byBucket.forEach((indices,key)=>{
+  const btn=document.createElement('button');
+  btn.type='button';
+  btn.onclick=()=>pick(indices[0]);
+  el('ledger').append(btn);
+});
+function showBucket(){
+  const saved=Number(el('previous').value);
+  const start=key=>key*10000000+Number(key===2 && saved>0)*3;
+  const key=classroom[chosen], members=byBucket[key];
+  const leader=members[0], rank=members.indexOf(chosen);
+  const base=start(key), pos=base+rank, end=base+members.length;
+  const best=Math.max(...members.map(i=>values[i]));
+  const source=members.find(i=>values[i]===best);
+  const before=key===2?saved:0, final=Math.max(best,before);
+  Array.from(el('bucketLanes').children).forEach((btn,i)=>{
+    btn.className=i===leader?'lead':classroom[i]===key?'kept':'';
+    btn.setAttribute('aria-pressed',String(chosen===i));
+    btn.setAttribute('aria-label',`lane ${i}，桶 ${classroom[i]}，值 ${values[i]}，组内编号 ${byBucket[classroom[i]].indexOf(i)}`);
+  });
+  byBucket.forEach((all,k)=>{
+    const btn=el('ledger').children[k], left=start(k), right=left+all.length-1;
+    btn.setAttribute('aria-pressed',String(k===key));
+    btn.innerHTML=`<b>桶 ${k} · ${all.length} 项</b><span>组长 lane ${all[0]}</span><span>${fmt(left)}${right===left?'':'～'+fmt(right)}</span>`;
+  });
+  text('bucketTrace',`lane ${chosen} 读到桶号 ${key}，组内 rank 为 ${rank}。它写入的原下标是 ${chosen}，参与比较的值是 ${values[chosen]}。`);
+  text('bRank',`桶 ${key} · rank ${rank}`);
+  text('bSize',`组长 lane ${leader}，共 ${members.length} 个成员`);
+  text('bCounter',`${fmt(base)} → ${fmt(end)}`);
+  text('bOld',`atomicAdd(&counter[${key}], ${members.length}) 返回 ${base}`);
+  text('bIndex',`${fmt(base)} + ${rank} = ${fmt(pos)}`);
+  text('bWrite',`indicesBuckets[${pos}] = ${chosen}`);
+  text('bRange',`桶 ${key} 已用 ${fmt(end)} − ${fmt(key*10000000)} = ${end-key*10000000} 项。本组写入的原下标依次为 ${members.join('、')}。`);
+  text('bItem',`lane ${chosen} 提供 ${values[chosen]}`);
+  text('bRead',`valueInBuckets[${chosen}] = ${values[chosen]}`);
+  text('bReduce',`组内最大值 ${best}`);
+  text('bSource',`lane ${source} 提供，组内全部 ${members.length} 个成员都得到 ${best}`);
+  text('bMax',`max(${before}, ${best}) = ${final}`);
+  text('bAtomic',`atomicMax(&bucketsMax[${key}], ${best})`);
+  text('bExplain',`执行原子更新的是组长 lane ${leader}。`+
+    (leader===source?'它恰好也提供了本组最大值。':`最大值来自同组的 lane ${source}，组长通过归约拿到了它。`)+
+    (before>best?`桶里已有更大的 ${before}，这次保留原值。`:`更新后桶 ${key} 的最大值为 ${final}。`));
+}
+el('previous').onchange=showBucket;
+showBucket();
+</script>
+</body>
+</html>

@@ -3213,7 +3213,7 @@ cmake --build "build/$sample" --target "$sample" --parallel
 | 95% | [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L112) | 此处导出的是页对齐的锁页主机内存，和 EGLStream 的 fd 有何区别？ |
 | 90% | [memMapIPCDrv](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L195) 和 [ptxjit](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L129) | 跨进程共享分配时各自怎么映射？驱动怎样链接 PTX？ |
 | 90% | [globalToShmemAsyncCopy](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L136) 和 [cudaTensorCoreGemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L423) | 分别追踪下一块数据的搬运与当前块的计算，以及一个 warp 怎样合作完成矩阵乘加。其余精度先看差异。 |
-| 70%～80% | [jacobiCudaGraphs](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L407) 和 [warpAggregatedAtomicsCG](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L42) | 原图参数变化了怎样复用？同一个 warp 可以怎样减少原子更新？ |
+| 70%～80% | [jacobiCudaGraphs](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L407) 和 [warpAggregatedAtomicsCG](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L50) | 原图参数变化了怎样复用？同一个 warp 可以怎样减少原子更新？ |
 | 30%～50% 起步 | 动态并行先读 [cdpSimplePrint](../cpp/3_CUDA_Features/cdpSimplePrint/)，其余递归算法与专用硬件示例按需回看 | 先认出谁启动了子任务、依赖什么设备条件，暂时跳过重复算法的实现细节。 |
 
 [CUDA Graphs](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html) 适合多次提交相似的工作流，尤其是大量短核函数的启动开销已经可见时。图本身不会改写归约算法。T400 的计算能力为 7.5，部分示例有更高硬件门槛，例如 [BF16 示例](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L684) 要求 SM 8.0。可先读思路。本章的第一组实测见下方流捕获笔记。
@@ -3722,3 +3722,142 @@ cmake -S cpp/3_CUDA_Features/binaryPartitionCG -B build/binaryPartitionCG -DCMAK
 cmake --build build/binaryPartitionCG --parallel 2
 ./build/binaryPartitionCG/binaryPartitionCG
 ```
+
+## 一次原子加怎样分出多个下标
+
+[过滤分支](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L86) · [atomicAggInc](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L50) · [切换输入与申请顺序](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.html)
+
+假设一组有 5 个线程要把正数写进同一个输出数组。由组长通过 `atomicAdd(counter, 5)` 一次预留连续的 5 个位置。每个成员用返回的旧值加上自己的组内编号，就有了唯一的写入下标。上一例 [binaryPartitionCG](#一个-warp-怎样按奇偶分组) 只需要组长写统计量。这次组长负责申请位置，每个入选线程仍要写自己的值。
+
+### 先从过滤条件看数据去向
+
+[main](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L322) 用 `rand() % 5` 填充 1000 万个 int。核函数的 `src` 和 `dst` 分别指向设备输入和输出，各预留 4000 万字节，足以应付全部通过的情形。`nres` 指向所有线程共享的一个设备 int，启动前[清零](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L348)。它在分配过程中表示已预留的位置数，核函数结束后才可把它当作写完的元素数。
+
+[核函数启动](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L355)使用 19532 个块，每块 512 个线程。总步长为 10000384，超过数组长度，最后一个块前 128 个线程有数据，余下 384 个不进循环。本次每个有效线程最多处理一个元素。只要 `src[i] > 0`，该线程就进入 `atomicAggInc(nres)`，返回后执行 `dst[返回的下标] = src[i]`。
+
+### 跟着 lane 6 走一次
+
+把计数器设为 100，模拟前面已经预留了 100 个位置。用一个 warp 输入 A，前 8 项是 `[0, 3, 0, 2, 4, 0, 1, 2]`，剩下 24 项为 0。这个独立用例中，5 个通过过滤的线程在调用点形成同一组。所有编号从 0 开始。
+
+| 原 lane | 输入 | 组内 rank | 广播前的 res | 广播后的 res | 最终写入 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 3 | 0 | 100 | 100 | `dst[100] = 3` |
+| 3 | 2 | 1 | 0 | 100 | `dst[101] = 2` |
+| 4 | 4 | 2 | 0 | 100 | `dst[102] = 4` |
+| 6 | 1 | 3 | 0 | 100 | `dst[103] = 1` |
+| 7 | 2 | 4 | 0 | 100 | `dst[104] = 2` |
+
+1. [cg::coalesced_threads()](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L55) 在分支内取得同一 warp 此刻一起执行的活跃线程。lane 0 没通过，lane 1 成为组内 0 号。lane 6 前面有 1、3、4 三个成员，组内编号为 3。实际执行中，同一 warp 满足谓词的线程也可能分批到达，按每次实际形成的组计算。[NVIDIA 对活跃组的说明](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/device-callable-apis.html#class-coalesced-group)
+2. [组长执行原子加](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L63)。计数器从 100 变为 105，lane 1 的局部变量 `res` 拿到旧值 100。其他成员的 `res` 仍为 0。原子操作保护同一计数器的读改写，其他组无法重复领取 100～104。[atomicAdd 的返回值](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#atomicadd)
+3. [active.shfl(res, 0)](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L69) 由全组调用，第二个参数指定源成员的组内编号。这里所有成员都读到 lane 1 的 100。若这时再去读全局计数器，读到的可能已是 105 或更大的值。
+4. [res + active.thread_rank()](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L74) 让 lane 6 返回 `100 + 3 = 103`。回到 [filter_arr](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L89)，它把 `src[6]` 的值 1 写到 `dst[103]`。若误加原 lane 号就会写到 106，超出本组范围。
+
+### 两组先后申请会改变什么
+
+另一个 warp 输入 B 仅 lane 0、2、4 非零，依次为 4、1、3。临时程序按指定顺序启动两个单 warp 核函数，共用一个从 100 开始的计数器。这样能分别复现两种分配次序，观察 `dst[100..107]`。
+
+| 申请顺序 | A 的旧值 | A 中 lane 6 写入 | B 的旧值 | 8 个新值 | 最终计数 |
+| --- | --- | --- | --- | --- | --- |
+| A 先，B 后 | 100 | `dst[103]` | 105 | 3、2、4、1、2、4、1、3 | 108 |
+| B 先，A 后 | 103 | `dst[106]` | 100 | 4、1、3、3、2、4、1、2 | 108 |
+
+在一次网格启动中，哪个组先更新计数器没有按输入下标排序的保证。若要求保留输入相对顺序，可回顾 scan，对每个元素的 0/1 保留标记做排他前缀和，得到前面有几个元素被保留。[NVIDIA 对两种过滤方式的比较](https://developer.nvidia.com/blog/cuda-pro-tip-optimized-filtering-warp-aggregated-atomics/)
+
+边界输入也从 100 开始。全零时没有线程调用 `atomicAggInc`，计数仍是 100。只有 lane 6 有效时它自己当组长，写到 100，计数变成 101。32 个线程都有效且组成一个活跃组时，组长一次加 32，全组写入 100～131，计数变成 132。
+
+### 过滤结果怎样核对
+
+[主机先拷回计数](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L358)，再据此申请 CPU 输出空间，只拷回有效部分。[CPU 逐个过滤](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L370)时可以直接递增局部计数。原例对过滤部分[只比较保留数量](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L395)，最后还会合并两个分桶测试的状态。[退出前](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L401)分别释放过滤所用的设备内存和主机内存。
+
+本次 T400、CUDA 13.2 原程序输出 `Warp Aggregated Atomics PASSED`。另用临时程序对原版过滤核函数和记录下标的副本分别核对了值的出现次数。下表取决于本机 C 运行库的随机数序列，原例本身不打印这些数字。
+
+| 值 | 0 | 1 | 2 | 3 | 4 | 合计 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 输入 | 1,998,464 | 1,999,544 | 1,999,008 | 2,001,252 | 2,001,732 | 10,000,000 |
+| 输出 | 0 | 1,999,544 | 1,999,008 | 2,001,252 | 2,001,732 | 8,001,536 |
+
+记录版另检查了每个保留元素的组内编号、组大小、广播值和写入下标。8,001,536 个位置各写一次，读回值与对应输入一致。本次有 312,500 个组长执行原子加。首个 warp 的 26 个成员拿到的起点恰为 2665，lane 6 的组内编号为 4，把 1 写到 `dst[2669]`。启动顺序、编译结果和记录代码都可能影响各组拿到的区间。这里统计的是源代码中组长执行更新的次数，不能直接换算成加速倍数。
+
+在仓库根目录构建并运行原例，计算能力 7.5 对应下面的 75。
+
+```bash
+cmake -S cpp/3_CUDA_Features/warpAggregatedAtomicsCG -B build/warpAggregatedAtomicsCG -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/warpAggregatedAtomicsCG --parallel 2
+./build/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG
+```
+
+## 同一个桶里分别写下标和最大值
+
+[main 的两个调用](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L387) · [点选 lane 3 和 lane 7](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.html#buckets) · [上一讲的单计数器](#一次原子加怎样分出多个下标)
+
+例子里有三次独立计算，输入都来自 `d_data_to_filter`。前面过滤掉的 0 在后面是合法的桶号。看第 297、298 行的参数就能确定，求最大值用不到分桶的输出。
+
+| 任务 | 由什么分组 | 组内谁更新全局状态 | 输出 |
+| --- | --- | --- | --- |
+| `filter_arr` | 进入 `src[i] > 0` 的活跃线程 | 组长给一个计数器加组大小，各成员再写值 | 保留的 `src[i]` |
+| [mapToBuckets](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L127) | 活跃组内 `srcArr[i]` 相同的成员 | 每个子组的组长更新对应桶的写入位置，各成员再写下标 | 每个桶收到了哪些原下标 `i` |
+| [calculateMaxInEachBuckets](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L230) | 同样按 `srcArr[i]` 分组 | 每个子组的组长提交一次组内最大值 | 每个桶对应的 `valueInBuckets[i]` 最大值 |
+
+可以想象图像处理时已为每个像素分了类。`i` 是像素在一维缓冲区里的位置，`srcArr[i]` 是它的类别，`valueInBuckets[i]` 是它的亮度。一个任务要列出每类的像素位置，另一个只求每类最亮的数值。
+
+### 桶号、组内编号和数组下标
+
+[mapIndicesToBuckets](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L148) 给五个桶各预留 `NUM_ELEMS = 10,000,000` 个 int，足够容纳所有元素集中到任意一桶的情形。`d_indicesBuckets` 是一段连续的 200,000,000 字节显存。另有五个 int 存放各桶下一次可预留的绝对下标。为了能直接写 `indicesBuckets[返回值]`，[初值](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L159)设为 `桶号 × NUM_ELEMS`。
+
+用单个 warp 复现上讲输入 A，保留原例的桶容量。下面是人工指定的两个输入数组，编号从 0 开始。后 24 个线程也进入桶 0。
+
+```text
+原下标 i          0   1   2   3   4   5   6   7   8～31
+srcArr[i]         0   3   0   2   4   0   1   2   全 0
+valueInBuckets[i] 11  7   36  12  25  8   42  90  全 0
+```
+
+[atomicAggIncMulti](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L97) 先取 `active`，再执行 `cg::labeled_partition(active, bucket)`。每个成员拿到自己所属的子组。同一父组中标签相同的成员可以相隔多个 lane。每个子组各自从 0 编号，其他 warp 也能有桶号相同的另一组。上次按奇偶分两组的 `binary_partition` 用的就是真假两种标签。这里允许多个整数标签，要求计算能力至少 7.0。[NVIDIA 分组接口](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/device-callable-apis.html#labeled-partition)
+
+| 桶 | 本轮成员的原 lane | 组长 | 计数器初值 | 本轮更新后 | 组内最大值 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 0 | 0、2、5、8～31 | 0 | 0 | 27 | 36 |
+| 1 | 6 | 6 | 10,000,000 | 10,000,001 | 42 |
+| 2 | 3、7 | 3 | 20,000,000 | 20,000,002 | 90 |
+| 3 | 1 | 1 | 30,000,000 | 30,000,001 | 7 |
+| 4 | 4 | 4 | 40,000,000 | 40,000,001 | 25 |
+
+1. 上讲的 lane 6 在五个正数里排第 4，rank 为 3。本次只有它的桶号为 1，所以自己当组长，在桶 1 内 rank 为 0，写 `indicesBuckets[10000000] = 6`。
+2. 桶 2 有两个成员。lane 3 执行 [atomicAdd](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L111)，计数器加 2，返回旧值 20,000,000。[shfl](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L116) 在该子组中广播旧值。lane 3 加 0，lane 7 加 1。
+3. 回到[写入语句](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L141)，得到 `indicesBuckets[20000000] = 3` 和 `indicesBuckets[20000001] = 7`。右侧为原下标 `i`。CPU 用末尾计数器减去桶起点，得到 20,000,002 − 20,000,000 = 2 项。
+
+### 最大值来自谁又由谁提交
+
+[主机另生成一份数值](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L265)。原例使用非负的 `rand()`，所以先把五个最大值清零。对可能全为负数的输入，初值应按实际值域选择，例如有符号 int 可以用 `INT_MIN`。
+
+[atomicAggMaxMulti](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L208) 再次按标签分组。这里形参 `counter` 实际指向 `bucketsMax`。桶 2 的 lane 3 和 7 分别传入 12 和 90。`cg::greater<int>()` 返回两个操作数中较大的数，`cg::reduce` 让两名成员都拿到 90。提供 90 的是 lane 7，执行 `atomicMax(&counter[2], 90)` 的是组长 lane 3。其他组也会更新同一地址，所以仍然需要原子操作。这里忽略 `atomicMax` 返回的旧值，没有为各成员分配下标的需求，可以省去上讲的广播。[归约运算符](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/device-callable-apis.html#reduce-operators) · [atomicMax](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#atomicmax)
+
+[演示中的三种初始状态](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.html#buckets)均已在 T400 上核对，后两种由临时程序直接预置桶 2 的计数器和已有最大值，模拟其他组先更新。
+
+| 桶 2 已有项数 | 已有最大值 | lane 7 写入的下标 | 组内最大值 | 桶 2 更新后的最大值 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 | 20,000,001 | 90 | 90 |
+| 3 | 60 | 20,000,004 | 90 | 90 |
+| 3 | 99 | 20,000,004 | 90 | 99 |
+
+### 两个分桶核函数的全量核对
+
+[分桶启动配置](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L172) 和[求最大值启动配置](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L278)用整数除法得到 19,531 个块，每块 512 个线程，总步长 9,999,872。剩下的 128 项由全局编号 0～127 的线程在第二轮处理。例如线程 0 先读 0，再读 9,999,872。它在两轮的原 lane 相同，桶号可以改变。
+
+在 T400、CUDA 13.2 上，临时程序用原版两个核函数处理 1000 万个按原例方法生成的输入。逐个取回每个桶的有效下标，检查是否越界、重复、漏掉或分到错误的桶，另用 CPU 对照五个最大值。全部通过。下表是本机这次记录，原程序只拷回计数器和最大值用于检查。
+
+| 桶 | 末尾计数器 | 实际项数 | 最大值 |
+| ---: | ---: | ---: | ---: |
+| 0 | 1,998,464 | 1,998,464 | 2,147,483,578 |
+| 1 | 11,999,544 | 1,999,544 | 2,147,482,561 |
+| 2 | 21,999,008 | 1,999,008 | 2,147,482,882 |
+| 3 | 32,001,252 | 2,001,252 | 2,147,483,611 |
+| 4 | 42,001,732 | 2,001,732 | 2,147,482,359 |
+
+### 桶的计数为什么可能被误判
+
+[原例的检查](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L184)遇到第一个不匹配的桶就 `break`，这时 `finalElems` 只累计到了当前桶。给临时副本注入一组错误的回读计数器 `[10000000, 10000000, 20000000, 30000000, 40000000]`，它表示所有项都进桶 0。CPU 明明只期望 1,998,464 项，但第一个桶已让 `finalElems == NUM_ELEMS`，于是 `!allMatch && finalElems != NUM_ELEMS` 为假，原程序打印 PASSED。这里模拟的是校验逻辑的输入，正常运行的核函数没有产生这个错误。
+
+[上游 PR #502](https://github.com/NVIDIA/cuda-samples/pull/502) 逐桶对照 CPU 计数，任一不匹配直接判失败。CPU 每个元素恰好计数一次，逐桶相等就保证总数也相等。另一处最大值校验中 `finalElems` 从未更新，直接使用比较结果即可。最后让进程退出状态和打印结果一致。分桶函数通过同一个清理路径释放两块主机数组和两块显存，包含 200,000,000 字节的索引数组。学习分支保留原例，修复分支没有改动核函数。
+
+T400 上两版默认输入均通过。临时副本另外测试全部报入首桶、首两桶各偏差一项且总数相同、末桶少一项、全部报入末桶、一个桶的最大值错误、过滤数量错误。原版首种误报成功，其他五种打印 FAILED 且退出码为 0。修复版六种均打印 FAILED 且退出码为 1。在 `mapIndicesToBuckets` 调用前后用 `cudaMemGetInfo` 观察可用显存，本次原版减少 192 MiB，修复版净变化为 0。该差值是这次运行的观测值，分配请求按前面的实际字节数计算。
