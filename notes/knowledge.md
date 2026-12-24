@@ -3622,3 +3622,52 @@ T400、CUDA 13.2 的临时计数结果如下。两种模式都在第 2954 轮停
 为观察失败路径，临时在第 2 轮捕获后给图定义额外添加了一个空节点。实测返回 `cudaErrorGraphExecUpdateFailure`（910），更新结果为 `cudaGraphExecUpdateErrorTopologyChanged`（2）。[更新调用](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L407)外层的 [checkCudaErrors](../Common/helper_cuda.h#L589) 遇到非零值直接退出，没走到后面的销毁和重新实例化。若要在项目里支持回退，需先识别可回退的更新失败，单独处理其他 API 错误。默认矩阵只轮换两个指针，没有触发此失败。[CUDA Runtime 的 Graph Management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__GRAPH.html)
 
 销毁时还要区分这两类对象。模式 0 每次更新仍使用原图的节点句柄，应把原图保留到最后一次节点更新结束。模式 1 一轮的图定义在实例化或更新完成、确认后续无需再用后就可 `cudaGraphDestroy`。最后对可执行实例调用 `cudaGraphExecDestroy`。原例成功路径只显式释放 `d_sum`，没有完整回收这些图对象。
+
+## 先提交的流会先跑完吗
+
+[StreamPriorities.cu](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.cu#L95) · [切换实测的优先级组合和轮次](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.html) · [NVIDIA 流优先级](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html#stream-prioritization)
+
+当两条流都有已就绪的计算，GPU 有机会优先调度高优先级流中尚未开始的工作。优先级不会让已在执行的工作停下来，也不承诺谁先开始或先结束。两个流如果有数据依赖，仍应由生产者在写完后记录事件，消费者在读之前用 `cudaStreamWaitEvent` 排入等待。
+
+[查询范围](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.cu#L123)时，第一个输出参数接收最低优先级，第二个接收最高优先级。T400 本次返回 0 和 −5，数值越小优先级越高。0 是默认优先级，本机同时也是最低优先级。其他设备要重新查询。两端相等时无法借此做出高低差异。
+
+[创建两条流](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.cu#L134)时，`cudaStreamCreateWithPriority(&st_hi, cudaStreamNonBlocking, priority_hi)` 通过第一个参数写回流句柄。第二个参数控制与传统默认流的隐式同步，第三个参数给出调度优先级。两个 API 成功时都返回 `cudaSuccess`。原例的两条流各用一对设备数组，互不读写对方的数据。实际项目中，等工作完成并用完结果后，分别用 `cudaEventDestroy`、`cudaStreamDestroy`、`cudaFree` 和 `free` 回收事件、流、设备数组和主机数组。原例最后直接结束进程。
+
+### 为何这里专门写了复制核函数
+
+主机端[准备四个数组](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.cu#L143)，设备端也有[四个独立分配](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.cu#L162)，每个 256 MiB，主机和设备各占 1 GiB 的数据空间。`h_dst_low` 和 `h_dst_hi` 仍在主机上。两次主机到设备的拷贝在事件计时前，计时后才把结果拷回主机并逐字节比较。
+
+计时区间内调用 [memcpy_kernel](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.cu#L70)。它是 SM 上的线程执行的普通 CUDA 核函数，计算内容恰好是从显存读一个 int 写回另一份显存。CUDA Runtime 对流优先级的说明指出，当前实现中主机和设备之间的传输不受这种优先级影响。[创建流的 API 说明](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__STREAM.html)
+
+[提交循环](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.cu#L198)中的 `i` 按字节计，`j = i / sizeof(int)` 换成指针要前进的元素数。每条流分两次处理 256 MiB。每次 128 MiB 有 33,554,432 个 int，共 1024 × 512 = 524,288 个线程，每个线程正好处理 64 项。下标从零开始，Block 1 的线程 3 得到 `id = 1 × 512 + 3 = 515`。
+
+| 第几次启动 | 数组起点 j | 第 1 项下标 | 第 2 项下标 | 第 64 项下标 |
+| --- | ---: | ---: | ---: | ---: |
+| 第一段 | 0 | 515 | 524803 | 33030659 |
+| 第二段 | 33554432 | 33554947 | 34079235 | 66585091 |
+
+第二次启动时传入的指针已偏移，核函数内部的首个局部下标仍是 515。[mem_init](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.cu#L88) 把下标当作值，所以第二段第一次读到 33554947，写进对应流的目标数组同一位置。每条流最后都要通过[整段 memcmp](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.cu#L227)。
+
+### 两条时间线分别包含什么
+
+令 A 对应 `st_low`，B 对应 `st_hi`，下标表示前后两段。CPU 依次提交 A₀、B₀、A₁、B₁。同一流内 A₀ 先于 A₁，B₀ 先于 B₁。两条流的结束事件均已提交后，CPU [先等待 A 的结束事件](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.cu#L214)，不会要求 B 等 A。B 可以在主机还在等 A 时完成。
+
+[每条流的耗时](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.cu#L236)由各自的开始和结束事件给出。间隔可包含资源等待及其他流的工作。两条流起点各自记录，把耗时相加无法得到总耗时，单看两段区间也无法判断具体哪个线程块何时在哪个 SM 上运行。[NVIDIA 事件计时说明](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__EVENT.html)
+
+在 T400、CUDA 13.2 上，原程序独立运行 5 次，A 和 B 的流内耗时中位数分别为 16.278 ms 和 8.311 ms。下面另用临时副本，保持提交顺序不变，创建后用 `cudaStreamGetPriority` 核对实际优先级，再在两流起始事件前记录并同步一个公共参考事件。每组 5 次，交换优先级后 A 和 B 的变量名仍保持原样。所有运行均通过两份数据的完整校验。
+
+| 临时对照 | A 优先级 | B 优先级 | A 耗时中位数 | B 耗时中位数 | 先到达结束事件 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| B 优先 | 0 | −5 | 16.787 ms | 8.551 ms | B，5 次 |
+| A 优先 | −5 | 0 | 8.286 ms | 16.363 ms | A，5 次 |
+| 同级 | 0 | 0 | 12.025 ms | 15.992 ms | A，5 次 |
+
+本次观察到优先级影响完成时刻。不要从同级这组推断跨流先进先出，也不要用这几组时间推断固定加速比。一个例子是相机预览和离线批量处理同时占用 GPU 时，把影响下一帧显示的短核函数放在高优先级流中，最后用帧延迟验证效果。
+
+[构建规则](../cpp/3_CUDA_Features/StreamPriorities/CMakeLists.txt#L24)针对 Linux 并跳过 aarch64。以下命令对应 T400 上的构建和原例，临时对照数据保存在同目录的离线演示中。
+
+```bash
+cmake -S cpp/3_CUDA_Features/StreamPriorities -B build/StreamPriorities -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/StreamPriorities --parallel 2
+./build/StreamPriorities/StreamPriorities
+```

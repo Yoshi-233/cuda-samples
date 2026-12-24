@@ -1519,6 +1519,17 @@ A 先打印 10 并写入条件 9。C 打印 9 到 1，最后把条件改成 0。
 
 </details>
 
+## 先等低优先级流会改变调度吗
+
+[两条流的四次提交](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.cu#L198)完成后，CPU 先等 `ev_end_low`，再等 `ev_end_hi`。这是否让高优先级流必须后完成？假设高优先级核函数要读取低优先级流写出的结果，设置优先级能代替同步吗？
+
+<details>
+<summary>区分 CPU 的等待、就绪工作的选择和数据依赖</summary>
+
+两条流的操作都已经提交，主机先等哪个事件不会给两个流之间添加依赖。高优先级流可能早已结束。若两个流共享有先后要求的数据，应在生产者完成写入的节点之后记录事件，让消费者在读之前等待该事件。消费者只有满足依赖后才有机会按优先级调度。[事件测到了什么](knowledge.md#两条时间线分别包含什么) · [对调优先级的实测数据](../cpp/3_CUDA_Features/StreamPriorities/StreamPriorities.html)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CUDA 流优先级 · 对调优先级，观察完成时间</title>
+<style>
+:root{--ink:#133145;--muted:#496375;--line:#c8d9d9;--teal:#006557;--a:#245989;--b:#984713;--bg:#f2f6f5}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:990px;margin:auto;padding:24px 16px 40px}
+h1,h2,p{margin:0}h1{font-size:clamp(24px,4.4vw,34px);line-height:1.35;margin:4px 0 10px}h2{font-size:18px}
+a{color:var(--teal);text-underline-offset:3px;overflow-wrap:anywhere}
+b,output,code{font-variant-numeric:tabular-nums}code{overflow-wrap:anywhere}
+section{border:1px solid var(--line);background:#fff;border-radius:14px;padding:19px;margin:15px 0}
+small,.sub,footer{font-size:13px;color:var(--muted)}
+.tag{color:var(--teal);font-size:13px;font-weight:700;letter-spacing:.04em}
+.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.apart{justify-content:space-between}
+button{cursor:pointer;font:inherit;color:var(--ink);background:white;padding:7px 14px;border:1px solid var(--line);border-radius:8px}
+button:hover{border-color:var(--teal)}button[aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:#fff}
+:focus-visible{outline:3px solid #bc691c;outline-offset:3px}
+#config{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:15px 0}
+#config button{padding:9px 6px;font-weight:600}#config span{display:block;font-weight:400;font-size:13px}
+#trial{gap:5px}#trial button{padding:4px 11px}
+#submits{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-top:12px}
+#submits b{padding:3px 10px;border-radius:6px;background:#e8f2fa;color:var(--a)}
+#submits .b{background:#fff0e5;color:var(--b)}
+.trace{display:grid;grid-template-columns:100px minmax(0,1fr) 100px;gap:8px;align-items:center;font-size:14px}
+.trace b{font-size:16px}.trace output{text-align:right;font:600 15px/1.3 ui-monospace,monospace}
+.trace small{display:block}
+#times{margin:15px 0 12px}
+.scale{position:relative;height:25px;color:var(--muted);font-size:12px}
+.scale span{position:absolute;transform:translateX(-50%)}.scale span:first-child{transform:none}.scale span:last-child{transform:translateX(-100%)}
+.track{height:62px;position:relative;background:repeating-linear-gradient(to right,var(--line) 0 1px,transparent 1px 25%);border-right:1px solid var(--line)}
+.bar{position:absolute;top:18px;display:block;height:26px;border-radius:3px;background:currentColor}
+.bar::after{content:"";position:absolute;width:3px;background:currentColor;top:-5px;bottom:-5px;right:0}
+.a{color:var(--a)}.b{color:var(--b)}
+#verdict{font-weight:700;background:var(--bg);padding:10px 12px;border-radius:8px;margin:12px 0 7px}
+#rowInfo{margin-top:12px;background:var(--bg);padding:12px;border-radius:8px}
+#rowInfo code{display:block;margin:4px 0}
+#median{padding-top:8px;border-top:1px solid var(--line);margin-top:10px}
+footer p{margin-top:8px}
+@media(max-width:600px){main{padding:16px 10px}section{padding:12px}#config{grid-template-columns:1fr}#config span{display:inline;margin-left:8px}
+.trace{grid-template-columns:48px minmax(0,1fr) 74px;gap:5px}.trace output{font-size:12px}.trace small{font-size:11px}.trace .pref{font-size:0}.trace .pref b{font-size:14px}
+#submits{gap:5px}#submits b{padding:3px 6px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<p class="tag">CUDA 03　/　StreamPriorities　/　T400 实测</p>
+<h1>先提交的流，会先跑完吗？</h1>
+<p>保持四次核函数的提交顺序不变，交换两条流的优先级。颜色始终跟着流，数值越小优先级越高。</p>
+</header>
+<noscript>请启用 JavaScript 以切换实测数据。</noscript>
+<section aria-labelledby="compare">
+<div class="row apart"><h2 id="compare">两条流，各复制 256 MiB</h2><a href="StreamPriorities.cu#L198">查看提交循环</a></div>
+<div id="submits" aria-label="CPU 的提交顺序">CPU 提交 <b>A₀</b> → <b class="b">B₀</b> → <b>A₁</b> → <b class="b">B₁</b></div>
+<p class="sub">A 对应源码里的 st_low，B 对应 st_hi。下标 0 和 1 分别表示前后两段，每段 128 MiB。对照实验中变量名保持原样。</p>
+<div id="config" role="group" aria-label="优先级组合">
+<button>提高 B<span>A = 0　B = −5</span></button>
+<button>提高 A<span>A = −5　B = 0</span></button>
+<button>同优先级<span>A = 0　B = 0</span></button>
+</div>
+<div class="row apart"><h2>事件记录的时间区间</h2><div class="row" id="trial" role="group" aria-label="组内运行序号">第几次</div></div>
+<div id="times">
+<div class="trace"><small>单位为 ms</small><div class="scale"><span style="left:0">0</span><span style="left:25%">5</span><span style="left:50%">10</span><span style="left:75%">15</span><span style="left:100%">20</span></div><small style="text-align:right">流内耗时</small></div>
+<div class="trace a"><div class="pref">流 <b>A</b><small id="pa"></small></div><div class="track"><i class="bar" id="barA"></i></div><output id="durA"></output></div>
+<div class="trace b"><div class="pref">流 <b>B</b><small id="pb"></small></div><div class="track"><i class="bar" id="barB"></i></div><output id="durB"></output></div>
+</div>
+<div id="verdict" aria-live="polite"></div>
+<p id="bounds" class="sub"></p>
+<p id="median"></p>
+</section>
+<section aria-labelledby="copy">
+<div class="row apart"><h2 id="copy">跟踪 Block 1 的线程 3</h2>
+<div id="half" class="row" role="group" aria-label="选择处理区间"><button>前 128 MiB</button><button>后 128 MiB</button></div></div>
+<p>每次启动 1024 × 512 个线程。这个线程的网格内编号始终是 1 × 512 + 3 = 515。</p>
+<div id="rowInfo">
+<code id="offset"></code>
+<code id="first"></code>
+<code id="second"></code>
+<code id="last"></code>
+</div>
+<p class="sub">这里把指针偏移还原成整个数组的下标。每个线程一共搬 64 个 int，两个流分别操作独立的源和目标数组。</p>
+</section>
+<footer>
+<p>数据来自 T400、CUDA 13.2 的临时对照程序。每组运行 5 次，创建后读回优先级，两个数组均做完整校验。为对齐时钟，先记录一个公共事件并等待它完成，再按原例记录各自的起止事件。图中没有估算每个核函数的起止时刻。</p>
+<p>横条表示同一条流两个事件之间经过的时间，可能包含等待和其他流的执行。两条横条重叠不能证明 SM 同时执行了两条流的线程块。优先级只影响调度倾向，无法保证每次运行的结束顺序。</p>
+<p class="row"><a href="StreamPriorities.cu#L123">查询优先级</a><a href="StreamPriorities.cu#L134">创建流</a><a href="StreamPriorities.cu#L70">复制核函数</a><a href="StreamPriorities.cu#L236">事件计时</a><a href="../../../notes/knowledge.md#先提交的流会先跑完吗">学习笔记</a></p>
+</footer>
+</main>
+<script>
+'use strict';
+// 组内每行依次保存 A 的开始、结束、用时，B 的开始、结束、用时。全部以毫秒表示。
+const samples=[
+  [
+    [0.014944, 17.195393, 17.180449, 0.018944, 8.78688, 8.767936],
+    [0.01024, 16.797695, 16.787457, 0.013856, 8.564384, 8.550528],
+    [0.01072, 15.962592, 15.951872, 0.014816, 8.145376, 8.13056],
+    [0.010592, 16.380384, 16.369793, 0.014016, 8.391008, 8.376992],
+    [0.010432, 17.26432, 17.253887, 0.014048, 8.821952, 8.807904]
+  ],
+  [
+    [0.009952, 8.66304, 8.653088, 0.01232, 17.14176, 17.12944],
+    [0.005728, 8.09296, 8.087232, 0.00832, 15.990368, 15.982048],
+    [0.011776, 8.343552, 8.331776, 0.0144, 16.510431, 16.496033],
+    [0.011296, 8.297696, 8.2864, 0.014144, 16.377632, 16.363487],
+    [0.01088, 8.020608, 8.009728, 0.013952, 15.850112, 15.83616]
+  ],
+  [
+    [0.016704, 12.253184, 12.23648, 0.022048, 16.271521, 16.249472],
+    [0.011584, 12.037056, 12.025472, 0.015072, 16.00688, 15.991808],
+    [0.010528, 11.98624, 11.975712, 0.013952, 15.93168, 15.917728],
+    [0.004864, 11.908832, 11.903968, 0.008224, 15.83584, 15.827616],
+    [0.010592, 12.056928, 12.046336, 0.01408, 16.018112, 16.004032]
+  ]
+];
+const levels=[[0,-5],[-5,0],[0,0]];
+const el=id=>document.getElementById(id),set=(id,value)=>{el(id).textContent=value};
+const ms=n=>n.toFixed(3)+' ms';
+let group=0,run=0,part=0;
+for(let i=0;i<5;i++){
+  const node=document.createElement('button');node.textContent=i+1;el('trial').append(node);
+}
+function choices(name,index,choose){
+  Array.from(el(name).children).forEach((b,i)=>{
+    b.setAttribute('aria-pressed',index===i);
+    b.onclick=()=>{choose(i);paint()};
+  });
+}
+function paint(){
+  choices('config',group,i=>group=i);choices('trial',run,i=>run=i);choices('half',part,i=>part=i);
+  const rows=samples[group], [a0,a1,a,b0,b1,b]=rows[run];
+  for(const [name,start,end,duration,priority] of [['A',a0,a1,a,levels[group][0]],['B',b0,b1,b,levels[group][1]]]){
+    const bar=el('bar'+name);
+    bar.style.left=(start*5)+'%';bar.style.width=((end-start)*5)+'%';
+    set('p'+name.toLowerCase(),'优先级 '+priority);
+    set('dur'+name,ms(duration));
+  }
+  set('verdict',`这次流 ${a1<b1?'A':'B'} 的结束事件提前了 ${ms(Math.abs(a1-b1))}。`);
+  set('bounds',`相对公共起点，A 的起止时刻为 ${a0.toFixed(3)} ～ ${a1.toFixed(3)} ms，B 为 ${b0.toFixed(3)} ～ ${b1.toFixed(3)} ms。`);
+  const med=i=>rows.map(r=>r[i]).sort((x,y)=>x-y)[2], wins=rows.filter(r=>r[1]<r[4]).length;
+  set('median',`本组 5 次的耗时中位数为 A ${ms(med(2))}、B ${ms(med(5))}。A 先结束 ${wins} 次，B 先结束 ${5-wins} 次。`);
+  const j=part*33554432;
+  set('offset',`i = ${j*4} 字节，j = i / 4 = ${j} 个 int`);
+  for(const [key,n] of [['first',0],['second',1],['last',63]]){
+    const pos=j+515+n*524288;
+    set(key,`第 ${n+1} 次　dst[${pos}] = src[${pos}] = ${pos}`);
+  }
+}
+paint();
+</script>
+</body>
+</html>
