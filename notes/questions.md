@@ -1530,6 +1530,17 @@ A 先打印 10 并写入条件 9。C 打印 9 到 1，最后把条件改成 0。
 
 </details>
 
+## 一个 warp 里为什么能有两个 0 号线程
+
+看 [分组和归约](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L92)。首轮的前四个值是 33、36、27、15。哪个 lane 会给全局奇数个数加 17，哪个 lane 会更新偶数和？为什么 lane 3 拿到了 433 却不做原子加？如果只有 lane 3 读到了奇数，它还用写回吗？
+
+<details>
+<summary>对照原 lane 和子组 rank</summary>
+
+lane 0 读到 33，是奇数组的 0 号，负责更新奇数个数和奇数和。lane 1 读到 36，是偶数组的 0 号，负责更新偶数和。lane 3 在奇数组内是 2 号，已经有人代它写回。若只有 lane 3 读到奇数，它自己就是该组的 0 号，要更新计数和总和。[对照三次写回](knowledge.md#一轮为什么只用三次原子加) · [切换到单个奇数](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.html)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

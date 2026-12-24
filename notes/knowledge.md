@@ -3671,3 +3671,54 @@ cmake -S cpp/3_CUDA_Features/StreamPriorities -B build/StreamPriorities -DCMAKE_
 cmake --build build/StreamPriorities --parallel 2
 ./build/StreamPriorities/StreamPriorities
 ```
+
+## 一个 warp 怎样按奇偶分组
+
+[原例核函数](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L72) · [逐轮点选线程和子组](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.html) · [NVIDIA 分组约定](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cooperative-groups.html#creating-cooperative-groups) · [binary_partition 接口](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/device-callable-apis.html#binary-partition)
+
+[main](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L145) 准备 102400 个 int，输入占 400 KiB。[initOddEvenArr](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L58) 通过 `rand() % 50` 填入 0～49。设备上的输出只有三个 int，即奇数个数、奇数之和和偶数之和。先[在同一条流里拷入并清零](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L162)，然后启动一次核函数，[拷回三个值并等这条流完成](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L180)。偶数个数可由总数减去奇数个数得出。
+
+### 同一个 lane 为什么能换组
+
+[占用率接口](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L171)在本机 T400 上给出 6 个块，每块 1024 个线程。于是整个网格有 6144 个线程，192 个 warp。[循环](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L84)从网格内的线性编号开始，步长为 6144。取 Block 0 的首个 warp，第一轮读取下标 0～31，下一轮读取 6144～6175。各下标从 0 开始。
+
+`cg::tiled_partition<32>(cta)` 按每 32 个线程划分块。`cg::binary_partition(tile32, elem & 1)` 在当前 32 个线程中按各自读到的值分组，返回调用线程所属的 `coalesced_group`。奇数的最低位是 1，偶数的最低位是 0。所有父组成员先参加分组，之后再按同一条件走各自分支。输入数组的位置和原 warp 中的 lane 均保持不变。一个组全是奇数或全是偶数时，只有一个非空子组。
+
+| 首轮 lane | 输入 | 所属组 | 子组 rank | 子组大小 | 每个成员拿到的和 |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 0 | 33 | 奇 | 0 | 17 | 433 |
+| 1 | 36 | 偶 | 0 | 15 | 410 |
+| 2 | 27 | 奇 | 1 | 17 | 433 |
+| 3 | 15 | 奇 | 2 | 17 | 433 |
+| 4 | 43 | 奇 | 3 | 17 | 433 |
+| 5 | 35 | 奇 | 4 | 17 | 433 |
+| 6 | 36 | 偶 | 1 | 15 | 410 |
+| 7 | 42 | 偶 | 2 | 15 | 410 |
+
+lane 3 读到 15，前面只有 lane 0、2 也读到奇数，所以它在奇数组排第 3，编号为 2。表只列前 8 个线程，组大小和总和覆盖全部 32 个。下一轮这个线程读到 `inputArr[6147] = 14`，前面两个偶数来自 lane 0、1。它在偶数组的编号也恰好为 2，拿到的和变为 452。该轮奇数组的新组长是 lane 2。
+
+### 一轮为什么只用三次原子加
+
+[奇数组](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L97)和[偶数组](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L115)分别用 `cg::reduce(subTile, elem, cg::plus<int>())` 求和。组内每个成员都参与归约并得到相同结果。只允许本组 rank 为 0 的线程提交本组贡献，可以避免重复相加。首轮实测如下。
+
+| 写回者 | 全局目标 | 本组贡献 |
+| --- | --- | ---: |
+| lane 0 | `numOfOdds` | +17 |
+| lane 0 | `sumOfOddAndEvens[0]` | +433 |
+| lane 1 | `sumOfOddAndEvens[1]` | +410 |
+
+其他 warp 也在更新这三个地址，所以组间仍需 `atomicAdd`。若直接逐元素更新，17 个奇数各做计数和求和，15 个偶数各做一次求和，首轮合计 49 次。先分组归约后只有 3 次。全偶时只需 1 次，全奇时只需 2 次。减少原子操作的次数不等于得到相同比例的加速，分组、分支和归约本身也有开销。
+
+[循环尾部](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L130)的 `cg::sync(tile32)` 让原来的 32 个线程在进入下一轮连续读之前汇合。它只同步本 tile，无法替代不同 warp 之间的原子更新。这里 `102400 = 16 × 6144 + 4096`，最后一轮还有 128 个完整 warp。若修改长度，注意不能让同一 tile 只有部分线程进入要求全员到达的集体操作。
+
+### 分组结果的实测核对
+
+在 T400、CUDA 13.2 上，原例输出 50945 个奇数，奇数和 1272565，偶数和 1233938，推得 51455 个偶数。具体输入序列受本机 C 运行库影响。[源码末尾](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.cu#L187)只打印数据，随后释放主机锁页数组和设备数组。长期使用时也应回收流句柄。
+
+用临时副本记录每个元素对应的 lane、子组编号、子组大小和归约值，逐项与 CPU 分组核对。原始输入覆盖 3200 组 32 元素，恰好每组都同时有奇偶数。另一组人工数据轮换全偶、全奇、只有 lane 3 为奇数、只有 lane 29 为偶数四种情况。两份 102400 元素输入的逐项记录和三个全局结果均通过核对。[演示](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.html)保留原输入首个 warp 的 17 轮和人工输入的四种分组。
+
+```bash
+cmake -S cpp/3_CUDA_Features/binaryPartitionCG -B build/binaryPartitionCG -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/binaryPartitionCG --parallel 2
+./build/binaryPartitionCG/binaryPartitionCG
+```
