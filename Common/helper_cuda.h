@@ -582,6 +582,9 @@ static const char *_cudaGetErrorEnum(NppStatus error) {
 }
 #endif
 
+// checkCudaErrors 把表达式的返回值送到这里。对 cudaError_t，cudaSuccess 为 0，非零值会打印并终止进程。
+// 如果调用方需要在某个错误上重试或回退，应先取得返回码，单独处理预期的错误，再检查其余错误。
+// 例如 cudaGraphExecUpdate 可能同时返回非零状态和具体的更新结果。直接包上宏会在检查更新结果之前退出。
 template <typename T>
 void check(T result, char const *const func, const char *const file,
            int const line) {
@@ -595,6 +598,7 @@ void check(T result, char const *const func, const char *const file,
 #ifdef __DRIVER_TYPES_H__
 // This will output the proper CUDA error strings in the event
 // that a CUDA host call returns an error
+// (val) 只执行一次，#val 把调用写成字符串供报错使用。文件名和行号取自宏的调用处。
 #define checkCudaErrors(val) check((val), #val, __FILE__, __LINE__)
 
 // This will output the proper error string when calling cudaGetLastError

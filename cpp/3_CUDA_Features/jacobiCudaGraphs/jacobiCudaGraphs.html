@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jacobi 迭代 · 图更新和双缓冲</title>
+<style>
+:root{--ink:#143047;--dim:#486071;--line:#c7d9dc;--read:#086652;--write:#964609;--page:#f2f6f5;--cool:#ebf7f1;--warm:#fff3e4}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1010px;margin:auto;padding:24px 18px 38px}
+h1,h2,p{margin:0}h1{font-size:clamp(23px,4.4vw,34px);line-height:1.4;margin:4px 0}h2{font-size:18px}
+a{color:var(--read);text-underline-offset:3px;overflow-wrap:anywhere}small,footer,.hint{color:var(--dim);font-size:13px}
+code,.num,output{font:inherit;font-family:ui-monospace,Consolas,monospace;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.num{font-size:clamp(16px,3.2vw,24px);font-weight:700}
+.kicker{font-size:13px;font-weight:700;color:var(--read);letter-spacing:.04em}
+section{border:1px solid var(--line);background:white;padding:18px;border-radius:15px;margin:15px 0}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.apart{justify-content:space-between}
+button{border:1px solid var(--line);padding:6px 13px;background:#fff;color:var(--ink);font:inherit;border-radius:8px;cursor:pointer}
+button[aria-pressed=true],#next:enabled{background:var(--read);border-color:var(--read);color:#fff}
+button:disabled{opacity:.5;cursor:default}button:hover:enabled{border-color:var(--read)}
+:focus-visible{outline:3px solid #ba681c;outline-offset:3px}
+input{display:block;accent-color:var(--read);width:100%;margin:11px 0 14px;cursor:pointer}
+.duo,.mem{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.mem{grid-template-columns:1fr 42px 1fr;align-items:center;margin:18px 0 10px}
+.mem article,.metric{min-width:0;padding:14px;border-radius:10px;background:var(--page)}
+.mem article[data-role=read]{background:var(--cool);color:var(--read)}
+.mem article[data-role=write]{background:var(--warm);color:var(--write)}
+.mem article b{font-size:14px}.mem .num{display:block;margin-top:5px}
+#arrow{font-size:32px;text-align:center}
+.axis{position:relative;margin:16px 5px 0;background:#ffffff;box-shadow:inset 0 0 0 1px #9aafaf;border-radius:8px;height:6px}
+.axis::before{position:absolute;content:"";left:50%;background:var(--ink);width:1px;top:-5px;height:16px}
+.pin{position:absolute;background:currentColor;width:12px;height:12px;border:1px solid white;border-radius:50%;transform:translate(-50%,-25%)}
+.ticks{display:flex;justify-content:space-between;margin-top:5px;font-size:12px}
+#call{display:block;text-align:center;padding:6px 0 0;font-weight:600}
+#rows{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin:12px 0}
+#rows button{padding:6px 3px}#rows span{display:block;font-size:12px}
+ol{padding:0;margin:0;list-style:none;counter-reset:step}li{display:grid;grid-template-columns:29px 1fr;gap:8px;padding:10px 0;border-top:1px solid #e3ebeb}
+li::before{counter-increment:step;content:counter(step);background:var(--cool);color:var(--read);font:bold 14px/25px system-ui;border-radius:50%;width:25px;height:25px;text-align:center}
+li code{display:block;color:var(--dim);line-height:1.55;margin-top:3px}
+.metric .num{display:block}.duo{margin:12px 0 0}#stop{color:var(--write);font-weight:700}#stop[data-done=true]{color:var(--read)}
+footer p{margin-top:7px}
+#ways{margin-top:12px}#ways button{flex:1 1 165px;font-weight:600}
+#ways code{font-weight:400;font-size:13px}
+#route{background:var(--page);border-radius:10px;padding:12px;margin-top:12px}
+#route p{margin-top:6px}#route b{font-size:14px}
+#route code{font-weight:600}#picked{color:var(--write)}
+#flow{display:grid;grid-template-columns:1fr auto 1.55fr auto 1fr;gap:10px;align-items:center;text-align:center;margin:12px 0}
+#flow a{border:1px solid var(--line);border-radius:10px;padding:7px 4px;text-decoration:none;font-weight:600}
+#flow a:hover{text-decoration:underline}#flow small{display:block;font-weight:400}
+#flow a:nth-child(3){background:var(--cool);border-color:var(--read)}
+#routeDetails{margin:10px 0 4px}#totals{margin-top:8px}
+#skipBtn{color:var(--write);background:var(--warm);font-size:14px}
+#skipBtn[aria-pressed=true]{color:white;background:var(--write);border-color:var(--write)}
+#experiment{margin-top:8px;border-left:3px solid var(--write);padding:4px 10px;background:var(--warm);color:#793710}
+@media(max-width:620px){
+ #flow{grid-template-columns:1fr;gap:4px}#flow span{line-height:1;transform:rotate(90deg);justify-self:center}
+ #ways button{flex:1 1 92px;padding:5px;font-size:14px}#ways code{display:block}
+}
+@media(max-width:650px){
+ main{padding:17px 10px}section{padding:12px}#rows{grid-template-columns:repeat(4,1fr)}
+ .duo{grid-template-columns:1fr}.mem{grid-template-columns:minmax(0,1fr) 25px minmax(0,1fr);gap:4px}
+ .mem article{padding:9px 6px}#arrow{font-size:22px}.mem article b{font-size:12px}
+ .mem .num{font-size:clamp(13px,3.9vw,17px)}.mem .row{gap:4px}button{padding:6px 10px}#call{font-size:13px}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="kicker">CUDA 03　/　jacobiCudaGraphs　/　<span id="method"></span></div>
+<h1>这一轮，谁读旧值，谁写新值？</h1>
+<p>选一种提交方式，点「下一轮」观察两个地址怎样交换。切到图模式后，可以尝试漏掉第二轮更新。</p>
+</header>
+<noscript>请在浏览器中启用 JavaScript 以切换轮次。</noscript>
+<section id="methods" aria-labelledby="iteration">
+<div class="row" id="ways" role="group" aria-label="选择提交方式">
+<button value="2">普通提交 <code>模式 2</code></button>
+<button value="0">更新一个节点 <code>模式 0</code></button>
+<button value="1">重新捕获整图 <code>模式 1</code></button>
+</div>
+<hr style="margin:14px 0;border:0;border-top:1px solid var(--line)">
+<div class="row apart">
+<h2 id="iteration"><label for="slider">第 <output id="round" for="slider"></output> 轮</label>　<code id="k"></code></h2>
+<div class="row"><button id="prev">上一轮</button><button id="next">下一轮</button></div>
+</div>
+<input id="slider" type="range" min="1" max="2954" step="1" value="1" aria-label="迭代轮次">
+<div class="row" id="jump" aria-label="跳到关键轮次"></div>
+<div id="route">
+<div class="row apart"><b id="phase"></b><button id="skipBtn" aria-pressed="false">试试第 2 轮漏更新</button></div>
+<p id="describe"></p>
+<div id="routeDetails" class="row apart">
+<div>图定义 <code id="template"></code></div><div>可执行实例 <code id="picked"></code></div>
+</div>
+<p id="experiment" hidden>对照实验只跑两轮。省掉更新后，实例仍从全零的 d_x 读取，覆盖 d_x_new。第二轮没有前进。点「恢复正常更新」对照正确结果。</p>
+<p id="totals" class="hint"></p>
+</div>
+<div id="flow">
+<a id="zero">清零 d_sum<small>8 字节</small></a><span aria-hidden="true">→</span>
+<a id="arg">JacobiMethod<small id="direction"></small></a><span aria-hidden="true">→</span>
+<a id="readback">读回 sum<small>8 字节</small></a>
+</div>
+<p class="hint" id="after"></p>
+<div class="mem">
+<article id="left">
+<div class="row apart"><b><code>d_x</code></b><b id="leftRole"></b></div>
+<span class="num" id="leftVal"></span>
+<div class="axis"><i id="leftPin" class="pin"></i></div><div class="ticks"><span>0</span><span>1</span><span>2</span></div>
+</article>
+<div id="arrow" aria-hidden="true"></div>
+<article id="right">
+<div class="row apart"><b><code>d_x_new</code></b><b id="rightRole"></b></div>
+<span class="num" id="rightVal"></span>
+<div class="axis"><i id="rightPin" class="pin"></i></div><div class="ticks"><span>0</span><span>1</span><span>2</span></div>
+</article>
+</div>
+<p class="hint">显示本轮核函数完成时两个数组在下标 <b id="idx"></b> 处的值。中间刻度 1 是精确解。</p>
+<a id="call" href="jacobi.cu#L481" aria-live="polite"></a>
+</section>
+<section aria-labelledby="trace">
+<div class="row apart"><h2 id="trace">Block 1　·　跟踪一行</h2><a href="jacobi.cu#L71">JacobiMethod</a></div>
+<p class="hint">点选最后负责写回的线程。计算每一行点积时，块内 256 个线程都会参加。下标从 0 开始。</p>
+<div id="rows" aria-label="选择线程和输出行"></div>
+<ol>
+<li><div><a href="jacobi.cu#L82">搬到共享内存</a><code id="load"></code></div></li>
+<li><div><a href="jacobi.cu#L105">每线程负责两列</a><code id="terms"></code></div></li>
+<li><div><a href="jacobi.cu#L122">8 个 warp 各减掉自己的部分和</a><code id="residual"></code></div></li>
+<li><div><a href="jacobi.cu#L146">等全块算完，前 8 个线程各写一行</a><code id="update"></code></div></li>
+</ol>
+</section>
+<section aria-labelledby="judge">
+<div class="row apart"><h2 id="judge">CPU 为什么停在第 2,954 轮？</h2><span id="stop" aria-live="polite"></span></div>
+<div class="duo">
+<div class="metric"><a id="judgeLine" href="jacobi.cu#L493">每轮判断　Σ |dx|</a><output class="num" id="sum"></output><p id="why"></p></div>
+<div class="metric"><a href="jacobi.cu#L170">与精确解的距离　Σ |xᵢ − 1|</a><output class="num" id="error"></output><p id="final"></p></div>
+</div>
+</section>
+<footer>
+<p><a href="main.cpp#L221">默认方程组</a> 的每行都有 1 个 513 和 511 个 1，右端项为 1024。从全零出发，各分量在数学上始终相等。页面按 <code>u′ = (1024 − 511u) / 513</code> 推算，GPU 浮点归约的末位可能有差异。T400 原例三种模式均在第 2,954 轮停止。切换模式或轮次会回到正常路径。计数仅包括主迭代，达到阈值后另行计算 finalError。</p>
+<nav class="row" aria-label="源码和笔记" style="gap:6px 19px;margin-top:10px"><a href="main.cpp#L186">三种提交方式</a>
+<a href="jacobi.cu#L475">普通迭代</a>
+<a href="jacobi.cu#L322">单节点更新</a>
+<a href="jacobi.cu#L407">整图更新</a>
+<a href="../../../notes/knowledge.md#同一张图怎样交换两个指针">图更新笔记</a>
+<a href="../../../notes/knowledge.md#为什么每轮交换两个解向量">学习笔记</a></nav>
+</footer>
+</main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const text=(id,value)=>{el(id).textContent=value};
+const slider=el('slider'), limit=Number(slider.max), values=[0], threshold=Math.fround(1e-2);
+for(let r=1;r<=limit;r++) values.push((1024-511*values[r-1])/513);
+const fixed=v=>v.toFixed(9);
+let t=3, mode=2, skip=false;
+if(location.hash==='#methods'){mode=0;slider.value=2}
+for(const button of el('ways').children){
+  button.onclick=()=>{mode=Number(button.value);skip=false;draw()};
+}
+el('skipBtn').onclick=()=>{skip=!skip;slider.value=2;draw()};
+function source(id,line){el(id).href='jacobi.cu#L'+line}
+function stage(r,k,src,dst){
+  const direct=mode===2, one=mode===0, fromOld=k%2===0;
+  for(const b of el('ways').children)b.setAttribute('aria-pressed',Number(b.value)===mode);
+  text('method','gpumethod = '+mode);
+  el('skipBtn').hidden=direct;
+  el('skipBtn').setAttribute('aria-pressed',skip);
+  text('skipBtn',skip?'恢复正常更新':'试试第 2 轮漏更新');
+  el('routeDetails').style.display=direct?'none':'flex';
+  el('experiment').hidden=!skip;
+  const actual=src+' → '+dst;
+  text('direction',actual);
+  text('template',one||fromOld?'d_x → d_x_new':'d_x_new → d_x');
+  text('picked',actual);
+  const lines=direct?[477,fromOld?481:484,488,493]:one?[260,280,300,331]:[385,fromOld?389:392,394,428];
+  ['zero','arg','readback','judgeLine'].forEach((id,i)=>source(id,lines[i]));
+  source('call',direct?lines[1]:one?(src==='d_x'?274:312):(src==='d_x'?389:392));
+  const link=(line,title)=>'<a href="jacobi.cu#L'+line+'">'+title+'</a>';
+  let detail,count,heading;
+  if(direct){
+    heading='CPU 依次提交三项操作';
+    detail='每轮在同一条流上按顺序提交清零、计算和读回，启动核函数时直接选择读写指针。';
+    count='迭代部分累计提交 '+r+' 次清零、'+r+' 次核函数、'+r+' 次读回。';
+  }else if(one){
+    heading='一次手动建图，每轮切换中间节点';
+    detail='原图用 NodeParams0 建立。'+(skip?'这轮跳过单节点更新。':'这轮用 '+link(fromOld?274:312,fromOld?'NodeParams0':'NodeParams1')+' 调用 '+link(322,'cudaGraphExecKernelNodeSetParams')+'，只修改实例。');
+    count='累计建图 1 次，实例化 1 次，设置节点参数 '+(r-Number(skip))+' 次，启动 '+r+' 次。';
+  }else{
+    heading='每轮重新录制，复用可执行实例';
+    detail='本轮'+link(384,'开始捕获')+'，录入三项操作，'+link(396,'结束捕获')+'。'+
+      (k===0?'首次调用 '+link(400,'cudaGraphInstantiate')+'。':skip?'这轮跳过整图更新。':'用新图调用 '+link(407,'cudaGraphExecUpdate')+'，更新原来的实例。');
+    count='累计捕获 '+r+' 次，实例化 1 次，整图更新 '+(k-Number(skip))+' 次，启动 '+r+' 次。';
+  }
+  text('phase',heading);
+  el('describe').innerHTML=detail;
+  text('totals',count);
+  el('after').innerHTML=(direct?'三个操作分别提交。':link(one?326:424,'cudaGraphLaunch')+' 一次提交上面三个节点。')+
+    'CPU 用 '+link(direct?489:one?327:425,'cudaStreamSynchronize')+' 等本轮读回，再判断是否继续。';
+}
+for(const r of [1,2,3,1000,2000,2953,2954]){
+  const b=document.createElement('button');
+  b.textContent='第 '+r+' 轮'; b.value=r; b.onclick=()=>go(r); el('jump').append(b);
+}
+for(let i=0;i<8;i++){
+  const b=document.createElement('button');
+  b.innerHTML=`线程 ${i}<span>行 ${8+i}</span>`;
+  b.onclick=()=>{t=i; draw()};el('rows').append(b);
+}
+function go(r){skip=false;slider.value=r;draw()}
+el('prev').onclick=()=>go(Number(slider.value)-1);
+el('next').onclick=()=>go(Number(slider.value)+1);
+slider.oninput=()=>go(slider.value);
+function memory(id,isRead,v){
+  el(id).dataset.role=isRead?'read':'write';
+  text(id+'Role',isRead?'读旧值':'写新值');
+  text(id+'Val',fixed(v));
+  el(id+'Pin').style.left=(50*v)+'%';
+}
+function draw(){
+  const r=Number(slider.value),k=r-1,execK=skip?0:k,even=execK%2===0,old=values[execK],out=values[execK+1];
+  const row=8+t,slot=row%9,offset=512*row,dx=out-old,total=512*Math.abs(dx),done=total<=threshold;
+  const src=even?'d_x':'d_x_new',dst=even?'d_x_new':'d_x';
+  text('round',r);text('k',`k = ${k}`);text('idx',row);
+  el('prev').disabled=r===1;el('next').disabled=r===limit||skip;
+  for(const b of el('jump').children)b.setAttribute('aria-pressed',Number(b.value)===r);
+  Array.from(el('rows').children).forEach((b,i)=>b.setAttribute('aria-pressed',i===t));
+  memory('left',even,even?old:out);memory('right',!even,even?out:old);
+  text('arrow',even?'→':'←');text('call',`JacobiMethod(…, ${src}, ${dst}, d_sum)`);
+  stage(r,k,src,dst);
+  text('load',`线程 ${t} 读 ${src}[${t}] 和 ${src}[${t+256}]，并把 b[${row}] 放入 b_shared[${slot}]。`);
+  text('terms',`线程 ${t} 算 A[${offset+t}] × ${fixed(old)} + A[${offset+t+256}] × ${fixed(old)} ≈ ${fixed(2*old)}。对角元 A[${offset+row}] = 513 由线程 ${row} 处理。`);
+  text('residual',`b_shared[${slot}] = 1024 − ${fixed(1024*old)} ≈ ${fixed(1024-1024*old)}。`);
+  text('update',`线程 ${t} 算 dx ≈ ${fixed(dx)}，将旧值加上 dx，写入 ${dst}[${row}] ≈ ${fixed(out)}。`);
+  text('sum',fixed(total)); text('error',fixed(512*Math.abs(out-1)));
+  text('stop',skip?'未达到阈值，实验到此结束':done?'达到阈值，停止迭代':'继续下一轮');el('stop').dataset.done=done;
+  text('why',`512 × |dx| ${done?'≤':'>'} 0.01。CPU 等这条流完成，再检查读回的 8 字节。`);
+  text('final',done?`finalError 读取 ${dst}，打印 GPU error 4.988e-03。`:'这里给出推算值。源码只在达到停止条件后才计算它。');
+}
+draw();
+</script>
+</body>
+</html>

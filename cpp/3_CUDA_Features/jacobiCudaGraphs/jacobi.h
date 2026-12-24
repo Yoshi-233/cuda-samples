@@ -28,6 +28,9 @@
 #ifndef JACOBI_H
 #define JACOBI_H
 
+// main.cpp 和 jacobi.cu 共用同一维数。A 的行数、列数、行跨度（以 float 为单位）都为 512。
+// b 和两份解向量各有 512 个 double。设备端还把这个常量用作每个块内 x_shared 的静态长度。
+// 同目录演示的数值、行号和轮次按默认维数推算。
 #define N_ROWS 512
 
 #endif

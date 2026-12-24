@@ -1497,6 +1497,28 @@ A 先打印 10 并写入条件 9。C 打印 9 到 1，最后把条件改成 0。
 
 </details>
 
+## 最后一轮的解在哪个数组
+
+[普通迭代](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L475) 里，核函数始终写自己的 `x_new[i]`。第 2 轮写到 `main` 的哪个数组？第 2954 轮结束后，应该把哪个地址传给 `finalError`？为什么第 2953 轮的解与全 1 向量的总距离已经不到 0.01，却还要再算一轮？
+
+<details>
+<summary>沿着第 4、5 个参数看输入和输出</summary>
+
+轮次比循环变量 `k` 大 1。第 2 轮和第 2954 轮的 `k` 都是奇数，读 `d_x_new`，写 `d_x`，所以最后读 `d_x`。第 2953 轮与精确解的总距离约为 0.00500736，但这轮改动总量约为 0.01003432。CPU 用后者判断停止。[两种求和的区别](knowledge.md#为什么第-2953-轮还不能停) · [切换最后两轮](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobiCudaGraphs.html)
+
+</details>
+
+## 第二轮录对了为什么还会算错
+
+在模式 1 的第 2 轮，已经[捕获了读取 x_new、写入 x 的核函数](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L392)。如果此时跳过整图更新，直接用之前的 `graphExec` 启动，Block 1 的线程 3 最后写哪个数组？如果模式 0 正常更新实例，再查原图中核函数的参数，看到的方向是什么？
+
+<details>
+<summary>对照图定义和可执行实例</summary>
+
+模式 1 的新定义已交换地址，旧实例仍读 `d_x`、写 `d_x_new`。于是 `d_x_new[11]` 又被写成 1.996101365，`d_x[11]` 仍为 0。模式 0 正常更新实例后，原图里依然是 `d_x → d_x_new`，实例已改为 `d_x_new → d_x`。[四组临时实验](knowledge.md#第二轮漏更新会发生什么) · [切换录制和执行方向](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobiCudaGraphs.html#methods)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

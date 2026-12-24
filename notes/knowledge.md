@@ -449,7 +449,7 @@ OpenGL 用 `pbo` 绑定缓冲区，CUDA 用 `cuda_pbo_resource` 管理注册关�
 | 顺着代码读 | 这个 CPU 线程当前使用谁 | 对接下来的影响 |
 | --- | --- | --- |
 | [cuInit(0)](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L118) | 初始化 Driver | 0 是保留标志，选设备在下一步。 |
-| [findCudaDevice](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L122) | `P` | 走默认选卡分支时，辅助函数调用 [cudaSetDevice](../Common/helper_cuda.h#L909)，在当前环境中使该设备的主上下文成为当前上下文。 |
+| [findCudaDevice](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L122) | `P` | 走默认选卡分支时，辅助函数调用 [cudaSetDevice](../Common/helper_cuda.h#L913)，在当前环境中使该设备的主上下文成为当前上下文。 |
 | [cuCtxCreate](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L133) | `C` | 把新上下文压到当前线程的上下文栈顶。后面加载的模块、分配的显存和创建的流都属于 `C`。 |
 | [cuCtxDestroy](../cpp/0_Introduction/simpleDrvRuntime/simpleDrvRuntime.cpp#L282) | 恢复到 `P` | 自建上下文已经销毁，原模块的函数句柄和这条流不能继续使用。 |
 
@@ -983,7 +983,7 @@ readelf -d build/deviceQuery/deviceQuery | grep libcudart
 
 ### 一个 SM 能同时放几个块
 
-[核心数的计算](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L159)用到了 [_ConvertSMVer2Cores](../Common/helper_cuda.h#L648)。`(7 << 4) + 5 = 0x75`，查到[每个 SM 有 64 个 CUDA Core](../Common/helper_cuda.h#L670)，整卡共 `6 × 64 = 384` 个。T400 [每个 SM 最多驻留 1024 个线程](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L252)，整卡最多驻留 6144 个线程。驻留表示 SM 保留了线程的执行状态，调度器从就绪的 warp 中选择要发射的指令。
+[核心数的计算](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L159)用到了 [_ConvertSMVer2Cores](../Common/helper_cuda.h#L652)。`(7 << 4) + 5 = 0x75`，查到[每个 SM 有 64 个 CUDA Core](../Common/helper_cuda.h#L674)，整卡共 `6 × 64 = 384` 个。T400 [每个 SM 最多驻留 1024 个线程](../cpp/1_Utilities/deviceQuery/deviceQuery.cpp#L252)，整卡最多驻留 6144 个线程。驻留表示 SM 保留了线程的执行状态，调度器从就绪的 warp 中选择要发射的指令。
 
 固定 [matrixMul 的输出尺寸](../cpp/0_Introduction/matrixMul/matrixMul.cu#L361)为 320 行、640 列。下标从 0 开始。比较两种分块时保持矩阵大小不变，单独改变块边长。下表的网格由尺寸推算，资源用量和驻留上限由临时程序查询，未测速度。
 
@@ -3213,7 +3213,7 @@ cmake --build "build/$sample" --target "$sample" --parallel
 | 95% | [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L112) | 此处导出的是页对齐的锁页主机内存，和 EGLStream 的 fd 有何区别？ |
 | 90% | [memMapIPCDrv](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L195) 和 [ptxjit](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L129) | 跨进程共享分配时各自怎么映射？驱动怎样链接 PTX？ |
 | 90% | [globalToShmemAsyncCopy](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L136) 和 [cudaTensorCoreGemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L423) | 分别追踪下一块数据的搬运与当前块的计算，以及一个 warp 怎样合作完成矩阵乘加。其余精度先看差异。 |
-| 70%～80% | [jacobiCudaGraphs](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L310) 和 [warpAggregatedAtomicsCG](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L42) | 原图参数变化了怎样复用？同一个 warp 可以怎样减少原子更新？ |
+| 70%～80% | [jacobiCudaGraphs](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L407) 和 [warpAggregatedAtomicsCG](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L42) | 原图参数变化了怎样复用？同一个 warp 可以怎样减少原子更新？ |
 | 30%～50% 起步 | 动态并行先读 [cdpSimplePrint](../cpp/3_CUDA_Features/cdpSimplePrint/)，其余递归算法与专用硬件示例按需回看 | 先认出谁启动了子任务、依赖什么设备条件，暂时跳过重复算法的实现细节。 |
 
 [CUDA Graphs](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html) 适合多次提交相似的工作流，尤其是大量短核函数的启动开销已经可见时。图本身不会改写归约算法。T400 的计算能力为 7.5，部分示例有更高硬件门槛，例如 [BF16 示例](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L684) 要求 SM 8.0。可先读思路。本章的第一组实测见下方流捕获笔记。
@@ -3510,3 +3510,115 @@ cmake -S cpp/3_CUDA_Features/graphMemoryFootprint -B build/graphMemoryFootprint 
 cmake --build build/graphMemoryFootprint --parallel 2
 ./build/graphMemoryFootprint/graphMemoryFootprint
 ```
+
+## 为什么每轮交换两个解向量
+
+[按轮次查看读写方向和下标](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobiCudaGraphs.html) · [main 选择三种路径](../cpp/3_CUDA_Features/jacobiCudaGraphs/main.cpp#L186) · [普通迭代](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L454)
+
+`jacobiCudaGraphs` 有三种提交方式。先从 `-gpumethod=2` 读起，三种路径都调用同一个 `JacobiMethod`。本例的图每次只做一轮的清零、计算和读回。是否还要下一轮，由主机检查这轮的结果后决定。
+
+### 一轮内所有行都读同一份旧值
+
+[维数](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.h#L34)为 512。[createLinearSystem](../cpp/3_CUDA_Features/jacobiCudaGraphs/main.cpp#L221) 把 `A` 设成行主序的 512 × 512 矩阵，对角元都是 513，其余元素都是 1，`b[i]` 都是 1024。每行与全 1 向量做点积得到 `513 + 511 = 1024`，因此可以用已知答案检查数值误差。
+
+给定上轮的 `x`，先算一行还差多少，再除以对角元，得到这一行需要的改变量 `dx`。例如第 1 轮（`k = 0`）从全零出发，第 0 行会算出 `1024 / 513 ≈ 1.996101365`。若立刻把它写回旧数组，第 1 行的点积可能提前读到这个数。Jacobi 要求第 1 行这轮也用全零的旧解。
+
+[CPU 版](../cpp/3_CUDA_Features/jacobiCudaGraphs/main.cpp#L240) 先更新 `x_new`，完成整轮后才逐个复制给 `x`。因此下一轮开始时两份内容相同，`x_new[i] += temp_dx` 的起点正好是旧解。GPU 在 [main](../cpp/3_CUDA_Features/jacobiCudaGraphs/main.cpp#L171) 一次申请两段各 4096 字节的显存并清零，之后轮流写，省去整轮复制。`main` 最后[释放两段显存](../cpp/3_CUDA_Features/jacobiCudaGraphs/main.cpp#L206)。
+
+| 轮次 | 循环变量 | 核函数形参 `x` 读 | 形参 `x_new` 写 | 刚写完的下标 11 |
+| --- | --- | --- | --- | --- |
+| 1 | [k = 0](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L481) | `d_x` | `d_x_new` | 1.996101365 |
+| 2 | [k = 1](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L484) | `d_x_new` | `d_x` | 0.007782072 |
+| 3 | k = 2 | `d_x` | `d_x_new` | 1.988349632 |
+| 2954 | k = 2953 | `d_x_new` | `d_x` | 0.999990258 |
+
+从全零出发，这个特殊方程组各分量在数学上始终相同。令上次的值为 `u`，行点积就是 `1024u`。新值为 `u + (1024 − 1024u)/513 = (1024 − 511u)/513`。每轮相对 1 的偏差乘以 `−511/513`，所以在 1 的两边来回跳，幅度缓慢缩小。此简化依赖默认矩阵、右端项和初值。
+
+### 从线程 3 跟到第 11 行
+
+[启动参数](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L465)是每块 256 个线程，`ROWS_PER_CTA = 8`。源码发出 `512 / 8 + 2 = 66` 个块，0～63 覆盖全部有效行，块 64、65 的行循环因 `i < N_ROWS` 不成立而跳过，最终加零。下面的编号从 0 开始。
+
+1. **准备共享内存。** Block 1 处理行 8～15。[线程 3 按步长 256](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L82) 搬旧解的第 3 和 259 项，又把 `b[11]` 写进 `b_shared[11 % 9]` 即槽 2。第一次 `cg::sync(cta)` 等全块填好共享数组。这个同步只覆盖当前块，无法保证其他块已经读完旧解。
+2. **每行由整块做点积。** [行循环](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L105)走到 `i = 11`，线程 3 用两列算 `A[5635] × x_shared[3] + A[5891] × x_shared[259]`，其中 `11 × 512 = 5632`。两个系数都是 1。对角元 `A[5643] = 513` 由线程 11 参与相乘。256 个线程每人两项，刚好 512 项。
+3. **先在 warp 内求和，再合并 8 份。** [每个 warp](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L116)按 16、8、4、2、1 归约。线程 0、32、…、224 分别用 `atomicAdd` 从共享槽 2 扣掉一份。原子操作避免多个 warp 更新同一槽时丢失加数。[第二次块同步](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L129)保证接下来取槽 2 时该行的所有扣减都已完成。
+4. **最后才一人写一行。** [线程 3](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L146) 从槽 2 取差额，除以 `A[5643]`，加到 `x_shared[11]`，写到这轮输出数组的下标 11。前 8 个线程各有一个 `|dx|`，在 8 线程小组内按 4、2、1 归约，由线程 0 向全局 `d_sum` 原子加一次。
+
+[当前学习分支的分组位置](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L135)值得单独留意。`tiled_partition<8>(cta)` 的父组是整个块，[NVIDIA 的分组要求](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cooperative-groups.html#creating-cooperative-groups)是父组全员参加。可先让 256 个线程一起分组，再只用第一个完整小组做归约。原例将分组放进 `if`，只有 8 个线程到达。独立的 [PR #501](https://github.com/NVIDIA/cuda-samples/pull/501) 将分组移到分支之前，学习分支原逻辑保留。临时计数器记录每块 2954 轮共 23,632 次到达，调整后为 756,224 次。T400 上两版都正常结束。
+
+### 为什么第 2953 轮还不能停
+
+[循环开头](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L475)把 `d_sum` 的 8 字节清零，随后提交计算、拷回一个 `double`，CPU 等这条流完成后再读取 `sum`。主机[设置阈值 0.01](../cpp/3_CUDA_Features/jacobiCudaGraphs/main.cpp#L138)，最多运行 1,048,576 轮。核函数形参里也有 `conv_threshold`，实际判断在主机端。达到阈值后，主机再次清零 `d_sum`，让 [finalError](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L170) 在最新的一份解上计算另一项和。
+
+| 轮次 | 本轮改动总量 Σ abs(dx) | 与全 1 解的总距离 Σ abs(xᵢ − 1) | CPU 动作 |
+| --- | --- | --- | --- |
+| 2953 | 0.010034320 | 约 0.005007361 | 继续 |
+| 2954 | 0.009995200 | 约 0.004987839 | 进入 [finalError 的奇数 k 分支](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L503)，读取 `d_x` |
+
+表中改动量来自临时副本中普通模式的 GPU 读回值，距离按该轮下标 11 的偏差乘 512 估算。原例只计算最后一轮的总距离，打印 `GPU error : 4.988e-03`。[main 判断 PASSED](../cpp/3_CUDA_Features/jacobiCudaGraphs/main.cpp#L213) 时比较 CPU 与 GPU 两个总距离的差值绝对值是否小于 0.01。
+
+在 T400、CUDA 13.2 上，原例和独立修复版的三种模式均在第 2954 轮通过。另用临时副本在每轮同步后读回两个数组的全部元素，与长双精度递推值比较，逐项偏差未超过 `1e-11`，改动总量偏差未超过 `1e-8`。临时核对产生额外拷贝，不能用来做性能对比。
+
+```bash
+cmake -S cpp/3_CUDA_Features/jacobiCudaGraphs -B build/jacobiCudaGraphs -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/jacobiCudaGraphs --parallel 2
+for m in 2 0 1; do
+    ./build/jacobiCudaGraphs/jacobiCudaGraphs -gpumethod="$m"
+done
+```
+
+## 同一张图怎样交换两个指针
+
+[切换普通提交、单节点更新和整图更新](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobiCudaGraphs.html#methods) · [main 的三个分支](../cpp/3_CUDA_Features/jacobiCudaGraphs/main.cpp#L186) · [NVIDIA 图更新指南](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html#updating-instantiated-graphs)
+
+一轮内只有三项 GPU 工作，按 `清零 d_sum → JacobiMethod → 把 d_sum 拷回 sum` 串起来。两种图模式每轮各调用一次 `cudaGraphLaunch(graphExec, stream)`。循环、选参数、等本轮流工作结束、判断 `sum <= conv_threshold` 和最后独立调用的 `finalError` 都在图外。两轮之间需要交换的是输入和输出地址，显存中的数据留在原地。
+
+- `cudaGraph_t graph` 保存节点和依赖。录制结束或手动建图得到它。
+- `cudaGraphExec_t graphExec` 由 `cudaGraphInstantiate` 生成，供 `cudaGraphLaunch` 提交。改变定义之后，必须让实例接收更新才能改变后续启动。已经排队或正在运行的启动保留提交时的参数。
+- `cudaGraphNode_t jacobiKernelNode` 是模式 0 在原图中添加核函数时拿到的节点句柄。更新时通过它定位实例里对应的节点。单独更新实例不会反过来改原图。
+
+### 模式 0 只改中间节点
+
+[清零节点](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L250) 的 `elementSize = sizeof(float)`、`width = 2`、`height = 1` 让一次清零覆盖 4 × 2 × 1 = 8 字节，`d_sum` 仍指向一个 `double`。[添加计算节点](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L280) 时传入清零节点作为直接前驱，随后 `clear()` 并加入计算节点，把它作为[拷回节点](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L300)的直接前驱。至此共 3 个节点、2 条边。[实例化](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L303)在循环外只做一次。
+
+| 哪组参数 | 第 4 个实参，核函数形参 `x` | 第 5 个实参，核函数形参 `x_new` | 第 11 项写回 |
+| --- | --- | --- | --- |
+| [NodeParams0](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L274)，k = 0 | 从 `&x` 取 `d_x` | 从 `&x_new` 取 `d_x_new` | `d_x_new[11] ≈ 1.996101365` |
+| [NodeParams1](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L312)，k = 1 | 从 `&x_new` 取 `d_x_new` | 从 `&x` 取 `d_x` | `d_x[11] ≈ 0.007782072` |
+
+`kernelArgs` 是主机端的参数地址表。每一项指向存放实参值的主机内存，CUDA 取出对应的值传给核函数。标量 `&conv_threshold` 对应一个 `float`，指针 `&x` 对应一个设备指针值。即使第 4 项写成 `(void *)&x_new`，核函数收到的仍是 `double *`，形参名仍叫 `x`。Block 1 的线程 3 在两轮中执行同一条[写回语句](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L151)，写入哪段显存由第 5 个参数决定。
+
+[每轮设置参数](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L322)的三个输入是可执行实例、原图内的节点句柄和本轮完整的 `cudaKernelNodeParams`。成功时返回 `cudaSuccess`，后面另行启动图。源码连 `k=0` 也设置一次 `NodeParams0`，虽然初始建图时这一组已经生效。核函数、66 个块、每块 256 个线程和动态共享内存 0 字节保持不变。
+
+### 模式 1 重新录制后更新原实例
+
+[每轮捕获](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L384)期间，CPU 按 `k` 的奇偶性选择一条启动语句，因此每次只录到一个计算节点。结束捕获取得一份新图定义。第 1 轮从这份定义[创建可执行实例](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L400)。从第 2 轮开始，[cudaGraphExecUpdate](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L407)尝试把新定义中的参数应用到原实例，随后[启动并同步](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L424)。这种更新要求拓扑一致，节点和依赖能按顺序配对，并满足各节点类型的更新限制。
+
+T400、CUDA 13.2 的临时计数结果如下。两种模式都在第 2954 轮停止，同一模式下每次启动拿到的都是该次运行中的同一个实例句柄。表中不包括循环外的初始化拷贝和末尾的校验。
+
+| 模式 | 手动建图 | 捕获 | 实例化 | 设置单节点参数 | 整图更新 | 图启动 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1 | 0 | 1 | 2954 | 0 | 2954 |
+| 1 | 0 | 2954 | 1 | 0 | 2953 | 2954 |
+
+在这个例子中，变动位置明确且已有句柄，直接更新目标节点更省事。若录制了一段库调用，内部多个节点参数会变、调用者又不方便逐个管理句柄，重新捕获并尝试整图更新更方便。两种更新方式都可用于满足各自约束的图，图是怎样建出来的并不决定只能用哪种方式更新。
+
+### 第二轮漏更新会发生什么
+
+临时副本用 `cudaGraphGetNodes`、`cudaGraphGetEdges` 和 `cudaGraphKernelNodeGetParams` 观察图定义，再在原有同步后读取两个设备数组的第 11 项。下表均为 `k=1`。第二轮故意跳过更新的对照只运行前两轮。
+
+| 实验 | 图定义记录的方向 | 实例实际执行的方向 | `d_x[11]` | `d_x_new[11]` |
+| --- | --- | --- | ---: | ---: |
+| 模式 0，正常 | x → x_new | x_new → x | 0.007782072 | 1.996101365 |
+| 模式 1，正常 | x_new → x | x_new → x | 0.007782072 | 1.996101365 |
+| 模式 0，漏设置参数 | x → x_new | x → x_new | 0 | 1.996101365 |
+| 模式 1，漏整图更新 | x_new → x | x → x_new | 0 | 1.996101365 |
+
+漏更新时又从全零的 `d_x` 计算了一遍，改动总量仍为 1022.003898636。正常第二轮会降到 1018.019477978。模式 1 即使已经录到了正确方向，直接启动旧实例仍会重复第一轮。可在[离线演示](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobiCudaGraphs.html#methods)中选择模式 1，再点「试试第 2 轮漏更新」。
+
+### 整图更新失败时先看返回值
+
+本机 CUDA 13.2 的 `cuda_runtime.h` 提供源码所用的四参数 C++ 包装。`graphExec` 是待更新实例，`graph` 是新定义，`NULL` 表示不需要返回出错节点，`&updateResult_out` 接收更新结果。包装函数同时返回 `cudaError_t`。常规更新成功时两者分别为 `cudaSuccess` 和 `cudaGraphExecUpdateSuccess`。
+
+为观察失败路径，临时在第 2 轮捕获后给图定义额外添加了一个空节点。实测返回 `cudaErrorGraphExecUpdateFailure`（910），更新结果为 `cudaGraphExecUpdateErrorTopologyChanged`（2）。[更新调用](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L407)外层的 [checkCudaErrors](../Common/helper_cuda.h#L589) 遇到非零值直接退出，没走到后面的销毁和重新实例化。若要在项目里支持回退，需先识别可回退的更新失败，单独处理其他 API 错误。默认矩阵只轮换两个指针，没有触发此失败。[CUDA Runtime 的 Graph Management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__GRAPH.html)
+
+销毁时还要区分这两类对象。模式 0 每次更新仍使用原图的节点句柄，应把原图保留到最后一次节点更新结束。模式 1 一轮的图定义在实例化或更新完成、确认后续无需再用后就可 `cudaGraphDestroy`。最后对可执行实例调用 `cudaGraphExecDestroy`。原例成功路径只显式释放 `d_sum`，没有完整回收这些图对象。
