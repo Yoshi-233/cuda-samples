@@ -3300,3 +3300,81 @@ cmake --build build/simpleCudaGraphs --parallel 3
 表中两种省略清空的结果按源码推导。只跳过第一次时，先保留 A，再压入 B，创建 C 时会多出 A → C。原有 A → B → C 已经保护同样的顺序。每条边都从先建好的节点指向后加的节点，没有箭头从 C 返回 A，所以仍是有向无环图。全部跳过时，原链上的 4 条边都还在，只多了 6 条冗余边。漏掉 A → B 则会丢失必要的读写顺序。
 
 多前驱也有必要的场景。比如相机帧交给两条独立路径，一路缩放后推理，另一路做直方图统计和曝光分析。合并节点依赖两个结果时，应把推理和曝光分析两个句柄放进同一个列表。若它们互不依赖，少等任何一路都可能读到未完成的输出。
+
+## 条件节点等谁又选哪个分支
+
+[离线切换输入、分支类型和依赖](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.html) · [程序入口](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L640) · [CUDA 条件节点规则](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html#conditional-nodes)
+
+上一例已经知道，图中的边规定谁等谁。这里要再解决一个问题。前一步的 GPU 计算结果出来后，接下来要不要执行某个子图？例如图像处理第一步已经在 GPU 上算出本帧是否有运动，就可以让条件节点决定是否执行检测子图，省掉中途回读一个标志再由 CPU 提交分支的往返。
+
+### 从一个输入字节跟到 IF 节点
+
+1. CPU 在 [simpleIfGraph](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L81) 中申请 1 字节显存 `dPtr`，另建和本图关联的条件句柄 `handle`。前者存放输入，后者让核函数和条件节点访问同一个条件值。
+2. [核函数节点 A](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L109) 只有一个块、一个线程。每次启动图后，线程 0 运行 [ifGraphKernelA](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L65)，读 `*dPtr`，取最低位，再用 `cudaGraphSetConditional(handle, value)` 写入 0 或 1。若输入是 2，二进制末位为 0。输入 3 的末位为 1。
+3. [条件节点 B](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L123) 绑定这个句柄，类型为 IF，`conditional.size = 1` 让 CUDA 建立一个空的分支子图。添加 B 时须指定 A 为前驱，见下方的依赖对照。
+4. 添加 B 成功后，CPU 从 [`phGraph_out[0]`](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L135) 取出子图句柄，再把 [ifGraphKernelC](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L78) 加到子图。C 在子图内可以没有前驱，只有 B 选中该子图后它才会运行。父图直接包含 A 和 B。
+5. [实例化一次，启动两次](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L147)。`cudaMemset(dPtr, 0, 1)` 和 `cudaMemset(dPtr, 1, 1)` 在图外改写同一字节，每轮在流 0 上启动。CPU 的 `cudaDeviceSynchronize()` 等待这一轮完成，无需在 A 和 B 中间参与分支判断。[最后](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L167)销毁执行实例和图，再释放 `dPtr`，条件句柄由图管理。
+
+### 三种分支的区别
+
+| 函数 | A 写入的值 | `conditional.size` | 条件节点 B 选择的子图 |
+| --- | --- | --- | --- |
+| [simpleIfGraph](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L125) | 输入最低位 | 1 | 非零执行子图 0 中的 C，零时跳过 |
+| [simpleIfElseGraph](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L481) | 输入最低位 | 2 | 非零执行子图 0 中的 C，零执行子图 1 中的 D |
+| [simpleSwitchGraph](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L599) | [直接写入输入值](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L546) | 4 | 下标 0、1、2、3 分别执行 C、D、E、F。输入 4 找不到对应子图，本轮只执行设置条件的核函数 |
+
+### 为什么传了前驱地址还可能缺边
+
+`cudaGraphAddNode` 的第三个参数提供前驱数组地址，第五个参数决定读取几个句柄。学习分支保留的原版在 [IF](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L132)、[IF/ELSE](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L485)、[SWITCH](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L602) 三处都传了 `&kernelNode` 和数量 `0`。B 没有被要求等待 A。本例三个句柄都没有设置 `cudaGraphCondAssignDefault`，每次启动时[初始条件值未定义](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html#conditional-handles)。普通输出符合预期也不能证明依赖存在。
+
+独立的[上游 PR #499](https://github.com/NVIDIA/cuda-samples/pull/499) 只把这三处前驱数从 0 改成 1。T400 临时副本在创建条件节点后查询了三张父图，结果一致。
+
+| 检查项 | 学习分支原例 | PR 修复版 |
+| --- | --- | --- |
+| 父图节点数 | 2 | 2 |
+| `cudaGraphGetRootNodes` | A、B 两个起点 | 只有 A |
+| `cudaGraphGetEdges` | 0 条 | 1 条，A → B |
+| `cudaGraphNodeGetDependencies` 查询 B | 无 | 唯一前驱等于 A 的句柄 |
+
+从仓库根目录运行原例。以下命令假定 CMake 和 nvcc 已在 PATH 中，架构 75 对应本机 T400。
+
+```bash
+cmake -S cpp/3_CUDA_Features/graphConditionalNodes -B build/graphConditionalNodes -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/graphConditionalNodes --parallel 2
+./build/graphConditionalNodes/graphConditionalNodes
+```
+
+本机 CUDA 13.2 跑通五个演示，原版和修复版的打印内容相同。IF 输入 0 跳过 C，输入 1 执行 C。IF/ELSE 输入 0 执行 D，输入 1 执行 C。另用修复版临时副本测试 2、3，分支分别与 0、1 一致。SWITCH 依次测试 0～4，前四次选择 C 到 F，最后一次只打印条件值。两个 WHILE 场景的计数与前驱关系见下文。
+
+### 两种 WHILE 写法为什么循环次数不同
+
+[逐步回放计数器、条件值与打印值](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.html#loops) · [CUDA 条件节点](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html#conditional-nodes)
+
+前面 IF 示例的 [bodyNode](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L139) 是子图里一个节点的句柄，`bodyGraph` 是装这些节点的整张子图。IF 在条件非零时执行一次子图。WHILE 每次检查条件，非零就执行整个子图，等这轮子图完成再检查。重复由条件节点控制，父图依赖保持无环。
+
+#### 初值 1 保证进入第一轮
+
+[simpleDoWhileGraph](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L208) 的父图里只有 WHILE 节点 A。`cudaGraphConditionalHandleCreate(&handle, graph, 1, cudaGraphCondAssignDefault)` 让每次启动整张图时条件从 1 开始。`cudaMemset(dPtr, 10, 1)` 另将一字节显存填成 10。前一个 1 是条件初值，后一个 1 是字节数，`conditional.size = 1` 则是一个循环体子图。
+
+[创建 A 并取出子图](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L226)后，用 [cudaStreamBeginCaptureToGraph](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L243) 把 B → C → D 录入现有 `bodyGraph`。B、C 各打印一条占位日志。[D 的唯一线程](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L196)先对计数器执行 `--(*dPtr)`，减到 0 时才把条件写成 0，然后打印新计数。初值 10 时，前九轮结束条件一直为 1，第十轮变 0。整组打印计数 9 到 0，占位日志 20 条。原例使用正初值，直接把计数设为 0 也会先进入循环并执行减法。
+
+#### 前置核函数已经减了一次
+
+[capturedWhileGraph](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L312) 重新使用了 A、B、C、D 这些字母。父图为 A → B → D，B 是 WHILE，子图中只有 C。A 和 C 对应 [同一个核函数](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L292) 的两个节点。每次由线程 0 先打印旧计数，非零才减 1，最后总把新计数写作条件。A 在循环外，执行一次就把初值 10 变为 9。C 只需九轮。D 在 B 完成后打印一次 `capturedWhileEmptyKernel()`，即使 B 跳过 C 也要执行。
+
+| 初始输入 | A 打印并写条件 | C 打印的计数 | C 执行次数 | D 执行次数 |
+| --- | --- | --- | ---: | ---: |
+| 0 | 打印 0，写 0 | 无 | 0 | 1 |
+| 1 | 打印 1，写 0 | 无 | 0 | 1 |
+| 3 | 打印 3，写 2 | 2、1 | 2 | 1 |
+| 10 | 打印 10，写 9 | 9 到 1 | 9 | 1 |
+
+原例两次启动分别输入 [0](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L404) 和 [10](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L412)。输入 10 时末轮把 1 写成 0 后就退出，因而看不到打印 0。两种例子都由 CPU 在图外提交和同步，GPU 在图内判断每一轮是否继续。
+
+#### 手动加完 B 还要让 D 等它
+
+1. [第一次取捕获信息](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L337)拿到正在录制的父图，前驱数为 0，用这张图创建条件句柄。记录 A 后，[第二次查询](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L352)得到一个前驱 A。
+2. [手动插入 B](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L362)时传入刚才查询的数组和数量 1，建立 A → B。此时捕获流对下一项工作的前驱仍是 A。
+3. [更新捕获前驱](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L371)传 `cudaStreamSetCaptureDependencies`，把前驱集合替换为 B。此时录下 D 才会形成 B → D。[另开一条流](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L389)把 C 填入 B 的子图，随后实例化整图。这里 D 的源码行早于 C，运行时 D 仍须等整个循环结束。[捕获依赖接口](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__STREAM.html)
+
+[查看对照](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.html#handoff)。T400、CUDA 13.2 的临时副本区分 A 和 C 的打印，第一种测了 1、3、10，第二种测了 0、1、3、10。第一种父图与子图分别有 1、3 个节点，第二种分别有 3、1 个。用 `cudaGraphGetEdges` 查到第二种父图有 A → B、B → D。只跳过更新前驱的对照得到 A → B、A → D，D 不再保证等到循环结束。对照图仅查询结构，未启动。

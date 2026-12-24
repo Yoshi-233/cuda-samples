@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>条件分支与循环 · graphConditionalNodes</title>
+<style>
+:root{--ink:#173440;--muted:#475d66;--edge:#116957;--rule:#bed6cd;--soft:#e3f5ee;--alert:#994011}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:var(--ink);background:#f8fbf9;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+main{max-width:1010px;margin:auto;padding:26px 18px 48px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(1.65rem,4vw,2.2rem);margin:.17em 0}
+h2{font-size:1.15rem}
+h3{font-size:1rem}
+a{color:#185982;text-underline-offset:.2em}
+nav,small,.muted,footer{font-size:.91rem;color:var(--muted)}
+small{font-weight:700;color:var(--edge);letter-spacing:.05em}
+nav,.row{display:flex;gap:7px 12px;align-items:center;flex-wrap:wrap;margin-top:12px}
+section{margin-top:20px;padding-top:16px;border-top:1px solid var(--rule)}
+button{font:inherit;color:var(--ink);cursor:pointer;padding:7px 14px;min-height:44px;border:1px solid #9fbab1;border-radius:8px;background:white;font-weight:600}
+button[aria-pressed=true]{color:white;border-color:var(--edge);background:var(--edge)}
+button:hover:not([aria-pressed=true]){background:var(--soft)}
+button:focus-visible,a:focus-visible{outline:3px solid var(--alert);outline-offset:3px}
+.row strong{width:100px}
+#flow{display:grid;grid-template-columns:1fr minmax(85px,.33fr) 1fr;gap:9px;margin:18px 0 8px}
+.card{border:1px solid var(--rule);border-radius:12px;background:white;padding:16px}
+.card p{margin-top:7px}
+code{font: .92rem/1.55 ui-monospace,monospace;white-space:pre-wrap}
+#condition{display:block;color:var(--edge);font-weight:bold;margin:12px 0}
+#order{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;font-weight:bold;color:var(--edge)}
+#order i{font:2.1rem/1 sans-serif}
+#order i:before{content:"→"}
+#flow[data-edge="no"] #order{color:var(--alert)}
+#flow[data-edge="no"] #order i:before{content:"×"}
+#choices{display:flex;gap:7px;align-items:stretch;flex-wrap:wrap;margin-top:12px}
+#choices div{min-width:110px;border-radius:8px;border:1px solid var(--rule);padding:7px 10px;font-size:.91rem;flex:1}
+#choices b{display:block}
+#choices .chosen{border-color:var(--edge);background:var(--soft);color:var(--edge)}
+#result{margin:14px 0;padding:12px 16px;background:var(--soft);border-left:4px solid var(--edge)}
+#flow[data-edge="no"]~#result{background:#fff0e4;color:#703512;border-color:var(--alert)}
+#add{display:block;background:#15343c;color:#effbf7;padding:12px 15px;border-radius:9px;margin:10px 0}
+footer{margin-top:20px}
+@media(max-width:700px){#flow{grid-template-columns:1fr}#order{flex-direction:row;gap:8px}#order i:before{content:"↓"}.row strong{width:100%}button{padding:6px 10px}}
+#timeline{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0}
+#timeline button{padding:5px 9px;font-size:.9rem;min-height:38px}
+#loops button:disabled{opacity:.48;cursor:default}
+#loops button:disabled:hover{background:white}
+#loops .muted,#edgeBox{margin-top:10px}
+#loopNumbers{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:15px}
+#loopNumbers div{padding:10px;background:var(--soft);border-radius:8px;font-size:.93rem}
+#loopNumbers b{display:block;font-size:1.1rem;color:var(--edge)}
+#loopDiagram,#edgeLine{font-size:1.1rem;font-weight:bold;color:var(--edge)}
+#loopMessage{margin:16px 0 5px}
+#loops,#handoff{scroll-margin-top:10px}
+@media(max-width:560px){#loopNumbers{grid-template-columns:1fr}#loopNumbers div{display:flex;flex-wrap:wrap;gap:5px;align-items:center;justify-content:space-between}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<small>CUDA 03　/　graphConditionalNodes　·　条件分支与循环</small>
+<h1>条件写好了，分支才可以选</h1>
+<p>先用输入 2 对比 IF 和 SWITCH，再切到「学习分支原例」。观察 A 计算了什么，以及 B 有没有等它算完。</p>
+<nav><a href="#loops">跳到两种 WHILE ↓</a><a href="#handoff">混合建图的依赖 ↓</a><a href="graphConditionalNodes.cu#L81">simpleIfGraph</a><a href="graphConditionalNodes.cu#L446">simpleIfElseGraph</a>
+<a href="graphConditionalNodes.cu#L564">simpleSwitchGraph</a><a href="../../../notes/knowledge.md#条件节点等谁又选哪个分支">课堂笔记</a></nav>
+</header>
+<section>
+<h2>一份输入，三种分支规则</h2>
+<div class="row" role="group" aria-label="分支类型" id="type"><strong>条件节点 B</strong><button>IF</button><button>IF / ELSE</button><button>SWITCH</button></div>
+<div class="row" role="group" aria-label="输入值" id="value"><strong>输入 *dPtr</strong><button>0</button><button>1</button><button>2</button><button>3</button><button>4</button></div>
+<div class="row" role="group" aria-label="图的依赖" id="mode"><strong>前驱数量</strong><button>1 · PR 修复版</button><button>0 · 学习分支原例</button></div>
+<div aria-live="polite">
+<div id="flow">
+<article class="card">
+<small>GPU · 1 个块，1 个线程</small>
+<h3>A　读一个字节，写条件</h3>
+<code id="condition"></code>
+<code>cudaGraphSetConditional(handle, value);</code>
+<p id="handle"></p>
+</article>
+<div id="order"><i aria-hidden="true"></i><span id="wait"></span></div>
+<article class="card">
+<small>GPU · 条件节点</small>
+<h3 id="kind"></h3>
+<p id="rule"></p>
+<div id="choices"></div>
+</article>
+</div>
+<div id="result"></div>
+<h2>把两个数量分开看</h2>
+<code id="add"></code>
+<p id="why"></p>
+<nav id="refs"></nav>
+</div>
+</section>
+<section>
+<h2>怎样理解本机的输出？</h2>
+<p>本机 T400 上，三张原图都查到两个起点、零条边。这次打印恰好符合预期。显式加上 A → B 后，各有一个起点、一条边。图中显示父图的依赖，C、D、E、F 分别放在 B 所拥有的分支子图里。</p>
+<nav><a href="https://github.com/NVIDIA/cuda-samples/pull/499">查看 PR #499 的三个改动</a>
+<a href="https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html#conditional-handles">条件值的初始化规则</a></nav>
+</section>
+<section id="loops">
+<small>02 / WHILE 条件节点</small>
+<h2>同样从 10 开始，循环体跑几次？</h2>
+<p>先选 3，跟一遍完整过程。再改成 10，观察循环外的线程是否已经减过一次。每个核函数只启动一个线程。</p>
+<div class="row" role="group" aria-label="建图方法" id="loopType"><strong>建图方法</strong><button>默认值为 1</button><button>前置核函数写条件</button></div>
+<div class="row" role="group" aria-label="计数初值" id="startAt"><strong>初始 *dPtr</strong><button>0</button><button>1</button><button>3</button><button>10</button></div>
+<p class="muted" id="zeroNote"></p>
+<div class="card" style="margin-top:14px">
+<code id="loopDiagram"></code>
+<p id="loopSummary"></p>
+<div id="timeline" role="group" aria-label="跳到某一步"></div>
+<div class="row"><button id="loopPrev">上一步</button><button id="loopNext">下一步</button><button id="loopReset">回到开头</button></div>
+<div aria-live="polite">
+<div id="loopNumbers">
+<div>计数器 *dPtr<b id="memory"></b></div>
+<div>handle 对应的值<b id="flag"></b></div>
+<div>本步打印的计数<b id="printed"></b></div>
+</div>
+<p id="loopMessage"></p>
+<nav><a id="loopCode">对应源码</a><a id="loopKernel" href="graphConditionalNodes.cu#L292">A 与 C 共用的核函数</a><a href="graphConditionalNodes.cu#L208">simpleDoWhileGraph</a><a href="graphConditionalNodes.cu#L312">capturedWhileGraph</a></nav>
+</div>
+</div>
+<p class="muted">原例中第一种输入 10，第二种输入 0、10。其余可选值来自 T400 临时副本。回放按节点执行顺序整理，省略了第一种写法每轮两次占位打印。</p>
+</section>
+<section id="handoff">
+<h2>手动插入 B 以后，D 应该等谁？</h2>
+<p>第二种写法正在捕获 A。手动添加 B 时指定了 A → B，还要告诉捕获流，下一个节点 D 应接在 B 后面。</p>
+<div id="update" class="row" role="group" aria-label="捕获依赖"><button>原例 · 更新前驱</button><button>对照 · 跳过更新</button></div>
+<div id="edgeBox" class="card" aria-live="polite">
+<code id="edgeLine"></code>
+<p id="edgeNote"></p>
+</div>
+<nav><a href="graphConditionalNodes.cu#L352">取出 A</a><a href="graphConditionalNodes.cu#L362">添加 B</a><a href="graphConditionalNodes.cu#L371">更新捕获前驱</a><a href="graphConditionalNodes.cu#L376">捕获 D</a><a href="graphConditionalNodes.cu#L389">填入 C</a></nav>
+<p class="muted">两种父图都用 cudaGraphGetEdges 查过。跳过更新的对照只检查图结构，没有启动该图。</p>
+</section>
+<footer>离线演示按源码推导，不调用 GPU。原例的 IF 和 IF / ELSE 只传 0、1，另用修复版的临时副本验证了 2、3。SWITCH 的原始循环会传 0～4。源码链接定位到学习分支。</footer>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const state={type:0,value:2,mode:0};
+const kinds=["IF","IF / ELSE","SWITCH"];
+const lines=[[70,132,135],[70,485,488],[549,602,610]];
+function render(){
+  for(const name of Object.keys(state)){
+    [...$(name).querySelectorAll("button")].forEach((el,i)=>el.setAttribute("aria-pressed",String(i===state[name])));
+  }
+  const {type,value,mode}=state,ordered=mode===0,isSwitch=type===2;
+  const count=[1,2,4][type],v=isSwitch?value:value&1;
+  const which=isSwitch?v:(v===0?1:0);
+  const labels=isSwitch?["C","D","E","F"]:["C","D"];
+  const selected=which<count?labels[which]:"";
+  $("condition").textContent=isSwitch?`value = *dPtr = ${v}`:`value = ${value} & 0x01 = ${v}`;
+  $("handle").textContent="A 完成时写入的条件值为 "+v+"。";
+  $("flow").dataset.edge=ordered?"yes":"no";
+  $("wait").textContent=ordered?"B 等 A 完成":"无依赖边";
+  $("kind").textContent="B　"+kinds[type]+"　·　size = "+count;
+  $("rule").textContent=[
+    "非零时执行子图 0。零时跳过。",
+    "非零时执行子图 0，零时执行子图 1。",
+    "直接按条件值选择从 0 开始的下标。没有对应下标时跳过。"
+  ][type];
+  $("choices").replaceChildren();
+  for(let j=0;j<count;j++){
+    const cell=document.createElement("div"),b=document.createElement("b");
+    const chosen=ordered && j===which;
+    if(chosen) cell.className="chosen";
+    b.textContent="子图 ["+j+"]";
+    cell.append(b,labels[j]+(chosen?" · 执行":""));
+    $("choices").append(cell);
+  }
+  $("result").textContent=ordered?
+    (selected?`条件值 ${v}，B 执行 phGraph_out[${which}] 中的核函数 ${selected}。`:
+    (isSwitch?"没有下标为 "+v+" 的子图，四个核函数都跳过。":"条件为零，没有 ELSE 子图，跳过 C。")):
+    "A 和 B 都是起点。此例未设置条件默认值，B 可能在 A 写入前就检查条件，因此不能根据这次输入保证选择哪个分支。";
+  $("add").textContent=`cParams.conditional.size = ${count};\ncudaGraphAddNode(&conditionalNode, graph, &kernelNode, NULL, ${ordered?1:0}, &cParams);`;
+  $("why").textContent=`size = ${count} 表示为 B 准备 ${count} 个子图。第五个参数为 ${ordered?1:0}，${ordered?"读取一个前驱句柄，建立 A → B。":"即使传了 &kernelNode，CUDA 也不读取这个前驱。"}`;
+  $("refs").replaceChildren();
+  lines[type].forEach((line,k)=>{
+    const a=document.createElement("a");
+    a.textContent=["A 怎样算出条件","B 的前驱与数量","子图中的核函数"][k];
+    a.href="graphConditionalNodes.cu#L"+line;
+    $("refs").append(a);
+  });
+}
+for(const key of Object.keys(state)){
+  [...$(key).querySelectorAll("button")].forEach((el,i)=>el.onclick=()=>{state[key]=i;render()});
+}
+render();
+const opts={captured:true,initial:3,index:0};
+const buttons=id=>Array.from($(id).querySelectorAll("button"));
+function select(id,i){
+  buttons(id).forEach((b,j)=>b.setAttribute("aria-pressed",String(j===i)));
+}
+function rounds(){
+  const cap=opts.captured, n=opts.initial;
+  const rows=[];
+  if(!cap){
+    rows.push(["启动",String(n),"每次启动设为 1","—","图一开始就满足 WHILE 条件。这里的 1 是开关，显存里的 "+n+" 才是计数初值。",224]);
+    for(let k=n;k>0;k--){
+      const after=k-1;
+      rows.push(["第 "+(n-k+1)+" 轮",k+" → "+after,after?"保持 1":"1 → 0",after,
+        "B、C 各打印一次占位信息。D 先减 1，"+(after?"没到零，条件保持为 1，准备下一轮。":"减到零，写入条件 0。整个子图完成后，WHILE 退出。"),200]);
+    }
+  }else{
+    const mutate=(role,k)=>{
+      const val=Math.max(0,k-1);
+      rows.push([role==="A"?"前置 A":"C · 第 "+(n-k)+" 轮",k+" → "+val,role==="A"?"首次写入 "+val:k+" → "+val,k,
+        role+" 先打印 "+k+"。"+(k?"减 1 后将 "+val+" 写作条件。":"计数为零，跳过减法并写入条件 0。")+
+        (val?"B 下一次判断为真，执行 C。":"B 判断为假，接下来执行 D。"),role==="A"?346:394]);
+    };
+    mutate("A",n);
+    for(let k=n-1;k>0;k--)mutate("C",k);
+    rows.push(["收尾 D","0","0","—","循环已经结束。D 只打印一次 capturedWhileEmptyKernel()。即使从未进入 C，D 也会执行。",376]);
+  }
+  return rows;
+}
+function showLoop(){
+  const cap=opts.captured,n=opts.initial,rows=rounds();
+  const i=opts.index,[where,mem,flag,printed,note,line]=rows[i];
+  select("loopType",cap?1:0);
+  select("startAt",[0,1,3,10].indexOf(n));
+  buttons("startAt")[0].disabled=!cap;
+  $("zeroNote").textContent=cap?"A 和 C 调用同一个函数。A 在循环外执行一次，C 才是循环体。":
+    "原例给定正数。D 先减后判断，初值 0 不会直接跳过循环。这里仅演示正初值。";
+  $("loopDiagram").textContent=cap?"父图　A → B［WHILE，子图 C］→ D":"父图　A［WHILE，子图 B → C → D］";
+  $("loopSummary").textContent=cap?
+    `A 执行 1 次，循环体 C 执行 ${Math.max(n-1,0)} 次，D 执行 1 次。`:
+    `整个子图执行 ${n} 轮，B、C、D 各执行 ${n} 次。`;
+  if($("timeline").childElementCount!==rows.length || $("timeline").dataset.mode!==String(cap)){
+    $("timeline").replaceChildren();
+    $("timeline").dataset.mode=String(cap);
+    rows.forEach(([label],idx)=>{
+      const b=document.createElement("button");b.textContent=label;b.onclick=()=>{opts.index=idx;showLoop()};
+      $("timeline").append(b);
+    });
+  }
+  select("timeline",i);
+  $("loopPrev").disabled=i===0;
+  $("loopNext").disabled=i===rows.length-1;
+  $("memory").textContent=mem;
+  $("flag").textContent=flag;
+  $("printed").textContent=printed;
+  $("loopMessage").textContent=where+"　"+note;
+  $("loopCode").href="graphConditionalNodes.cu#L"+line;
+  $("loopCode").textContent="对应第 "+line+" 行";
+  $("loopKernel").hidden=!cap || i===rows.length-1;
+}
+buttons("loopType").forEach((b,j)=>b.onclick=()=>{
+  opts.captured=Boolean(j);opts.index=0;
+  if(!opts.captured && opts.initial===0)opts.initial=3;
+  showLoop();
+});
+buttons("startAt").forEach(b=>b.onclick=()=>{opts.initial=Number(b.textContent);opts.index=0;showLoop()});
+$("loopPrev").onclick=()=>{opts.index--;showLoop()};
+$("loopNext").onclick=()=>{opts.index++;showLoop()};
+$("loopReset").onclick=()=>{opts.index=0;showLoop()};
+function edgeState(k){
+  select("update",k);
+  $("edgeLine").textContent=k?"A → B［C］\nA → D":"A → B［C］→ D";
+  $("edgeNote").textContent=k?
+    "捕获流仍把 A 当成前驱。D 等 A，却没有依赖 B，图结构允许它在循环完成前执行。":
+    "cudaStreamSetCaptureDependencies 将前驱从 A 替换成 B，D 必须等 B 完成整个循环。";
+}
+buttons("update").forEach((b,k)=>b.onclick=()=>edgeState(k));
+edgeState(0);
+showLoop();
+</script>
+</body>
+</html>

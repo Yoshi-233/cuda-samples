@@ -1440,6 +1440,28 @@ CPU 遍历了所有编号，原版检查却只读第 0 列。线程 32768 的第
 
 </details>
 
+## 条件节点的两个数量分别表示什么
+
+查看 [IF/ELSE 节点](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L482)。`conditional.size` 是 2，若希望 B 等待 A 一个前驱，`cudaGraphAddNode` 的第五个参数应是多少？修复后输入 2，IF、IF/ELSE、SWITCH 各执行哪个分支？
+
+<details>
+<summary>核对前驱和子图</summary>
+
+传入的前驱数量应为 1。`size = 2` 表示可选的子图有两个。输入 2 的最低位为 0，因此 IF 跳过，IF/ELSE 选子图 1 中的 D。SWITCH 使用原值 2，选子图 2 中的 E。[切换输入与依赖](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.html) · [核对三种分支](knowledge.md#三种分支的区别)
+
+</details>
+
+## 同样从 10 开始为什么 C 只执行九次
+
+在 [capturedWhileGraph](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L312) 中，A 和 C 分别打印哪些值？改为 1 时，C 和 D 各执行几次？只删掉 [更新捕获前驱](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.cu#L371)的调用，D 仍能保证在循环结束后执行吗？
+
+<details>
+<summary>核对计数和父图中的箭头</summary>
+
+A 先打印 10 并写入条件 9。C 打印 9 到 1，最后把条件改成 0。输入 1 时，A 已把条件设为 0，C 跳过，D 仍执行一次。省掉前驱更新会得到 A → D，无法保证 D 等到 B 的循环结束。[对照两套计数顺序](knowledge.md#两种-while-写法为什么循环次数不同) · [切换依赖关系](../cpp/3_CUDA_Features/graphConditionalNodes/graphConditionalNodes.html#handoff)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
