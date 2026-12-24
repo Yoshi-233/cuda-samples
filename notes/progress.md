@@ -6,9 +6,13 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-24 · 第 3 章 globalToShmemAsyncCopy，三讲已讲解。** 八个版本已在 T400 上运行。[五段实验](knowledge.md#四个槽能提前搬几段)和[宽拷贝读错列](knowledge.md#为什么默认通过换成带列标记的数据只得到-26)的笔记及[演示](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html#roles)已配好逐段源码注释。4 号有独立 [PR #503](https://github.com/NVIDIA/cuda-samples/pull/503)，2、7 号有 [PR #504](https://github.com/NVIDIA/cuda-samples/pull/504)，0、1 号已有 [PR #263](https://github.com/NVIDIA/cuda-samples/pull/263/files)。学习分支保留示例原算法。
+**2026-12-24 · 第 3 章 cudaTensorCoreGemm。下次从第一讲开头重读。** 建议投入 100%，以三讲为主线，按源码编号分成 20 个小节。**下一次只读 [1.1　先算一个输出](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L524)**。用 32 × 80 的 A 和 80 × 48 的 B，固定 D[18][19]，只看 A 的第 18 行、B 的第 19 列和 C 的作用。先停在 1.1 末尾，等确认后再读 [1.2　地址与步长](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L547)。每次沿注释讲一个小节，暂缓 bf16TensorCoreGemm。
 
-**复习入口**　从 [6 号的两次块同步](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L754) 对照 [5 号的线程级等待](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L441)，再比较 [4 号的写槽](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L532)与 [3 号的申请](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L656)。下一例从 [cudaTensorCoreGemm 简版](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L390) 开始。
+**阅读位置**　[三讲的分段链接](knowledge.md#按注释分段读矩阵乘法)按学习顺序排列。第一讲从 [simple_wmma_gemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L544) 读起，第二讲再回到 main 和 compute_gemm。复习到[四个 fragment](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L566) 时，先区分输入片段和累加器。读到[分块版的累加器声明](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L312) 时，再分开看类型、选哪张小表和表内的坐标。可用[小表自测](questions.md#一次选中一张表还是一个数)确认。
+
+**已覆盖的内容**　上次已讲到 [D 写回后的同步](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L520)。三讲的源码注释、构建说明、[离线演示](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#wmma)与笔记已整理。T400 已运行原例和单独的验证程序，见[两组输入的核对范围](knowledge.md#两组输入如何核对)。这些记录说明讲解与验证的范围，独立推导仍待复习确认。之后可做[换坐标练习](questions.md#同一个元素能从两个指针找到吗)和[换批练习](questions.md#换一批还能找到搬运线程吗)。
+
+**上一个例子**　globalToShmemAsyncCopy 三讲已讲，八个版本已在 T400 上运行。[五段实验](knowledge.md#四个槽能提前搬几段)和[宽拷贝读错列](knowledge.md#为什么默认通过换成带列标记的数据只得到-26)都有笔记、[演示](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html#roles)与源码注释。4 号有独立 [PR #503](https://github.com/NVIDIA/cuda-samples/pull/503)，2、7 号有 [PR #504](https://github.com/NVIDIA/cuda-samples/pull/504)，0、1 号已有 [PR #263](https://github.com/NVIDIA/cuda-samples/pull/263/files)。学习分支保留示例原算法。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -90,6 +94,7 @@
 | 已讲解、注释并运行 | [binaryPartitionCG](knowledge.md#一个-warp-怎样按奇偶分组) 跟踪[同一 lane 的两轮输入](../cpp/3_CUDA_Features/binaryPartitionCG/binaryPartitionCG.html)，对照组内编号、归约与原子加。 |
 | 两讲已讲解、注释并运行 | [warpAggregatedAtomicsCG](knowledge.md#一次原子加怎样分出多个下标) 比较[两组先后申请位置](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.html)，再对照[同组成员分配下标与求最大值](knowledge.md#同一个桶里分别写下标和最大值)。 |
 | 三讲已讲解并加注释，八个版本均已运行 | [globalToShmemAsyncCopy](knowledge.md#谁在等共享内存里的数据) 从[单阶段读写](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html)到[四个槽的复用](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html#stages)，再到[线程分工与 B 地址](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html#roles)。 |
+| 三讲已有注释和实测，待分段重读 | [cudaTensorCoreGemm](knowledge.md#一个-warp-如何算出一块矩阵) 从线性层和列主序 B 走到 [lane 9 的八个输出](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#lanes)，再看[两种 warp 分工](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#block)、[输入复用和写回](knowledge.md#六个输入片段如何完成八次乘加)。 |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证
@@ -150,6 +155,7 @@
 | binaryPartitionCG | T400 启动 6 × 1024 个线程。默认输入和四类边界情况的临时副本均[逐项核对](knowledge.md#分组结果的实测核对)子组编号、大小、组内和及全局统计。 |
 | warpAggregatedAtomicsCG | T400 原例输出 PASSED。[单独核对过滤结果](knowledge.md#过滤结果怎样核对)时保留 8,001,536 项，临时副本逐项检查下标唯一性、写入值和各值出现次数，核对两种组间顺序和三种边界输入，并[逐项核对分桶和五个最大值](knowledge.md#两个分桶核函数的全量核对)，[校验修复](knowledge.md#桶的计数为什么可能被误判)通过六种错误注入测试。 |
 | globalToShmemAsyncCopy | T400 默认尺寸八个版本均通过。临时副本核对块 (1, 1) 的全部线程，用带下标标记的输入验证读写位置。[PTX 对照](knowledge.md#两个编译目标的搬运指令)中，5 号面向 compute_80 编译时生成 cp.async。该目标仅做编译对照。4 号的[五段输入和竞争检查](knowledge.md#四槽实验的验证结果)区分了读错段和跨线程覆盖。[宽拷贝的列标记实验](knowledge.md#为什么默认通过换成带列标记的数据只得到-26)中，0、1、2、7 号算出 26，3 号和修复副本 2、7 号算出正确值 80。T400 上的 Racecheck 对块级异步屏障支持有限。 |
+| cudaTensorCoreGemm | T400 按原例默认配置执行 compute_gemm。临时程序单独调用 simple_wmma_gemm，[核对 1536 个课堂输出、100 组尺寸及 4096 方阵抽样](knowledge.md#原样运行和单独验证简版)。优化版另做了[位置验证、数值对照与两条路径的计时](knowledge.md#初值精度和速度)，并核对[两组输入的 64 批搬运和 256 步乘加](knowledge.md#两组输入如何核对)。 |
 | [上游修复 PR #496](https://github.com/NVIDIA/cuda-samples/pull/496) 的独立构建 | 在三个模式下分别修改线程 0、1、58、32768、65535 的结果数和区间，原版漏报所有非零编号。修复后全部检出，合法的反向写入仍通过。另用 CUDA 事件的原始毫秒数复算，确认每方程微秒数。[计时与检查方法](knowledge.md#复现区间求根和核对计时) |
 | [上游修复 PR #495](https://github.com/NVIDIA/cuda-samples/pull/495) 的独立构建 | 默认参数下 NLM2diag 有 191 个块的红蓝标记与正常分支不符。独立修复后在五种噪声参数下均逐像素匹配，正常 NLM2 默认输出未变。另运行四种无窗口输出，和参考图逐通道最大差 1。[图块范围与诊断](knowledge.md#窗口和权重分别改变了什么) |
 | [上游修复 PR #494](https://github.com/NVIDIA/cuda-samples/pull/494) 的独立构建 | 原版用 -filename-result=four.dat 指定输出文件时异常退出。单独修复文件名的使用方式后，4 阶和 1024 阶的默认输出、自定义文件名和带空格的路径均与原例相应尺寸的默认输出逐字节一致。2048 阶默认输入通过参考校验。[文件名的归属](knowledge.md#输出文件名由谁管理) |

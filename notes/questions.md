@@ -1607,6 +1607,56 @@ t4x = 44，超出表宽 16，所以跳过搬运。它写 C[18][27]，下标 891�
 
 </details>
 
+## 一次选中一张表还是一个数
+
+先读[单个累加器](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L566)，再读[分块版的声明](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L312)。看第 0 个输出大块的 warp 0。`c[1][1]` 对应多少个输出？D[18][19] 在它的哪一行、哪一列？只执行了声明时，里面已经有 C 的值了吗？
+
+<details>
+<summary>先读类型，再读数组下标，最后找赋值</summary>
+
+`wmma::fragment<wmma::accumulator, M, N, K, float>` 描述一次乘加所用的累加器片段。这里 M、N、K 都是 16。整个 warp 合作表示 16 × 16 个结果，每个线程只持有其中的一部分。`c[2][4]` 在声明里给出两行四列共八个片段。取 `c[1][1]` 就选中行 16～31、列 16～31 的一张表，目标在表内 [18 − 16][19 − 16] = [2][3]。
+
+声明时还没装入 C。[载入语句](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L334)把共享内存中相应小表装入片段，再由[缩放语句](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L352)设置初值。`x[t]` 是线程局部元素下标，不能用表内坐标推断固定的 lane 或 t。[复习两种分工](knowledge.md#同一个数经过两个-warp)
+
+</details>
+
+## 为什么相同的下标能读到不同矩阵
+
+[简版核函数](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L583)中，A 为 32 × 80，B 为 80 × 48。选 block (0, 0) 的线程 (41, 1) 所在的 warp，跟踪 D[18][19]。当 i = 32、段内 k = 5，A 和 B 两次载入时传入的起始偏移各是多少？这项乘法实际需要哪两个一维下标？能否写死只让 lane 9 执行 mma_sync？
+
+<details>
+<summary>区分小块起点、元素位置和参与计算的线程</summary>
+
+两个起点均为 16 × 80 + 32 = 1312，基地址不同。全局点积下标 p = 37。A[18][37] 的偏移是 18 × 80 + 37 = 1477，按列存放的 B[37][19] 偏移是 19 × 80 + 37 = 1557。整组 32 个线程都要参加 mma_sync。lane 9 的 x[1] 只是这次编译观察到的保存位置。课堂输入到本段累计 96，完成五段后为 240，加权得到 276。[公式与实测](knowledge.md#从-fragment-到-d) · [逐段演示](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#trace)
+
+</details>
+
+## 同一个元素能从两个指针找到吗
+
+用[第 2 讲分工图](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#block)核对 D[165][211]。矩阵边长 4096，设备有 6 个 SM。先算 block_pos，再问哪个 warp 搬入对应 C，哪个 warp 用它初始化哪一张小表。两种算法找到的共享内存下标是否相同？
+
+<details>
+<summary>先减掉 128 × 128 大块的起始坐标</summary>
+
+大块位于 (1, 1)，block_pos = 33，归 blockIdx.x = 3，属于它的第 6 次处理。左上角是 [128][128]，目标的块内坐标为 [37][83]。全局下标是 165 × 4096 + 211 = 676051。
+
+搬运由 warp 2、lane 20 即线程 84 执行，i = 5，搬列 80～83。目标下标 4096 + 5 × 128 + 4 × 20 + 3 = 4819。计算由 warp 3 负责，起点 [32][64]，子块 c[0][1] 的起点为 32 × 128 + 80 = 4176，局部坐标 [5][3]，所以 4176 + 5 × 128 + 3 = 4819。[两个指针的分工](knowledge.md#同一个数经过两个-warp)
+
+</details>
+
+## 换一批还能找到搬运线程吗
+
+仍然计算 D[18][19]。先看 p = 53，算出 tile_k、k_step、搬运 A 和 B 的两个线程号、写入的共享内存位置。换成 p = 117，哪些量会变？这两批之间需要哪一次同步？可在[第三讲交互图](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#chunks)中点 p = 53，再点“下一批 +64”核对地址。
+
+<details>
+<summary>按 64 项一批、16 项一步和 8 项一次拷贝计算</summary>
+
+53 = 0 × 64 + 3 × 16 + 5。tile_k = 0、k_step = 3。第 18 行 A 由 warp 0 的第 2 组搬，第 19 列 B 由 warp 4 的第 3 组搬，组号从 0 开始。每组 8 个 lane，53 / 8 取整为 6，组内编号均为 6。线程号是 2 × 8 + 6 = 22 和 4 × 32 + 3 × 8 + 6 = 158。它们分别把 A[73781] 和 B[77877] 搬入 shmem[18][53] 和 shmem[147][53]，以 half 为单位的共享下标为 1493 和 11813。
+
+117 = 1 × 64 + 3 × 16 + 5。tile_k 变为 4，两个显存下标各加 64，得到 73845 和 77941。k_step、线程号和共享内存位置保持原样。[第 473 行](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L473)等所有 warp 用完旧数据才允许覆盖。[第 419 行](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L419)再等新数据写完才允许计算。课堂输入在 p = 117 的乘积为零，可以切换到正负整数输入观察该步。[完整推导](knowledge.md#六个输入片段如何完成八次乘加)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

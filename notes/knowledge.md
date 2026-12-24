@@ -158,7 +158,7 @@
 | 应用 | 怎么分配精度 |
 | --- | --- |
 | [摄像头图像归一化](../cpp/0_Introduction/fp16ScalarProduct/fp16ScalarProduct.cu#L363) | 先用 FP32 计算，再将结果写成 FP16。8 路 4K RGB、每路 30 帧/秒，估算输出写入量从 23.89 GB/s 降到 11.94 GB/s。 |
-| [神经网络矩阵乘法](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L402) | A、B 用 `half`，累加器用 `float`。这个示例用 WMMA 调用 Tensor Core，点积里的 `__hfma2` 则由单个线程计算两个分量。 |
+| [神经网络矩阵乘法](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L569) | A、B 用 `half`，累加器用 `float`。这个示例用 WMMA 调用 Tensor Core，点积里的 `__hfma2` 则由单个线程计算两个分量。 |
 | [LayerNorm](../cpp/9_CUDA_Tile/tileLayerNorm/tileLayerNorm.cu#L136) | 输入用半精度存储，求均值和方差前转为 `float`。 |
 | [音频频谱分析](https://docs.nvidia.com/cuda/cufft/index.html#half-precision-cufft-transforms) | 使用半精度 cuFFT 前，核对变换长度、设备支持和可接受误差。 |
 
@@ -3209,10 +3209,11 @@ cmake --build "build/$sample" --target "$sample" --parallel
 
 | 建议投入 | 重点看哪一例 | 要能说清的问题 |
 | --- | --- | --- |
+| 100% | [cudaTensorCoreGemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L610) | 从线性层读到 warp 共同执行的矩阵乘加，再追到 PTX 与 SASS。其余精度先看差异。 |
 | 95% | [simpleCudaGraphs 流捕获](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L76) 与 [显式建图](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L97) | 把输入拷贝、两级归约、结果回读和主机回调连起来，何时记录、实例化和重复提交？ |
 | 95% | [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L112) | 此处导出的是页对齐的锁页主机内存，和 EGLStream 的 fd 有何区别？ |
 | 90% | [memMapIPCDrv](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L195) 和 [ptxjit](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L129) | 跨进程共享分配时各自怎么映射？驱动怎样链接 PTX？ |
-| 90% | [globalToShmemAsyncCopy](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L154) 和 [cudaTensorCoreGemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L423) | 分别追踪下一块数据的搬运与当前块的计算，以及一个 warp 怎样合作完成矩阵乘加。其余精度先看差异。 |
+| 90% | [globalToShmemAsyncCopy](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L154) | 分别追踪下一块数据的搬运与当前块的计算。 |
 | 70%～80% | [jacobiCudaGraphs](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L407) 和 [warpAggregatedAtomicsCG](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L50) | 原图参数变化了怎样复用？同一个 warp 可以怎样减少原子更新？ |
 | 30%～50% 起步 | 动态并行先读 [cdpSimplePrint](../cpp/3_CUDA_Features/cdpSimplePrint/)，其余递归算法与专用硬件示例按需回看 | 先认出谁启动了子任务、依赖什么设备条件，暂时跳过重复算法的实现细节。 |
 
@@ -4079,3 +4080,260 @@ T400、CUDA 13.2 上，原例 `./build/globalToShmemAsyncCopy/globalToShmemAsync
 - 7、2 号的[英文修复 PR #504](https://github.com/NVIDIA/cuda-samples/pull/504/files)独立于学习分支。另有 [PR #263](https://github.com/NVIDIA/cuda-samples/pull/263/files)涉及 0、1 号，[PR #503](https://github.com/NVIDIA/cuda-samples/pull/503/files)涉及 4 号。
 - 修复副本 7、2 号以及原版 3 号都核对了 1、2、3、4、5、6、8、9、13、80 段和四种输入，另在 K = 80 下交叉检查 M = 16、32、64 和 N = 16、32、48，逐项匹配 CPU。SM 8.0 仅编译。
 - 在 64 × 80 乘 80 × 32 的非均匀输入上，三者的 memcheck、synccheck 未报错。Racecheck 在 T400 上对 2 号修复前后和 3 号都报告了共享内存读写冲突。独立的 64 线程对照实验中，两组结果都正确，使用 `bar.arrive_and_wait()` 有报告，换 `__syncthreads()` 就没有。按 [NVIDIA 的工具支持说明](https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html#racecheck-support-for-cuda-barrier)，Racecheck 从 Ampere 才能识别 `cuda::barrier` 同步。T400 是 Turing，仍需在支持的设备上复查，不能把数值吻合当作没有竞争的证明。
+
+## 一个 warp 如何算出一块矩阵
+
+[simple_wmma_gemm 函数定义](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L544) · [五段累加和 256 个位置的交互图](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#wmma) · [核对自己能否算出地址](questions.md#为什么相同的下标能读到不同矩阵)
+
+本例分三讲，建议投入 100%。复习时每次只看一个编号。线性层和注意力里的矩阵乘法、推理算子的分块，以及从 CUDA C++ 到 PTX、SASS 的调用关系可以在这里接起来。先精读行列布局、warp 分工、fragment 和累加过程。具体 lane 的存储位置只用来理解一次真实执行。
+
+### 按注释分段读矩阵乘法
+
+先读 [1.1　一个输出用哪些数](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L524)。等能指出 D[18][19] 用的是哪一行、哪一列，再选下一个编号。下表按阅读顺序排，代码里简版位于分块版后面。
+
+| 复习哪一段 | 直接跳到源码中的中文注释 |
+| --- | --- |
+| 第一讲　简版，输入为 32 × 80 和 80 × 48 | [1.1　一个输出用哪些数](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L524) · [1.2　行列怎样换成地址](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L547) · [1.3　哪一个 warp 负责](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L557) · [1.4　四个 fragment 各存什么](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L566) · [1.5　取第一段的两个起点](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L581) · [1.6　让 16 变成 48](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L602) · [1.7　从 240 到 276](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L616) |
+| 第二讲　分块版，在 4096 方阵中找 C | [2.1　为什么是 64 KiB](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L743) · [2.2　先固定一个 128 × 128 大块](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L229) · [2.3　同一格的两种分工](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L248) · [2.4　六个块怎样分任务](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L273) · [2.5　线程 36 搬入 C](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L289) · [2.6　读懂八张累加器小表](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L312) |
+| 第三讲　仍用 4096 方阵，跟踪 A、B 和 D | [3.1　谁负责 A 和 B](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L357) · [3.2　每批 64 项](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L370) · [3.3　跟踪线程 16 和 152](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L387) · [3.4　一批分成四步](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L422) · [3.5　六个片段配成八次乘加](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L444) · [3.6　何时可以覆盖旧数据](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L470) · [3.7　线程 36 写回 D](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L476) |
+
+容易混淆的两个 80 是不同的量。第一讲用 80 个数做一次点积。第三讲每次只搬 64 项，另留 16 个位置作填充，得到共享内存行跨度 80。第三讲的点积总长度仍是 4096。
+
+### 把一层网络和一次乘法对上
+
+以连续存储的 [torch.nn.Linear(80, 48)](https://docs.pytorch.org/docs/2.16/generated/torch.nn.Linear.html) 为例。32 个 token 组织成 X[32][80]，权重 W[48][80]，投影结果为 X × Wᵀ。只看第 18 个 token 的第 19 个输出，计算要取 X 的第 18 行和 W 的第 19 行，各取 80 个数做点积。
+
+- 用行主序 A 表示 X，用列主序 B 表示 Wᵀ。逻辑上 B 是 80 × 48，B[p][19] 与 W[19][p] 线性下标同为 19 × 80 + p，连续存放的 W 可以用另一种布局直接解释，省掉单独搬运转置数据。这是数学和地址布局的对应关系，实际框架会按形状、类型和硬件选择实现。
+- 样例算的是 D = αAB + βC。普通无偏置线性层取 α = 1、β = 0 就有相同数学结果，带偏置时每一行都加同一向量。原例 C 是完整矩阵，并且简版即便 β 为 0 也会执行加载 C 的代码。α = β = 1 且维度匹配时，C 也可以表达一份残差。
+- 注意力一个头中，QKᵀ 的行、列对应查询和键的位置。得分经过缩放、掩码和 softmax 后还会与 V 相乘。两次矩阵乘法之间有额外的操作。卷积也可通过 [implicit GEMM](https://docs.nvidia.com/deeplearning/performance/dl-performance-convolutional/index.html) 按需要组织输入窗口，避免显式存下所有展开的图像块。
+- 从库往下读，可用 [cuBLAS 的 GEMM 接口](https://docs.nvidia.com/cuda/cublas/index.html#cublasgemmex) 区分输入类型和计算精度，用 [CUTLASS 的分层分块说明](https://docs.nvidia.com/cutlass/4.3.1/media/docs/cpp/efficient_gemm.html) 定位线程块、warp 和指令分别负责的区域。模型里的算子不一定调用这份示例使用的 C++ WMMA 接口。
+
+### 从线程坐标找一块输出
+
+[宏定义](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L99)里局部尺寸 M、N、K 和 WMMA_M、WMMA_N、WMMA_K 都是 16。全局 M_GLOBAL、N_GLOBAL、K_GLOBAL 各为 16 × 256 = 4096。简版每次矩阵乘加的形状为 16 × 16 × 16，每个 warp 在整个 K 方向上重复 256 次，最终写 16 × 16 个输出。
+
+[简版分支](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L799)设 blockDim = (128, 4, 1)。一块有 512 个线程，每行 4 个 warp，4 行共 16 个 warp。覆盖 64 × 64 个结果。默认尺寸若走这条分支会启动 64 × 64 个线程块。T400 上原例实际进入优化版，下面用临时程序单独调用简版。
+
+沿用上一例的形状，A 为 32 × 80，B 为 80 × 48，C、D 为 32 × 48。下标从 0 开始，矩阵写 [行][列]，线程写 (x, y)。一个线程块能覆盖这个小实验，只有 2 × 3 个 warp 有有效输出，其余 10 个 warp 通过边界条件跳过计算。源码要求三个尺寸均是 16 的倍数，检查块起点并不能处理半块越界。
+
+跟踪 blockIdx = (0, 0) 中的 threadIdx = (41, 1)。线程线性编号为 1 × 128 + 41 = 169，块内 warp 号 169 / 32 取整为 5，lane 号 169 % 32 = 9。同一 warp 的线程 x = 32～63，y 均为 1。
+
+| [源码里的量](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L562) | 代入值 | 含义 |
+| --- | --- | --- |
+| warpM | (0 × 128 + 41) / 32 = 1 | 输出块行号，本例用 x 方向定位行 |
+| warpN | 0 × 4 + 1 = 1 | 输出块列号，本例用 y 方向定位列 |
+| aRow、cRow | 1 × 16 = 16 | A、C、D 的起始行 |
+| bCol、cCol | 1 × 16 = 16 | B、C、D 的起始列 |
+| aCol、bRow | i = 0、16、32、48、64 | A 向右取下一块，B 向下取下一块 |
+
+这个 warp 写 D[16～31][16～31]。D[18][19] 在小块内的坐标为 [2][3]，在线性输出数组里是 D[18 × 48 + 19] = D[883]。这一节里输出坐标只能直接定位到一个 warp。
+
+### 两个起点同为 1280 的原因
+
+[lda、ldb、ldc](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L546) 的单位是元素。A 按行存，相邻两行起点相差 K = 80 个 half。B 按列存，相邻两列起点也相差 K = 80 个 half。C 和 D 按行存，相邻两行起点相差 N = 48 个 float。
+
+| [第 0 段传入的指针](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L598) | 小块首元素 | 所选输出在段内 k = 5 时用到的元素 |
+| --- | --- | --- |
+| a + aCol + aRow × lda | A[16][0] → a + 1280 | A[18][5] → a[1445] |
+| b + bRow + bCol × ldb | B[0][16] → b + 1280 | B[5][19] → b[1525] |
+| c + cCol + cRow × ldc | C[16][16] → c + 784 | C[18][19] → c[883]，只在 K 循环结束后读取 |
+
+前两行的基地址属于不同的数组，这一块的行、列编号恰好相等才让偏移相同。B 在[上一个例子](#为什么默认通过换成带列标记的数据只得到-26)按行存时，同一个逻辑元素的下标为 5 × 48 + 19 = 259。这里按列存时变成 19 × 80 + 5 = 1525。指针加 1 跳过一个对应类型的元素，不能再乘一次 sizeof。
+
+### 从 fragment 到 D
+
+1. [四个 fragment](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L569) 的前几个模板参数指定角色和乘加形状。A 是 M × K、B 是 K × N，均用 half。acc_frag 是 M × N 的 float 累加器，c_frag 先装输入 C，后保存加权结果。每个线程持有本地片段，32 个线程协同表示整个矩阵块。`fill_fragment(acc_frag, 0.0f)` 在 K 循环外清零一次。
+2. [load_matrix_sync](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L598) 传片段、块首地址和跨行或跨列步长。A、B 的布局来自声明，加载 C 和存 D 时显式传 mem_row_major。这个接口要求起点 32 字节对齐，本例 half 步长为 8 的倍数，float 步长为 4 的倍数。整个 warp 都要以一致的指针和布局参与。这里没有等待其他 warp 的块级屏障。
+3. [mma_sync(acc_frag, a_frag, b_frag, acc_frag)](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L610) 让整个 warp 共同做一次小矩阵乘加。第四个参数提供旧和，第一个参数接收新和。一次从数学上完成 16 × 16 个长度为 16 的点积并累加，共 4096 次标量乘加。下一轮继续累加到同一块。
+4. [缩放和写回](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L624) 只在全部 K 段处理完以后执行。同类型同形状的两个累加器对相应位置统一做 `α × acc + β × C`，最后全 warp 调用 `store_matrix_sync` 写 D。C 本身保持不变。这些接口通过传入的片段或地址写结果，返回类型为 void，片段是局部对象，函数退出后无须手动释放。见 [WMMA 的接口约定](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#warp-matrix-functions)。
+
+[逐段实验](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#trace)使用 A[r][p] = 1 + r % 3 + ⌊p / 16⌋，B[p][c] = 1 + (c + 1) % 4，C 全为 10。对 D[18][19] 而言，B 的这一列均为 1。记录每次 mma_sync 后的输出小块，从局部下标 2 × 16 + 3 = 35 读出下面的累计值。
+
+| i | 全局 p 范围 | A 第 18 行的值 | 本段贡献 | 实测累计 |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | 0～15 | 1 | 16 | 16 |
+| 16 | 16～31 | 2 | 32 | 48 |
+| 32 | 32～47 | 3 | 48 | 96 |
+| 48 | 48～63 | 4 | 64 | 160 |
+| 64 | 64～79 | 5 | 80 | 240 |
+
+[实际系数](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L762)为 1.1 和 1.2。D[18][19] = 1.1 × 240 + 1.2 × 10 = 276。相同的 C 项在最后只加一次。
+
+### 从一次位置实验看 lane 和寄存器
+
+另一次实验中 A、B 置零，β 置一，C 的每个元素填入自身的线性下标。在临时记录版中把全部 c_frag.x 复制出来，在 CPU 端解读。线程 (41, 1) 的 [lane 9 实测](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#lanes)如下。
+
+| x 下标 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 下标标记 | 882 | 883 | 1266 | 1267 | 890 | 891 | 1274 | 1275 |
+| 课堂输入的 acc_frag | 960 | 240 | 1600 | 400 | 960 | 240 | 1600 | 400 |
+| 课堂输入的 c_frag 最终值 | 1068 | 276 | 1772 | 452 | 1068 | 276 | 1772 | 452 |
+
+这次恰好由 lane 9 的 x[1] 保存 D[18][19]。不同架构和编译版本可以改变对应关系。统一的逐元素缩放可以直接遍历 x，需要根据行列选择不同操作时，应先把片段存到布局明确的内存中。本机 a_frag 和 b_frag 每线程的 num_elements 是 16，两个 float 累加器均为 8，不能把 256 / 32 当作所有输入片段的通用存储规则。
+
+CUDA 13.2 面向 sm_75 编译，简版的 PTX 中有 `wmma.load.a`、`wmma.load.b`、`wmma.mma.sync.aligned.row.col.m16n16k16.f32.f32` 和 `wmma.store.d`。另编译一个只保留单次 16 × 16 × 16 乘加的最小核函数，观察到一条 PTX wmma.mma 对应四条 SASS `HMMA.1688.F32`。这只描述本次编译，无法据此推出芯片上专用单元的数量、吞吐率或加速比。
+
+### 原样运行和单独验证简版
+
+在仓库根目录运行 `./build/cudaTensorCoreGemm/cudaTensorCoreGemm`。本机 T400 的每个 SM 共享内存为 65,536 字节，等于样例的申请量。[主机端](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L776)选择 compute_gemm。[CPU_DEBUG](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L83) 默认为 0，计时完成不代表程序已逐项校验。
+
+临时测试程序直接调用原版 simple_wmma_gemm。课堂输入的 1,536 个结果全部与[源码中的 CPU 参考实现](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L646)一致。额外验证 M ∈ {16, 32, 64, 80, 128}、N ∈ {16, 48, 64, 80, 144}、K ∈ {16, 32, 80, 128} 的 100 种组合，450,560 项最大绝对误差约 1.53 × 10⁻⁵。另用原例初始化函数生成 4096 方阵，简版抽查 258 个输出，最大绝对误差约 4.88 × 10⁻⁴。所有测试尺寸均为 16 的倍数。
+
+## 同一块矩阵为什么要分两次工
+
+[cudaTensorCoreGemm 第二讲交互图](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#block) · [启动分支](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L748) · [compute_gemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L231) · [换个坐标自测](questions.md#同一个元素能从两个指针找到吗)
+
+第二讲。在投影层中，同行的多个输出通道会用到同一行输入，很多 token 又会用到同一组权重。增大每个线程块计算的区域，就有机会让一次搬入的数据服务更多点积。这里先跟踪 C 的搬运，把线程块、warp 和一次 WMMA 各自负责的范围分开，下一讲再沿 K 看 A、B 的复用。
+
+### 先定输出范围再计算资源
+
+[分块常量](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L159)里的 ROW 表示沿一行向右排，COL 表示沿一列向下排。行列坐标从 0 开始。以下形状均按行数 × 列数写。
+
+| 层次 | 高度 | 宽度 | 输出元素数 |
+| --- | ---: | ---: | ---: |
+| 一个 16 × 16 子块 | 16 | 16 | 256 |
+| 一个 warp 的 8 个子块 | 2 × 16 = 32 | 4 × 16 = 64 | 2048 |
+| 一个线程块的一轮工作 | 4 × 32 = 128 | 2 × 64 = 128 | 16384 |
+| 全部大块 | 32 × 128 = 4096 | 32 × 128 = 4096 | 16777216 |
+
+一个 warp 持有 `c[2][4]` [累加器数组](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L321) 这 8 个 float 累加器片段，每个线程在每个片段里有 8 个 float，共 64 个累计值。256 个线程合计 16,384 个，正好覆盖整块。这个 64 只统计累计值。本机 CUDA 13.2、sm_75 查询到原版 compute_gemm 每线程使用 204 个寄存器，简版为 36，二者都没有报告寄存器溢出到本地内存。增加复用也会增加寄存器压力。
+
+[SHMEM_SZ](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L755) 取两种用途的较大值。动态共享内存在当前块存活期间由不同阶段复用，单位为字节。
+
+| 阶段 | 使用方式 | 需要的容量 |
+| --- | --- | ---: |
+| C 搬入，装到累加器 | 128 × 128 个 float | 64 KiB |
+| 按 K 分段搬入 A、B | 两张 128 × (4 × 16 + 16) 的 half 表，最后 16 个位置为填充 | 40 KiB |
+| D 准备写回 | 128 × 128 个 float | 64 KiB |
+
+[shmem](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L236) 声明为每行 80 个 half，以便访问 A、B。处理 C 和 D 时重新从同一基址按 float 寻址，行跨度为 128 个 float。这里没有把 half 的数值转换成 float。共享内存中的旧内容会在允许覆盖后被下一阶段改写。
+
+本机 T400 有 6 个 SM，每个 SM 共 64 KiB 共享内存，单块默认上限 48 KiB，显式申请后的单块上限 64 KiB。原例 [cudaFuncSetAttribute](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L781) 为该核函数设置动态共享内存上限 65536，启动配置第三项再指定每块使用 65536 字节。实测该函数静态共享内存为 0，资源占用接口给出每个 SM 最多同时驻留 1 个这样的块。源码判断的是每 SM 总量，移植时还要看静态加动态用量是否满足设备的每块 opt-in 上限。[CUDA Runtime 的函数属性约定](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EXECUTION.html)
+
+### 六个线程块如何覆盖一千零二十四块输出
+
+[启动配置](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L785) 的网格大小取设备 SM 数。启动 6 个线程块并不指定各块的物理 SM 编号。每个线程块反复执行 [block_pos 循环](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L275)，同一块的后一个编号比前一个多 6。0 号块处理 0、6、12、18、24、30、36……，3 号块处理 3、9、15、21、27、33……。实际记录到的六个块各处理 171、171、171、171、170、170 个大块。
+
+把 p = block_pos 先换成行列坐标。矩阵每行 32 个大块，一个大块每边 8 个 WMMA 子块，每个子块每边 16 个元素。
+
+| p | 大块坐标 | block_tile_i、block_tile_j | 首元素坐标 |
+| ---: | --- | --- | --- |
+| 0 | (0, 0) | (0, 0) | [0][0] |
+| 6 | (0, 6) | (0, 48) | [0][768] |
+| 31 | (0, 31) | (0, 248) | [0][3968] |
+| 32 | (1, 0) | (8, 0) | [128][0] |
+| 33 | (1, 1) | (8, 8) | [128][128] |
+| 1023 | (31, 31) | (248, 248) | [3968][3968] |
+
+源码中 i = (p × 8 / 256) × 8，整数除法舍去余数。j = (p × 8) % 256。它们指向左上角的 16 × 16 子块，分别再乘 16 才是全局起始行列。
+
+### 同一个数经过两个 warp
+
+下面跟踪第一块 C[18][19]，全局行宽为 4096，线性下标 73,747。对照第一讲临时小矩阵时，那里行宽只有 48，所以同一坐标下标为 883。
+
+1. [搬入指针](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L260)按完整行分工。warp w 搬行 16w～16w+15 的全部 128 列，共 2048 个数。这里的 stream 指连续搬运用的内存指针。每次 [int4 赋值](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L303) 整体复制 16 字节，即 4 个 float 的原始位。转成 int4 指针之后加 1 跨过 16 字节。第 18 行由 warp 1 在循环 i = 2 时搬。lane 4 即线程 36 搬列 16～19。全局源下标 73,744～73,747，目标是共享内存中 float 下标 2320～2323。
+2. [第一次块同步](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L308)让 8 个 warp 都搬完 C，再按计算区域读。相邻 32 个 lane 合起来刚好覆盖一行，每次覆盖 512 字节。不能据此断言只产生一笔硬件访存。
+3. [计算指针](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L252)把同一块数据按 4 行 × 2 列划分。warp w 从第 (w / 2) × 32 行、第 (w % 2) × 64 列开始算 32 × 64 个输出。warp 0 负责行 0～31、列 0～63。这里查找 `c[1][1]`。[第二行第二列片段的起点](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L330)为 16 × 128 + 16 = 2064，目标在该子块局部 [2][3]，共享下标 2064 + 2 × 128 + 3 = 2323。传给 WMMA 的行跨度仍是 128。标号实验中 warp 0 的 lane 9 在 c[1][1].x[1] 读到 73,747。这个映射只描述这次编译。
+4. [第二次块同步](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L339)等所有线程把 C 读进累加器，再允许 A、B 改写共享内存。后面的 C 缩放使用各线程的局部片段。两次同步分别保护 C 的写后读和读后覆盖。
+
+### 初值、精度和速度
+
+[第 268 行](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L268)先令 β 变为 β / α，[第 352 行](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L352)把 C 乘以新系数作为初值。这样原地累加 AB，最后[统一乘 α](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L491)。数学上 α × (AB + βC / α) = αAB + βC，要求 α 非零。有限精度下，两种顺序的舍入会不同。
+
+- 位置实验用 A、B 全 0，α = β = 1，C 的每个 float 写入线性下标。记录版核对了全部 1024 个大块的分配和第 0 块 16,384 个片段位置。原核函数的 D 与 C 全部一致。
+- 数值实验把第一讲的点积规则保留在 4096 方阵的前 80 项，后续乘积置零。C 全为 10 时，所选位置的初值约 10.909091，加上 240 得到约 250.909088，最后为 276。另用 C[r][c] = (r + c) % 59 进行对照，三组输入的原版和记录版输出均逐项相同。
+- 临时程序用原始初始化函数生成同一组 4096 方阵。两种原核函数各预热一次、交替执行六次，用 CUDA 事件计时，简版与优化版中位数分别约 526.39 和 529.03 ms。两者所有输出的最大绝对差约 0.0004883，另以双精度参考抽查了 258 项。这里的计时只描述本机这次运行。
+- 同一个 128 × 128 输出区域、一次 K = 16 的切片，简版 64 个 warp 分别读取两张 16 × 16 的 half 表，按逻辑请求量算共 64 KiB。优化版在块内复用 128 × 16 的 A 和 16 × 128 的 B，合计 8 KiB。从源码推导的请求量不等于实际 DRAM 流量。缓存命中、同步、寄存器与共享内存开销都会影响端到端速度，定位瓶颈还需要性能计数器。可对照 [CUTLASS 的多级分块和输出重排](https://docs.nvidia.com/cutlass/4.3.1/media/docs/cpp/efficient_gemm.html)。
+
+## 六个输入片段如何完成八次乘加
+
+[compute_gemm 搬运和计算](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L359) · [滑动点积下标 p，观察两组实测值](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#chunks) · [换一批还能找到搬运线程吗](questions.md#换一批还能找到搬运线程吗)
+
+把线性层的 A 看成每个 token 的输入，B 的一列是一组输出权重。要算出第 18 行、第 19 列的加权结果，就沿输入维度 p 做点积，最后得到 D[18][19]。同一行输入会用到许多列的权重，同一列权重会被许多行输入使用。这个例子把复用分成两级。块内先通过共享内存让多个 warp 复用同一批数据，warp 内再通过 fragment 让多个输出子块复用相同的输入片段。
+
+### 分清一批和一步
+
+下标从 0 开始，固定观察 `block_pos = 0`。前面计算的是输出大块编号，这一节用 p 表示点积中的全局下标。每轮[外层循环](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L376)让 8 个 warp 合搬 128 × 64 的 A 和 64 × 128 的 B。[内层循环](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L426)每步消耗其中的 16 项，4 步用完一批。每个目标片段在 64 批中更新 64 × 4 = 256 次。
+
+| tile_k，以 16 项为单位 | 这批覆盖的 p | k_step = 0 | k_step = 1 | k_step = 2 | k_step = 3 |
+| ---: | --- | --- | --- | --- | --- |
+| 0 | 0～63 | 0～15 | 16～31 | 32～47 | 48～63 |
+| 4 | 64～127 | 64～79 | 80～95 | 96～111 | 112～127 |
+| 252 | 4032～4095 | 4032～4047 | 4048～4063 | 4064～4079 | 4080～4095 |
+
+每步中的第 q 项满足 `p = (tile_k + k_step) × 16 + q`，q 从 0 到 15。q 只用于解释矩阵运算。程序通过一次 warp 级 WMMA 调用完成整个 16 × 16 × 16 的乘加。
+
+### 从显存到两条共享内存行
+
+[warp_ptr](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L366) 选起点。warp 0、1、2、3 依次搬 A 的 0～31、32～63、64～95、96～127 行。warp 4、5、6、7 按同样的区间搬 B 的列。B 按列存放，沿一列走，p 每增加 1 就前进一个 half。共享内存前 128 行放 A，后 128 行放 B，第 19 列 B 对应共享内存第 128 + 19 = 147 行。
+
+[拷贝宏](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L145)默认选择 CHUNK_K = 4。一行有 4 × 16 = 64 个有效 half，占 128 字节。一个 int4 搬 16 字节，保留 8 个 half 的原始位。因此一行需要 8 个 lane。一个 warp 的 32 个 lane 分成 4 组，一轮共搬 512 字节，8 轮搬完 32 行或列。第 385、394 行英文注释描述的半个 warp 一行适用于 CHUNK_K = 8，届时每行需要 16 个 lane。后一种配置仅按源码推算。
+
+把 [lane_ptr](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L391) 和 [8 轮拷贝](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L404)拆开。以下 i 是搬运循环下标，整数除法向下取整。
+
+```text
+line  = 32 × (warpId % 4) + laneId / 8 + 4 × i
+start = 8 × (laneId % 8)
+全局起点 = line × 4096 + tile_k × 16 + start
+共享起点 = shmem[(搬 A 时为 0，搬 B 时为 128) + line][start]
+```
+
+指针先按 half 计算行列起点，强转成 int4 指针以后再加 1 就跨 8 个 half。下一轮把指针转回 half*，前进 4 × 4096 个 half。共享内存里的行号同时加 4。
+
+- 线程 16 是 warp 0 的 lane 16。它依次负责 A 的 2、6、10、14、18、22、26、30 行。i = 4 时轮到第 18 行。
+- 线程 152 是 warp 4 的 lane 24。它依次负责 B 的 3、7、11、15、19、23、27、31 列。i = 4 时轮到第 19 列。
+- 两个 lane 的组内编号都是 0，负责每批的前 8 项。下面所有全局下标都以对应矩阵的 half 元素为单位。
+
+| p | 搬 A 的线程、全局下标 | 搬 B 的线程、全局下标 | 两个共享内存位置 | 课堂输入中的乘积 |
+| ---: | --- | --- | --- | ---: |
+| 5 | 16，73733 | 152，77829 | [18][5]、[147][5] | 1 × 1 |
+| 21 | 18，73749 | 154，77845 | [18][21]、[147][21] | 2 × 1 |
+| 37 | 20，73765 | 156，77861 | [18][37]、[147][37] | 3 × 1 |
+| 53 | 22，73781 | 158，77877 | [18][53]、[147][53] | 4 × 1 |
+| 69 | 16，73797 | 152，77893 | [18][5]、[147][5] | 5 × 1 |
+
+### 每行为什么留出十六个 half
+
+[共享内存声明](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L236)中，一行有 64 个数据位置和 16 个填充位置，行跨度为 80 个 half。WMMA 的载入参数也要传 80。选 p = 5 时，两个共享内存下标为 18 × 80 + 5 = 1445 和 147 × 80 + 5 = 11765。共占 256 × 80 × 2 = 40 KiB，其中 8 KiB 是填充。前面搬 C 和最后写 D 时，这块内存改按 128 列 float 使用。
+
+共享内存连续的 32 位字依次分配到 32 个 bank。把首地址所在的 bank 记为相对 0。每行 64 个 half 时，行跨度是 32 个字，行首依次落在 0、0、0、0。每行 80 个 half 时，行跨度为 40 个字，行首依次落在 0、8、16、24，再回到 0。这样错开一些行首，同时多出的 16 个 half 恰好是 32 字节，保留了 WMMA 片段起点要求的 256 位对齐。是否发生 bank 冲突还要看同一条访存指令如何访问这些位置，本次没有测量冲突次数。[NVIDIA 的 bank 映射说明](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#shared-memory-and-memory-banks) · [WMMA 的指针对齐和跨度](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#warp-matrix-functions)
+
+### 为什么只在 i 等于零时读 B
+
+[第 419 行同步](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L419)让整个块等到本批 A、B 写完。此后 8 个 warp 都参加计算。以 k_step = 0 为例，warp 0 读入 A 的 0～15 和 16～31 行，并与 B 的 0～63 列配对。A 片段起点在共享行 0、16，B 在共享行 128、144、160、176。每个片段覆盖 16 × 16 个数。k_step 改变时，共享列起点变为 16、32、48。
+
+| warp 0 的输出 | b[0]，列 0～15 | b[1]，列 16～31 | b[2]，列 32～47 | b[3]，列 48～63 |
+| --- | --- | --- | --- | --- |
+| a[0]，行 0～15 | ① c[0][0] | ② c[0][1] | ③ c[0][2] | ④ c[0][3] |
+| a[1]，行 16～31 | ⑤ c[1][0] | **⑥ c[1][1]** | ⑦ c[1][2] | ⑧ c[1][3] |
+
+[第 447 行的条件](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L447)只包住 B 的加载。i = 0 时，每次换 j，先加载一张 b[j]，随即乘加。i = 1 时，加载新的 a[1]，依次重用前面的四张 b[j]。因此每个 warp 每步调用 6 次 load_matrix_sync、8 次 mma_sync。每张 A 用了 4 次，每张 B 用了 2 次。下一步重新装入 6 个输入，8 张 c 继续累加。跨 warp 看，warp 0 和 1 都用前 32 行 A，warp 0、2、4、6 都用前 64 列 B。
+
+第 ⑥ 次的结果覆盖输出行 16～31、列 16～31。目标 D[18][19] 在其中的局部坐标为 [2][3]。k_step = 0 时的 A、B 片段首地址是 shmem[16][0] 和 shmem[144][0]，第 5 项就取 shmem[16 + 2][5] 和 shmem[144 + 3][5]。整个 warp 协作计算。记录版读到 lane 9 的 c[1][1].x[1] 与这个坐标的值一致，跨平台定位元素仍用 store_matrix_sync 和矩阵下标。
+
+[第 473 行同步](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L473)等整个块读完这批数据，下一批的 p = 69 才能覆盖 p = 5 的位置。四个 k_step 之间只读同一批共享数据，不会中途覆盖。最后一批结束也要同步，接下来会向同一块内存写 D。
+
+### 输出怎样回到线程 36
+
+课堂输入延续前两讲，方阵边长 4096，前 80 项按第一讲生成，其后乘积全为零。C 为 10，α 为 1.1，β 为 1.2。目标值从 βC / α ≈ 10.909091 开始累加。
+
+| 全局 p 范围 | 增加的点积 | T400 记录的累计值，约 |
+| --- | ---: | ---: |
+| 0～15 | 16 | 26.909090 |
+| 16～31 | 32 | 58.909088 |
+| 32～47 | 48 | 106.909088 |
+| 48～63 | 64 | 170.909088 |
+| 64～79 | 80 | 250.909088 |
+| 80～4095 | 0 | 250.909088 |
+
+[统一乘 α](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L491)后得到 276。warp 0 按 128 个 float 的行跨度把 c[1][1] 写入共享内存，起点为 16 × 128 + 16 = 2064。局部 [2][3] 对应 2064 + 2 × 128 + 3 = 2323。[第 502 行](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L502)等整个块写完 D，接下来按连续行读。warp 1 的 lane 4 即线程 36 在 i = 2 时读取 2320～2323，一次 int4 搬 4 个 float，把 [540, 804, 1068, 276] 写入 D[73744～73747]。[第 520 行](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L520)等整个块读完共享内存里的 D，下一轮 block_pos 就能用新 C 覆盖它。整段同步只涉及本线程块。
+
+### 两组输入如何核对
+
+在 T400 上用临时程序分别调用原版 compute_gemm 与增加记录的副本。两组输入都沿用示例的 4096 方阵和启动配置，输入数据特意构造。原例的随机输入不会固定得到 276。
+
+第二组让 p 从 0 到 4095 都按同一规则取值，避免后面大片零掩盖搬运错误。A[r][p] = (3r + 7p) % 13 − 6，B[p][c] = (5c + 11p) % 17 − 8，C[r][c] = (r + c) % 9，α = β = 1。目标初值 1，第一步后为 −7，第一批后为 67。最后一步由 −37 加上 −13 得到 −50，线程 36 搬出的四个 float 是 [−1, 65, 37, −50]。
+
+- 每组分别比较了原版与记录版 16,777,216 个最终输出，逐项相等。
+- 对第一个 128 × 128 大块，分别核对了 64 批共 131,072 次 int4 拷贝的起止位置，以及写入的 1,048,576 个 half 值。
+- 对 warp 0 的 c[1][1]，分别取回 256 步 × 256 个中间值，与 CPU 双精度参考对照。两组最大绝对误差依次约为 3.35 × 10⁻⁵ 和 0。交互图保留了其中 [2][3] 的逐步实测值。记录版仅用于核对数据流。
