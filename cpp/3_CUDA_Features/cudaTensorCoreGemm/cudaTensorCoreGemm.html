@@ -109,8 +109,8 @@ details{padding:10px 0 3px}
 <header>
 <p class="tag">CUDA 03　/　cudaTensorCoreGemm　/　第一讲</p>
 <h1>一个 warp 怎样算出 256 个结果？</h1>
-<p>沿 <a href="cudaTensorCoreGemm.cu#L544">simple_wmma_gemm</a> 看一个输出从哪两个地址读数，怎样按 16 项一段累加，最后落到哪里。所有坐标从 0 开始。</p>
-<nav><a href="#owner">找到 warp</a><a href="#trace">逐段乘加</a><a href="#lanes">看 lane 实测</a><a href="#block">第二讲 · 八个 warp 的分工</a><a href="#chunks">第三讲 · 搬运到写回</a><a href="../../../notes/knowledge.md#一个-warp-如何算出一块矩阵">课堂笔记</a></nav>
+<p>沿 <a href="cudaTensorCoreGemm.cu#L643">simple_wmma_gemm</a> 看一个输出从哪两个地址读数，怎样按 16 项一段累加，最后落到哪里。所有坐标从 0 开始。</p>
+<nav><a href="cudaTensorCoreGemm.webgl.html">WebGL 逐步追踪与宏速查</a><a href="#owner">找到 warp</a><a href="#trace">逐段乘加</a><a href="#lanes">看 lane 实测</a><a href="#block">第二讲 · 八个 warp 的分工</a><a href="#chunks">第三讲 · 搬运到写回</a><a href="../../../notes/knowledge.md#一个-warp-如何算出一块矩阵">课堂笔记</a></nav>
 </header>
 <section id="owner">
 <div class="row apart"><h2>01　先确定 32 个线程共同负责的区域</h2><button type="button" id="reset">还原 D[18][19]</button></div>
@@ -131,7 +131,7 @@ details{padding:10px 0 3px}
 </div>
 <p class="formula" id="ownerAddress" aria-live="polite"></p>
 <details><summary>换回官方的 4096 × 4096 会怎样？</summary>
-<p>若用简版启动，线程块仍为 128 × 4，每块覆盖 64 × 64 个输出，网格为 64 × 64。每个 warp 沿 K 做 4096 ÷ 16 = 256 次矩阵乘加。T400 上原程序实际选择了另一条 <a href="cudaTensorCoreGemm.cu#L776">compute_gemm 路径</a>。下面使用单独调用简版核函数的小矩阵实验。</p></details>
+<p>若用简版启动，线程块仍为 128 × 4，每块覆盖 64 × 64 个输出，网格为 64 × 64。每个 warp 沿 K 做 4096 ÷ 16 = 256 次矩阵乘加。T400 上原程序实际选择了另一条 <a href="cudaTensorCoreGemm.cu#L888">compute_gemm 路径</a>。下面使用单独调用简版核函数的小矩阵实验。</p></details>
 </section>
 <section id="trace">
 <h2>02　跟踪一次 <code>wmma::mma_sync</code></h2>
@@ -147,7 +147,7 @@ details{padding:10px 0 3px}
 <p class="formula" id="acc"></p>
 <p class="big" id="finalValue"></p>
 <p class="note">显示的是五段全部完成后的输出。点击上方段号只改变观察位置。每一项的数值由输入规则推算，已与本次核函数的输出对照。</p>
-<nav><a href="cudaTensorCoreGemm.cu#L562">warp 坐标</a><a href="cudaTensorCoreGemm.cu#L569">fragment</a><a href="cudaTensorCoreGemm.cu#L598">两次载入</a><a href="cudaTensorCoreGemm.cu#L610">乘加</a><a href="cudaTensorCoreGemm.cu#L631">缩放并写回</a></nav>
+<nav><a href="cudaTensorCoreGemm.cu#L661">warp 坐标</a><a href="cudaTensorCoreGemm.cu#L671">fragment</a><a href="cudaTensorCoreGemm.cu#L702">两次载入</a><a href="cudaTensorCoreGemm.cu#L716">乘加</a><a href="cudaTensorCoreGemm.cu#L739">缩放并写回</a></nav>
 </section>
 <section id="lanes">
 <h2>03　这个输出在谁的 fragment 里？</h2>
@@ -172,7 +172,7 @@ details{padding:10px 0 3px}
 <section id="block" aria-labelledby="blockTitle">
 <div class="tag">CUDA 03　/　cudaTensorCoreGemm　/　第二讲</div>
 <h2 id="blockTitle">同一个 C 元素，谁搬进来，谁接着算？</h2>
-<p>这里切到 <a href="cudaTensorCoreGemm.cu#L231">compute_gemm</a> 的 4096 方阵。每块 256 个线程，8 个 warp。先选一块 128 × 128 的输出，再比较同一坐标在两种分工下的位置。</p>
+<p>这里切到 <a href="cudaTensorCoreGemm.cu#L259">compute_gemm</a> 的 4096 方阵。每块 256 个线程，8 个 warp。先选一块 128 × 128 的输出，再比较同一坐标在两种分工下的位置。</p>
 <div class="row actions">
 <button id="focusFirst" type="button">还原 [18][19]</button>
 <button id="focusSecond" type="button">看 [165][211]</button>
@@ -211,13 +211,13 @@ details{padding:10px 0 3px}
 <small>线程编号和 lane 都从 0 开始。位置来自 T400 上以 CUDA 13.2 编译的记录版。已核对第 0 大块 16,384 个位置。换到其他大块时按相同局部映射推算，WMMA 接口没有固定这个映射。</small>
 <details>
 <summary>两次块同步分别保护什么？</summary>
-<p>第 308 行让全块写好 C，避免计算 warp 读到别的 warp 还没搬完的行。第 339 行让全块把 C 读入各自的 fragment，之后 A 和 B 才能复用这块空间。乘法阶段占用 40 KiB，C 和 D 各自在不同阶段占用 64 KiB，三个阶段共用同一个 64 KiB 缓冲区。</p>
+<p>第 361 行让全块写好 C，避免计算 warp 读到别的 warp 还没搬完的行。第 398 行让全块把 C 读入各自的 fragment，之后 A 和 B 才能复用这块空间。乘法阶段占用 40 KiB，C 和 D 各自在不同阶段占用 64 KiB，三个阶段共用同一个 64 KiB 缓冲区。</p>
 </details>
 <details>
 <summary>沿 [18][19] 核对优化版的 276</summary>
 <p>另一次实验在 4096 方阵里保留第一讲前 80 项的点积，其余乘积为 0。C 取 10，α 为 1.1，β 为 1.2。优化版先计算 (β / α) × C ≈ 10.909091，再累加 240 得到约 250.909088，最后乘 α，实测 D[18][19] 为 276。这个变换要求 α 非零，舍入也可能与简版不同。</p>
 </details>
-<nav><a href="cudaTensorCoreGemm.cu#L755">64 KiB 的计算</a><a href="cudaTensorCoreGemm.cu#L275">大块循环</a><a href="cudaTensorCoreGemm.cu#L252">两种指针</a><a href="cudaTensorCoreGemm.cu#L303">int4 搬运</a><a href="cudaTensorCoreGemm.cu#L334">装入 fragment</a><a href="../../../notes/knowledge.md#同一块矩阵为什么要分两次工">第二讲笔记</a><a href="#chunks">继续第三讲</a><a href="#wmma">回到第一讲</a></nav>
+<nav><a href="cudaTensorCoreGemm.cu#L867">64 KiB 的计算</a><a href="cudaTensorCoreGemm.cu#L310">大块循环</a><a href="cudaTensorCoreGemm.cu#L284">两种指针</a><a href="cudaTensorCoreGemm.cu#L356">int4 搬运</a><a href="cudaTensorCoreGemm.cu#L393">装入 fragment</a><a href="../../../notes/knowledge.md#同一块矩阵为什么要分两次工">第二讲笔记</a><a href="#chunks">继续第三讲</a><a href="#wmma">回到第一讲</a></nav>
 </section>
 <section id="chunks" aria-labelledby="chunkTitle">
 <div class="tag">CUDA 03　/　cudaTensorCoreGemm　/　第三讲</div>
@@ -264,7 +264,7 @@ details{padding:10px 0 3px}
 <p id="chunkSum" class="formula"></p>
 <p id="writePath" class="big"></p>
 <p id="chunkWrite" class="note"></p>
-<nav><a href="cudaTensorCoreGemm.cu#L366">搬运分工</a><a href="cudaTensorCoreGemm.cu#L391">lane_ptr</a><a href="cudaTensorCoreGemm.cu#L426">四个 k_step</a><a href="cudaTensorCoreGemm.cu#L465">矩阵乘加</a><a href="cudaTensorCoreGemm.cu#L497">写共享内存</a><a href="cudaTensorCoreGemm.cu#L514">写显存</a><a href="../../../notes/knowledge.md#六个输入片段如何完成八次乘加">第三讲笔记</a><a href="#block">回到第二讲</a></nav>
+<nav><a href="cudaTensorCoreGemm.webgl.html#copy">逐轮看 lane_ptr</a><a href="cudaTensorCoreGemm.webgl.html#mma">点选八次乘加</a><a href="cudaTensorCoreGemm.cu#L430">搬运分工</a><a href="cudaTensorCoreGemm.cu#L462">lane_ptr</a><a href="cudaTensorCoreGemm.cu#L508">四个 k_step</a><a href="cudaTensorCoreGemm.cu#L556">矩阵乘加</a><a href="cudaTensorCoreGemm.cu#L593">写共享内存</a><a href="cudaTensorCoreGemm.cu#L612">写显存</a><a href="../../../notes/knowledge.md#六个输入片段如何完成八次乘加">第三讲笔记</a><a href="#block">回到第二讲</a></nav>
 </section>
 </main>
 <script>
@@ -449,7 +449,7 @@ function blockExample(){
   put('computeRect',`按矩形算。负责块内第 ${tr}～${tr+31} 行、第 ${tc}～${tc+63} 列。`);
   put('computeFrag',`c[${fi}][${fj}] 的起点为 ${origin}。目标在这张小表的第 ${r%16} 行、第 ${c%16} 列。`);
   put('computeAddr',`${origin} + ${r%16} × 128 + ${c%16} = ${mem}`);
-  put('handoff',`全局地址　${R} × 4096 + ${C} = ${global}。共享内存下标　${r} × 128 + ${c} = ${mem}。线程 ${warpA*32+laneA} 写好后，全块在第 308 行同步。warp ${warpB} 协作加载，本次布局中 lane ${lane} 的 c[${fi}][${fj}].x[${slot}] 接收该值。`);
+  put('handoff',`全局地址　${R} × 4096 + ${C} = ${global}。共享内存下标　${r} × 128 + ${c} = ${mem}。线程 ${warpA*32+laneA} 写好后，全块在第 361 行同步。warp ${warpB} 协作加载，本次布局中 lane ${lane} 的 c[${fi}][${fj}].x[${slot}] 接收该值。`);
   showWarpPlan('streamMap',true,r,c);
   showWarpPlan('computeMap',false,r,c);
 }
@@ -559,7 +559,7 @@ function chooseP(value){
   put('traceTerm',`p = ${p} 这一项贡献 (${a(p)}) × (${b(p)}) = ${a(p)*b(p)}。所在 16 项的点积为 ${dot}。`);
   put('chunkSum',`第 ${s+1}/256 次更新目标元素　上次累计 ${pretty(before)}，本步加上 ${dot}，实测为 ${pretty(measure[s])}。`);
   put('writePath',`全部算完后　${pretty(measure[255])} × ${dense?1:1.1} → D[73747] = ${dense?-50:276}`);
-  put('chunkWrite',`warp 0 先把这张小表存回共享内存，目标在 float 下标 2323。第 502 行全块同步后，线程 36 把 ${dense?'[−1, 65, 37, −50]':'[540, 804, 1068, 276]'} 一起写入 D[73744～73747]。中间数值显示至多六位小数。`);
+  put('chunkWrite',`warp 0 先把这张小表存回共享内存，目标在 float 下标 2323。第 598 行全块同步后，线程 36 把 ${dense?'[−1, 65, 37, −50]':'[540, 804, 1068, 276]'} 一起写入 D[73744～73747]。中间数值显示至多六位小数。`);
 }
 buildGroups();
 for(let m=0;m<8;++m){

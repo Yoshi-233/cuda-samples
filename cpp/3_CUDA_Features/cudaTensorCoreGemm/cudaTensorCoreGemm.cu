@@ -32,6 +32,10 @@
 //   第三讲　从 warp_ptr 往下读。跟着 A[18][5]、B[5][19] 走到一次乘加，最后跟着 276 写回 D。
 // 阅读顺序与源码排版分开。真正运行时 main 根据设备属性选择一个核函数，两条路径不会前后各算一次。
 // 所有坐标从 0 开始。矩阵形状写成行数 × 列数，元素写成 [行][列]，线程坐标写成 (x, y)。
+// 第二条复习路线　离线打开同目录 cudaTensorCoreGemm.webgl.html。按源码行号单步看搬运、计算和写回。
+// 图中的默认大块是 33，跟踪 D[146][147]。切到 0 即可对照原先三讲中的 D[18][19]。
+// 两个例子在大块内都是 [18][19]。用下标找位置，用课堂数据算数值，原例的随机输入另算。
+// 读到宏时可以在图里搜索名称，查看默认值、单位、定义行和使用位置。Ctrl+G 可在 VS Code 跳到指定行。
 // CUDA sample demonstrating a GEMM computation using the Warp Matrix Multiply
 // and Accumulate API introduced in CUDA 9.
 
@@ -91,21 +95,27 @@
 // improve the performance of the computations on GPU.
 // Note that you need a GPU that can have more than 64 Kb of shared memory
 // per multiprocessor.
+// 1 表示按 64 KiB 预算编译，选择 CHUNK_K = 4。改成 0 后选择 8，需要 72 KiB。
+// 这个开关不会主动分配共享内存。实际字节数要看 main 的 SHMEM_SZ 和启动配置的第三项。
 #define SHARED_MEMORY_LIMIT_64K 1
 #endif
 
 // GPU configuration.
 
+// 一个 warp 内有 32 个 lane，从 0 数到 31。4096 / 128 也等于 32，它数的是整张输出每行有几个大块。
 #define WARP_SIZE 32
 
 // MMA matrix tile dimensions.
 
 // 这组 M、N、K 只描述一次矩阵乘加的形状。A 片段有 M 行 K 列，B 有 K 行 N 列，结果有 M 行 N 列。
 // 下面的 WMMA_M、WMMA_N、WMMA_K 在简版中使用。本例两组数值都是 16。
+// 分块版中，M、N 对应单次乘加输出的行数和列数，K 表示每个点积本次要累加的项数。
+// 搬 C、D 的循环也用 K 作为横带高度，这是因为本例 M = N = K = 16。换形状时要重新核对。
 #define M 16
 #define N 16
 #define K 16
 
+// 简版用 WMMA_M、WMMA_N、WMMA_K 声明片段。前两个决定一次放多少个结果，最后一个决定点积循环步长。
 #define WMMA_M 16
 #define WMMA_N 16
 #define WMMA_K 16
@@ -114,10 +124,14 @@
 
 // 每个方向排 256 个小块，默认整张矩阵的三个维度都是 16 × 256 = 4096。
 // 第一讲的 32 × 80 乘 80 × 48 只作为给简版单独传参的实验，不能把小尺寸直接套到分块版的循环里。
+// M_TILES 沿输出向下数，N_TILES 沿输出向右数，K_TILES 数的是沿 A 的列或 B 的行共有几段。单位都是小块。
+// 只看 D，每个方向有 256 个 16 元素宽的小块，也就是 32 个 128 元素宽的大块。
 #define M_TILES 256
 #define N_TILES 256
 #define K_TILES 256
 
+// 全局量的单位换回单个元素。M_GLOBAL × K_GLOBAL 是 A，K_GLOBAL × N_GLOBAL 是 B。
+// C 和 D 都为 M_GLOBAL × N_GLOBAL。K_GLOBAL 既是点积总长度，也是 A 的行跨度和 B 的列跨度。
 #define M_GLOBAL (M * M_TILES)
 #define N_GLOBAL (N * N_TILES)
 #define K_GLOBAL (K * K_TILES)
@@ -128,6 +142,8 @@
 // Implementation constants.
 
 // 以下常量用于 compute_gemm。CTA 就是一个线程块。一个块有 8 × 32 = 256 个线程，按一维编号。
+// WARPS_PER_BLOCK 是每个线程块的 warp 数。THREADS_PER_BLOCK 是 <<<...>>> 的第二项。
+// 这里每块只有 256 个线程，不用为 128 × 128 个输出各建一个线程。每个线程在本机持有 64 个累加值。
 #define WARPS_PER_BLOCK   8
 #define THREADS_PER_BLOCK (WARP_SIZE * WARPS_PER_BLOCK)
 
@@ -144,11 +160,15 @@
 // dimension, which only slightly impacts the performance.
 #define CHUNK_K 4
 #else
+// 另一分支每行搬 128 个 half。每行需 16 个 lane，一轮 2 行，共 16 轮。下文的逐线程例子都按默认分支推导。
 #define CHUNK_K 8
 #endif
 
 // 默认每行有效部分 4 × 16 个 half，占 128 字节。一个 lane 搬一个 int4，即 16 字节，保存 8 个 half 的原始位。
 // 一个 warp 共搬 32 × 16 = 512 字节，一轮覆盖 4 行，每行由 8 个 lane 分工。填充位置不从显存搬入。
+// CHUNK_LINE_BYTES 只算有效的 half，行尾为错开相邻行起始 bank 而留出的空间不参与拷贝。
+// WARP_COPY_BYTES 按每个线程复制一次 int4 算。两者相除得到 CHUNK_COPY_LINES_PER_WARP。
+// CHUNK_COPY_LINE_LANES 表示一条连续数据占几个 lane。32 / 4 = 8，所以 laneId / 8 选组、% 8 选组内位置。
 #define CHUNK_LINE_BYTES          (CHUNK_K * K * sizeof(half))
 #define WARP_COPY_BYTES           (WARP_SIZE * sizeof(int4))
 #define CHUNK_COPY_LINES_PER_WARP (WARP_COPY_BYTES / CHUNK_LINE_BYTES)
@@ -163,12 +183,16 @@
 #define WARP_COL_TILES 2
 
 // 一张输出片段为 16 × 16。一个 warp 的输出为 32 × 64。一个块每轮输出 (4 × 32) × (2 × 64) = 128 × 128。
+// 沿一行向右的 4 × 2 = 8 是 BLOCK_ROW_TILES，沿一列向下的 2 × 4 = 8 是 BLOCK_COL_TILES。
+// 这两个 8 决定每轮处理 64 个小块。WARPS_PER_BLOCK 也等于 8，含义是同一块里有几组线程。
 #define BLOCK_ROW_TILES (WARP_ROW_TILES * BLOCK_ROW_WARPS)
 #define BLOCK_COL_TILES (WARP_COL_TILES * BLOCK_COL_WARPS)
 
 // 这里的步长用于 C 和 D，单位为 float。显存跨行加 4096，共享内存跨行加 128，向右换一个 warp 加 64。
 #define GLOBAL_MEM_STRIDE N_GLOBAL
 
+// SHMEM_STRIDE = 16 × 8。SHMEM_OFFSET = 16 × 4 只负责向右切换计算区。
+// 搬 A、B 时会换成 half 视图，此处的 128 和 64 不能拿去充当那个视图的行跨度。
 #define SHMEM_STRIDE (N * BLOCK_ROW_TILES)
 #define SHMEM_OFFSET (N * WARP_ROW_TILES)
 
@@ -187,6 +211,10 @@
 // 第三讲再看这里。每行 64 个 half 的行首相距 128 字节，即 32 个 32 位字。32 个 bank 正好循环一圈。
 // 加 16 个 half 后，步长变成 160 字节，即 40 个字。若第 0 行从相对 bank 0 开始，后面依次是 8、16、24、0。
 // 额外的 32 字节保留了片段起点的 256 位对齐。该偏移能错开部分行首，冲突还取决于同一条指令的实际访问。
+// 每 4 字节换到下一个 bank，一个 bank 能容纳许多字。若起点在 bank 0，half 下标除以 2 取整再对 32 取余即为编号。
+// 下标 0、1 对应 bank 0，2、3 对应 bank 1，62、63 对应 bank 31。下标 64 重新回到 bank 0。
+// SKEW_HALF 的 16 个空位恰好占 8 个字。下一行从下标 80 开始，(80 / 2) % 32 = 8。
+// 例如 shmem[18][5] 的 half 下标是 1445，相对 bank 为 722 % 32 = 18。bank 编号由地址决定，和 laneId 分开算。
 #define SKEW_HALF 16
 
 // 先提交启动表达式，再用 cudaGetLastError 检查错误状态。这里没有等待内核执行完毕，
@@ -237,6 +265,8 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
 
     // Warp and lane identification.
     // 本版只有一维线程。线程 36 拆成 warp 1 的 lane 4，线程 9 则是 warp 0 的 lane 9。
+    // 固定一个线程看，warpId 不随阶段变化。固定一个矩阵坐标看，先后访问它的线程却可以不同。
+    // 例如线程 36 在搬运时负责局部 [18][19]，在乘加时它和 warp 1 的其他线程一起负责列 64～127。
     const unsigned int warpId = threadIdx.x / WARP_SIZE;
     const unsigned int laneId = threadIdx.x % WARP_SIZE;
 
@@ -249,6 +279,8 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
     //   warp 0　行  0～31，列 0～63     warp 1　行  0～31，列 64～127
     //   warp 2　行 32～63，列 0～63     warp 3　行 32～63，列 64～127
     //   warp 4、5 负责行 64～95，warp 6、7 负责行 96～127。目标 [18][19] 属于左上角的 warp 0。
+    // 把指针拆成二维坐标。计算起点的行是 (w / 2) × 32，列是 (w % 2) × 64。要向下走一行就跨过 128 个 float。
+    // warp 1 计算从 [0][64] 开始，下面的搬运却从 [16][0] 开始。两个指针共享同一基址，没有另分配两张表。
     float *shmem_warp_tile_ptr =
         (float *)&shmem[0][0] + (warpId / 2) * SHMEM_STRIDE * K * 2 + (warpId % 2) * SHMEM_OFFSET;
 
@@ -272,9 +304,18 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
     // there's no such tile, all warps in this CTA exit.
     // 【2.4】分清线程块编号和它本轮处理的输出位置。4096 / 128 = 32，一共 32 × 32 = 1024 个位置。
     // gridDim.x = 6 时，0 号线程块依次处理 0、6、12、18、24、30、36……。6 个块各做 171 或 170 轮。
+    // 为什么 blockIdx.x = 0 会先做位置 0、再做位置 6？这里 gridDim.x = 6，每个线程块隔 6 个位置取下一份任务。
+    // 六个线程块反复取任务就能覆盖整张 32 × 32 的大块网格。位置 33 由线程块 3 在第 6 次循环处理。
+    // 这个 for 省略了中间的条件表达式。每轮先算左上角，下方的 if 检查是否越界，越界就用 break 退出。
     for (unsigned int block_pos = blockIdx.x;; block_pos += gridDim.x) {
         // block_tile_i、block_tile_j 以 16 × 16 的小块为单位。大块每边有 8 个小块，所以 i = (位置 / 32) × 8，
         // j = (位置 % 32) × 8。位置 33 对应 (8, 8)，再乘 16 得到全局左上角 [128][128]。
+        // 只换坐标单位，没有改变显存布局。下面两个量指向本轮 8 × 8 张小表中左上角那张的全局小块坐标。
+        // 若只想要大块行列，直接用 (block_pos / 32, block_pos % 32)。位置 0 和 6 的商都是 0，余数却是 0 和 6。
+        //   位置 6  → 大块 (0, 6) → 小块 (0, 48) → 首元素 [0][768]。
+        //   位置 33 → 大块 (1, 1) → 小块 (8, 8)  → 首元素 [128][128]。
+        // 用原式拆一次。33 × 8 = 264，除以每行 256 个小块，商 1 还要乘大块高度 8，余数 8 已经是小块列号。
+        // 下标单位依次变成大块、小块、元素，1 × 128 和 8 × 16 指向同一个位置。此处还没取任何元素。
         const unsigned int block_tile_i = ((block_pos * BLOCK_ROW_TILES) / N_TILES) * (BLOCK_COL_TILES);
         const unsigned int block_tile_j = (block_pos * BLOCK_ROW_TILES) % N_TILES;
 
@@ -288,18 +329,30 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
         // memory.
         // 【2.5】跟一次实际搬运。位置 0 的 warp 1 从 C 第 16 行开始，gmem_idx = 16 × 4096 = 65536。
         // 共享内存中这个 warp 从 float 下标 16 × 128 = 2048 开始。两个地址的跨行步长不同。
+        // 位置 33 的 warp 1 怎样找到显存起点？先按 16 行为一排来数，这个 warp 比大块起点低一排。
+        //   行 = (block_tile_i + warpId) × M = (8 + 1) × 16 = 144，也等于 1 × 128 + 1 × 16。
+        //   列 = block_tile_j × N = 8 × 16 = 128。8 个 warp 搬的每条横带都覆盖完整 128 列，所以列不加 warpId。
+        //   gmem_idx = 144 × 4096 + 128 = 589952，单位为 float。Warp 内的 32 个线程先得到相同的行首指针。
+        // 在本块自己的共享内存中仍从 [16][0] 开始。大块偏移只在显存一侧相加，和把图像的一个区域拷到独立缓冲区一样。
         const size_t gmem_idx                 = (block_tile_i + warpId) * M * GLOBAL_MEM_STRIDE + block_tile_j * N;
         const float *src_gmem_warp_stream_ptr = &C[gmem_idx];
 
         // Stream multiple C tiles to shared memory.
+        // 这一层的 i 每次加 1，向下移动一个元素行。#pragma unroll 请求编译器展开固定循环，不会多启动线程。
 #pragma unroll
         for (int i = 0; i < K; i++) {
             // 一个 int4 搬 16 字节，恰好容纳 4 个 float 的原始位。32 个 lane 各搬 4 个，合起来刚好一行 128 个。
+            // copy_t 是 int4 的别名。先用 float* 加上行偏移，再转成 int4*，此时 +1 前进 16 字节。
+            // 可以按 dst4[laneId] = src4[laneId] 来读。复制时保留原始位，四个浮点数的数值没有转成整数。
             typedef int4 copy_t;
 
             // 线程 36 的 laneId = 4。i = 2 时来到第 18 行，转为 copy_t* 后加 4 就跳过 16 个 float。
             // 从 C[65536 + 2 × 4096 + 16] 起连续读 73744～73747，写进共享内存 2048 + 2 × 128 + 16 = 2320 起的四格。
             // 目标 C[18][19] 是这组的最后一个，显存下标 73747，共享下标 2323。
+            // 换到位置 33，线程 36 仍在 i = 2 时读写列偏移 4 × 4 = 16。这是本行中一组四个 float 的起点。
+            //   显存从 589952 + 2 × 4096 + 16 = 598160 读到 598163，最后一个是 C[146][147]。
+            //   共享从 2048 + 2 × 128 + 16 = 2320 写到 2323，最后一个是局部 [18][19]。
+            // 每个线程搬 16 次，每次 4 个 float，256 × 16 × 4 恰好填满 128 × 128。不同 warp 可以先后到达屏障。
             *((copy_t *)(shmem_warp_stream_ptr + SHMEM_STRIDE * i) + laneId) =
                 *((copy_t *)(src_gmem_warp_stream_ptr + GLOBAL_MEM_STRIDE * i) + laneId);
         }
@@ -318,6 +371,8 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
         //   c[1][0]  c[1][1]  c[1][2]  c[1][3]    对应本 warp 的第 16～31 行
         // 注意两层坐标。warp 0 的 c[1][1] 选中行 16～31、列 16～31 的一整张表。目标 [18][19] 在表内是 [2][3]。
         // 先分清选表和选元素。此刻只声明了局部片段，下一段才把 C 的值读进去。
+        // 8 张表组成的矩形有 32 行、64 列。上排四张读到的 C 来自一个搬运 warp，下排四张来自下一个。
+        // 例如 warp 0 只取 warp 0、1 各自横带的左半边。右半边给 warp 1 计算。数据留在原位，读取分工变了。
         wmma::fragment<wmma::accumulator, M, N, K, float> c[WARP_COL_TILES][WARP_ROW_TILES];
 
         // Load the C matrix tiles into fragments from shared memory.
@@ -327,6 +382,10 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
             for (int j = 0; j < WARP_ROW_TILES; j++) {
                 // warp 0 的 i = 1、j = 1，得到小表首地址 16 × 128 + 16 = 2064。表内目标再加 2 × 128 + 3 = 259。
                 // 2064 + 259 = 2323，和线程 36 写入的地址一致。跨行使用整张共享表的行宽 128，不能用片段宽度 16。
+                // 与刚才的搬运循环比较。这里 i 加 1 就下移整整 16 行，j 加 1 就右移整整 16 列。
+                // 对于位置 33，全局 [146][147] 减去 [128][128] 得 [18][19]，再减去小表原点 [16][16] 得 [2][3]。
+                //   搬运方找到 (1 × 16 + 2) × 128 + (4 × 4 + 3) = 2323。
+                //   计算方找到 (1 × 16 + 2) × 128 + (1 × 16 + 3) = 2323。相同的两个 1 在这里分别选片段行和列。
                 const float *tile_ptr = shmem_warp_tile_ptr + i * SHMEM_STRIDE * K + j * N;
 
                 // 一次把这一张表装进 c[i][j]。本次标号实验中，warp 0 的 lane 9 在 c[1][1].x[1] 读到了 73747。
@@ -349,6 +408,8 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
                 for (int t = 0; t < c[i][j].num_elements; t++) {
                     // C[18][19] = 10 时，初值约为 10 × (1.2 / 1.1) = 10.909091。此后在这个数上累加 A × B。
                     // 第二讲可以停在这里。记住目标从线程 36 的连续搬运进入了 warp 0 的 c[1][1]。
+                    // 只在开始处理这个输出大块时放入一次 βC / α。c 在 tile_k 和 k_step 两层循环外声明，
+                    // 后面 256 次更新沿用这个初值。若每批重新初始化 c，就会丢掉先前的点积。
                     c[i][j].x[t] *= beta;
                 }
             }
@@ -363,6 +424,9 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
         //   warp 4、5、6、7 分别搬 B 的列 0～31、32～63、64～95、96～127。
         // A 的一行和 B 的一列都有 4096 个连续的 half。比如 warp 5 从 B 第 32 列的起点 B + 32 × 4096 开始。
         // 这里只决定谁搬输入。装完之后，8 个 warp 都按第二讲的矩形区域计算。
+        // 沿用位置 33。warp 0 从 A 的第 128 行开始，warp 4 从 B 的第 128 列开始。两边的偏移都是 128 × 4096。
+        // 求 D[146][147] 时，对于第 p 项，A 访问 146 × 4096 + p，B 访问 147 × 4096 + p。
+        // 行号和列号都换成了全局坐标，p 仍从 0 开始。同一个 warp_ptr 在本 warp 中相同，下一步 lane_ptr 才分开。
         const half *warp_ptr = (warpId < 4) ? (&A[block_tile_i * M * K_GLOBAL] + M * K_GLOBAL * (warpId % 4) * 2)
                                             : (&B[block_tile_j * N * K_GLOBAL] + N * K_GLOBAL * (warpId % 4) * 2);
 
@@ -378,6 +442,8 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
             // The first half of the warps in the CTA copy the A matrix, the rest copy
             // the B matrix.
             // shmem_idx 先定位每个 warp 负责的第一条共享内存行。warp 0 从 0 开始，warp 4 从 128 开始。
+            // 这里的 shmem_idx 是二维数组的行号。起点依次是 0、32、64、96 和 128、160、192、224。
+            // B 的共享行号为 128 + 块内列号。位置 33 时 128 + 19 正巧等于 B 的全局列号 147，位置 0 时两者是 147 和 19。
             size_t shmem_idx = warpId < (WARPS_PER_BLOCK / 2)
                                  ? (M * (warpId % (WARPS_PER_BLOCK / 2)) * 2)
                                  : (N * (warpId % (WARPS_PER_BLOCK / 2)) * 2 + shmem_idx_b_off);
@@ -388,12 +454,18 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
             //   laneId / 8 选本轮的第几行。0～7、8～15、16～23、24～31 分别对应行偏移 0、1、2、3。
             //   laneId % 8 选行内第几个 int4。先按 half* 加 tile_k × 16 和行偏移，再转成 int4*，此后加 1 跨 8 个 half。
             // 例如 lane 17 先到本轮的第 2 行，再前进 8 个 half，负责本批的局部第 8～15 项。
+            // 这两行只计算源指针。位置 33，warp 0，tile_k = 0，取 lane 17 看清除法和余数。
+            //   warp_ptr 指向 A[128][0]。17 / 8 = 2，先用 half* 跳过 2 × 4096 个元素，到 A[130][0]。
+            //   强转后 17 % 8 = 1，向右跨过一个 int4，即 8 个 half，最终指向 A[130][8]，下标 532488。
+            //   若 tile_k = 4，这个线程从 A[130][72] 开始。tile_k × 16 和组内的 8 项偏移分别计算。
+            // 声明 int4 *lane_ptr 中的星号表示指针类型。下面赋值右边的 *lane_ptr 才会读取这一组数据。
             int4 *lane_ptr = (int4 *)(warp_ptr + tile_k * K + (laneId / CHUNK_COPY_LINE_LANES) * K_GLOBAL)
                            + (laneId % CHUNK_COPY_LINE_LANES);
 
             // Shift the second half of the warp to the next row / column in the
             // shared memory.
             // 共享行也加同一个组号。warp 0 的 lane 16 从行 2 开始，warp 4 的 lane 24 从行 128 + 3 = 131 开始。
+            // 同一组的 8 个 lane 得到相同的目标行号。lane 17 的目标是第 2 行，下面赋值左边再选列 8～15。
             shmem_idx += laneId / CHUNK_COPY_LINE_LANES;
 
             // 每个 warp 一轮搬 4 行，32 行要搬 8 轮。这里的 i 是搬运次数，与后面选 c[i][j] 的 i 作用域不同。
@@ -401,16 +473,24 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
             //   线程 152 = warp 4 的 lane 24。依次负责 B 的列 3、7、11、15、19、23、27、31。
             // 这两个线程都在 i = 4 时轮到目标行或列，组内编号都是 0，均搬本批的前 8 项。
 #pragma unroll
+            // 循环上限在默认配置下为 ((32 / 2) / 4) × 2 = 8。位置 33 的线程 17 每次都搬 8～15 列。
+            //   显存 A 行号依次为 130、134、138、142、146、150、154、158。
+            //   共享内存行号依次为   2、  6、 10、 14、 18、 22、 26、 30。
+            // i = 4 时同组的线程 16 搬 A[146][0～7]，线程 17 搬 A[146][8～15]。两组八项正好组成一次 WMMA 所需的一行。
             for (int i = 0; i < ((WARP_SIZE / 2) / CHUNK_COPY_LINES_PER_WARP) * 2; i++) {
                 // Copy 16 bytes at once in each lane.
                 // 第一批取 p = 5。一次拷贝已包含下标 0～7 的八项，所以目标就在这次搬入的第 5 号位置。
                 //   A[18][5] 来自 A[18 × 4096 + 5] = A[73733]，写入 shmem[18][5]，half 下标 18 × 80 + 5 = 1445。
                 //   B[5][19] 来自 B[19 × 4096 + 5] = B[77829]，写入 shmem[147][5]，half 下标 147 × 80 + 5 = 11765。
                 // 这里的 80 是 64 个有效位置加 SKEW_HALF 的 16 个填充位置。相邻两行的起点相差 80 个 half。
+                // 把复制拆成两端看。位置 33 的线程 17 第一次从 half 下标 532488 读取，写入 2 × 80 + 8 = 168 开始的八个位置。
+                // 显存按 4096 跳，目标按 80 跳。行尾填充的 16 个 half 不写也不参与点积，不能把这些位置当成补零数据。
                 *((int4 *)&shmem[shmem_idx][0] + (laneId % CHUNK_COPY_LINE_LANES)) = *lane_ptr;
 
                 // Advance the global memory pointer and the shared memory index.
                 // 前进时先转回 half*，因而加 4 × 4096 就是跨过 A 的四行或 B 的四列。共享内存只需把行号加 4。
+                // 先转回 half*，因为 K_GLOBAL 的单位是 half 元素。若直接给 int4* 加同样的数，偏移会放大 8 倍。
+                // 每轮跳 4 行的原因是四组线程已各搬一行。lane 17 从 A[130][8] 到 A[134][8]，目标从 [2][8] 到 [6][8]。
                 lane_ptr = (int4 *)((half *)lane_ptr + K_GLOBAL * CHUNK_COPY_LINES_PER_WARP);
                 shmem_idx += CHUNK_COPY_LINES_PER_WARP;
             }
@@ -423,6 +503,8 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
             // 若用 q 表示这 16 项内的位置，全局 p = (tile_k + k_step) × 16 + q。源码由一次 WMMA 完成这段乘加。
             // 例子 p = 53 对应 (0 + 3) × 16 + 5，p = 69 对应 (4 + 0) × 16 + 5。
 #pragma unroll
+            // 不要把三个循环混在一起。block_pos 选输出大块，tile_k 选一批 64 项，k_step 在这批内选 16 项。
+            // 沿用位置 33，D[146][147] 的行和列始终不动。A 沿第 146 行向右取，B 沿第 147 列向下取。
             for (int k_step = 0; k_step < CHUNK_K; k_step++) {
                 // 每步换新的输入 a[2]、b[4]。输出 c[2][4] 在 tile_k 循环外声明，因此下一步还会继续累加。
                 //   a[0] 对应本 warp 的上 16 行，a[1] 对应下 16 行。
@@ -433,6 +515,8 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
 #pragma unroll
                 for (int i = 0; i < WARP_COL_TILES; i++) {
                     // 一个 warp 行内的左右两个 warp 共用同一批 A。warp 0、1 的 a[0] 从共享行 0 开始，a[1] 从行 16 开始。
+                    // warpId / 2 只挑选 4 排中的哪一排。warp 0 与 1 用同一批 A，加载到各自独立的 fragment。
+                    // 先用 i 选上、下半区，再用 k_step 选点积段。例如 i = 1、k_step = 2，warp 0 从 [16][32] 读取 16 × 16。
                     size_t      shmem_idx_a = (warpId / 2) * M * 2 + (i * M);
                     const half *tile_ptr    = &shmem[shmem_idx_a][k_step * K];
 
@@ -449,6 +533,8 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
                             // reused against the other A matrix fragments.
                             // B 的每一列横放成共享内存的一行。偶数 warp 用前 64 列，奇数 warp 用后 64 列。
                             // warp 0 的 b[0]～b[3] 起始共享行分别是 128、144、160、176。warp 2、4、6 也能复用这批数据。
+                            // 128 跳过整个 A，64 × (warpId % 2) 选左右两组 B，16 × j 选该组中的第几张表。
+                            // 虽然 B 以一列为单位横放在 shmem 中，b[j] 的 col_major 仍将这 16 条连续数据解释为 B 的 16 列。
                             size_t      shmem_idx_b = shmem_idx_b_off + (WARP_ROW_TILES * N) * (warpId % 2) + (j * N);
                             const half *tile_ptr    = &shmem[shmem_idx_b][k_step * K];
 
@@ -462,6 +548,11 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
                         // 跟到第 6 次，即 i = 1、j = 1。第一步从 shmem[16][0] 和 shmem[144][0] 开始取两张表。
                         // 目标局部 [2][3] 在 q = 5 用 shmem[16 + 2][5] × shmem[144 + 3][5]，正好是线程 16 和 152 搬来的两个数。
                         // 这个位置每步更新一次，64 批 × 4 步共更新 256 次。整个 warp 的八张表在本轮大块中共做 2048 次 WMMA。
+                        // 位置 33，目标在第 6 次的表内 [2][3]。第一步取 A[146][0～15]、B[0～15][147]。
+                        //   A 的前八项由线程 16 搬，后八项由 17 搬。B 的两段来自线程 152、153。
+                        //   q = 5 用 shmem[18][5] × shmem[147][5]，q = 9 用 [18][9] × [147][9]。
+                        //   搬运线程只决定数据从哪里来。整个 warp 一起做一次 16 × 16 × 16 乘加，更新 256 个输出。
+                        // 第 4 个参数提供旧和，第 1 个参数接收新和。if (i == 0) 的右花括号在上面，第二排四次乘加照常执行。
                         wmma::mma_sync(c[i][j], a[i], b[j], c[i][j]);
                     }
                 }
@@ -470,6 +561,8 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
             // 【3.6】四个 k_step 都只读当前这批共享数据，步与步之间没有覆盖。换批之前才需要等所有 warp 读完。
             // p = 69 时线程 16、152 改读 A[73797]、B[77893]，仍写 shmem[18][5]、shmem[147][5]。
             // 若提前覆盖，慢 warp 应读到的 A[18][5] = 1 就可能变成 A[18][69] = 5。最后一批也要等，因为下一步要改写 D。
+            // 大块 33 也复用共享下标。课堂输入中 A[146][5] = 3，下一批的 A[146][69] = 7，两个都写到 [18][5]。
+            // 这里保护最后一次读取。下一批写完还需要上方的同步，才能放心使用新的 7。
             __syncthreads();
         }
 
@@ -487,6 +580,9 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
                 // within fragment storage are not defined.
                 // 全 warp 对所有局部元素统一乘 α。目标约 250.909088 × 1.1，本次 float 结果为 276。
                 // 若换成交互图中的正负整数输入，最后一步仍有非零贡献，累计从 −37 变成 −50，可用来核对末批寻址。
+                // 大块 33 按同样规则推算另一格。p < 80 时 A[r][p] = 1 + r % 3 + p / 16，B[p][c] = 1 + (c + 1) % 4，除法取整。
+                // D[146][147] 对应 A 的五段值 3、4、5、6、7，B 都为 1，各段贡献为 48、64、80、96、112。
+                // 初值约 10.909091，点积 400，最后得到 1.1 × 400 + 1.2 × 10 = 452。实际程序使用随机数，答案并不固定。
                 for (int t = 0; t < c[i][j].num_elements; t++)
                     c[i][j].x[t] *= alpha;
 
@@ -511,12 +607,15 @@ __global__ void compute_gemm(const half *A, const half *B, const float *C, float
             // 线程 36 再次在 i = 2、laneId = 4 时读取共享 float 下标 2320～2323，依次为 540、804、1068、276。
             // 这里 int4 一次搬 4 个 float。写入 D[73744～73747]，最后一项就是 D[18][19] = 276。
             // 同一逻辑坐标在第一讲小实验中是 18 × 48 + 19 = 883，在这里是 18 × 4096 + 19 = 73747。
+            // 位置 33 的目标也在共享下标 2323。线程 36 在 i = 2 时取出 2320～2323，写入 D[598160～598163]。
+            // 其中最后一格 D[146][147] 是 452。计算时用矩形划分，写回显存时由 8 个 warp 各搬 16 整行。
             *((int4 *)(dst_gmem_warp_stream_ptr + GLOBAL_MEM_STRIDE * i) + laneId) =
                 *((int4 *)(shmem_warp_stream_ptr + SHMEM_STRIDE * i) + laneId);
         }
 
         // 最后等所有线程读完这块共享内存中的 D。否则先进入下一轮的 warp 可能提前搬入新 C，覆盖别人尚未读出的值。
         // 例如本机 0 号块接下来处理位置 6，左上角变为 [0][768]。该同步只约束本块，与其他块的进度无关。
+        // T400 例子中，处理位置 33 的线程块 3 下一轮去位置 39。共享内存的局部指针和 64 KiB 缓冲区都能继续用。
         __syncthreads();
     }
 }
@@ -566,6 +665,9 @@ simple_wmma_gemm(half *a, half *b, float *c, float *d, int m_ld, int n_ld, int k
     // 【1.4】先按角色读这四个 fragment。每个线程持有自己的局部数据，全 warp 的数据合起来描述一张小矩阵。
     // 前两个声明指定输入角色、一次乘加的 M/N/K、元素类型、存储布局。加载时按布局解释源地址。
     // a_frag 装 16 行输入中的一段，b_frag 装 16 列权重中的一段。输入均为 half，下面的累计结果用 float。
+    // 为什么几个 warp 使用同名的 a_frag 不会互相覆盖？这些局部对象属于各自的线程，32 个线程合起来表示一张表。
+    // 例如简版小实验的 warp 4 和 5 分别负责行 0～15 和 16～31，都用 B 的列 16～31。
+    // 它们共享只读的 B 输入地址，但各自加载和持有片段。下一轮覆盖自己用完的输入，旧和留在 acc_frag 中。
     wmma::fragment<wmma::matrix_a, WMMA_M, WMMA_N, WMMA_K, half, wmma::row_major> a_frag;
     wmma::fragment<wmma::matrix_b, WMMA_M, WMMA_N, WMMA_K, half, wmma::col_major> b_frag;
     // accumulator 表示能接收 16 × 16 个输出的累加器片段。模板中的 K 决定每次点积取多少项。
@@ -595,6 +697,8 @@ simple_wmma_gemm(half *a, half *b, float *c, float *d, int m_ld, int n_ld, int k
             // i = 0 时传 a + 16 × 80 和 b + 16 × 80。偏移恰好都是 1280，起点分别是 A[16][0] 与 B[0][16]。
             // 目标的局部坐标为 [2][3]。段内 k = 5 时，实际配对的是 a[1280 + 2 × 80 + 5] 和 b[1280 + 3 × 80 + 5]。
             // 把 1280 和最终的 1445、1525 分开看。传入的是整张小表的起点，后两者才是这一个乘积用到的下标。
+            // 所谓“自动取 16 × 16”需要三件事一起成立。片段类型给出形状和布局，指针给出起点，lda、ldb 给出跨行或跨列的步长。
+            // 各 lane 按约定传同一个起点，不在这里额外加 laneId。函数不会替调用者检查尺寸或填补越界位置。
             wmma::load_matrix_sync(a_frag, a + aCol + aRow * lda, lda);
             wmma::load_matrix_sync(b_frag, b + bRow + bCol * ldb, ldb);
 
@@ -607,6 +711,8 @@ simple_wmma_gemm(half *a, half *b, float *c, float *d, int m_ld, int n_ld, int k
             //   本段增加  16    32    48    64    80
             //   累计      16    48    96   160   240
             // 先只看前两次。16 个 1 × 1 得 16，接着 16 个 2 × 1 得 32。同一位置先存 16，再存 16 + 32 = 48。
+            // 课堂 K = 80 时共走五段。一次调用更新整张表的 256 个元素，每个元素再加 16 项。
+            // 五次后数学上完成 (16 × 80) 乘 (80 × 16)。A、B 每次只取一段，整个输出片段保持 16 × 16。
             wmma::mma_sync(acc_frag, a_frag, b_frag, acc_frag);
         }
     }
@@ -628,6 +734,8 @@ simple_wmma_gemm(half *a, half *b, float *c, float *d, int m_ld, int n_ld, int k
         // 课堂输入 C[18][19] = 10，α = 1.1，β = 1.2，该位置得到 1.1 × 240 + 1.2 × 10 = 276。
         // T400 的标号实验中，lane 9 的 x[1] 恰好对应下标 883。整组共同执行了乘加，lane 9 只是持有这份结果。
         // 片段内部次序依实现而定。若操作依赖行列，应先按已知布局存出来，再按坐标访问，避免写死 lane 或 x 下标。
+        // 8 指本次实验中每线程在一张累加器里持有的 float 个数。整个 warp 仍是 32 个线程。输入片段的局部数量要单独看。
+        // T400 的这次编译里 a_frag 和 b_frag 每线程都是 16 个 half。不能用 256 / 32 推断任意片段的存储布局。
         for (int i = 0; i < c_frag.num_elements; i++) {
             c_frag.x[i] = alpha * acc_frag.x[i] + beta * c_frag.x[i];
         }
@@ -635,6 +743,8 @@ simple_wmma_gemm(half *a, half *b, float *c, float *d, int m_ld, int n_ld, int k
         // Store the output
         // 全 warp 一起把 16 × 16 的结果写回 d。上面的逐项缩放只改了 c_frag，显存里的 c 仍保留原值。
         // 第一次读到 D[883] 就可以停。想对照普通循环，接着看 matMultiplyOnHost。分块版从 main 的 SHMEM_SZ 另起。
+        // 以 D[18][19] 为例，给定小表起点 16 × 48 + 16 = 784 和行跨度 48，表内 [2][3] 便对应 784 + 2 × 48 + 3 = 883。
+        // store_matrix_sync 会按指定布局写回，调用方只需要知道整张小表的坐标，无须查某个 lane 的 x 下标。
         wmma::store_matrix_sync(d + cCol + cRow * ldc, c_frag, ldc, wmma::mem_row_major);
     }
     // 选读底层指令时，可从 mma_sync 追到 PTX 的 wmma.mma。在一个只保留一次乘加的 sm_75 实验中，
@@ -752,6 +862,8 @@ int main(int argc, char **argv)
         // of the A and B matrices. Therefore, the right amount to request is the
         // maximum of those
         // two numbers.
+        // MAX 选两种容量中较大的一种。SHMEM_SZ 是枚举常量，单位为字节，C 和 D 分时使用同一区域。
+        // 64 KiB 预算下输入实占 40 KiB，若改用 CHUNK_K = 8 则需要 72 KiB，是否能启动还取决于设备限制。
         SHMEM_SZ = MAX(sizeof(half) * (BLOCK_COL_TILES * M) * (CHUNK_K * K + SKEW_HALF) * 2,
                        M * (BLOCK_ROW_WARPS * WARP_ROW_TILES) * N * (BLOCK_COL_WARPS * WARP_COL_TILES) * sizeof(float))
     };

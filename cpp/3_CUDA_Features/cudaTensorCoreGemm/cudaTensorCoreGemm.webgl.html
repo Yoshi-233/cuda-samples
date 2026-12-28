@@ -1,0 +1,2402 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tensor Core GEMM · 追踪一次矩阵乘加</title>
+<style>
+:root {
+  color-scheme:dark;
+  --bg:#0a1017; --panel:#111b25; --light:#172531; --ink:#ecf3f8; --muted:#a8bacc;
+  --line:#293b4b; --a:#56e6c4; --b:#ffac70; --c:#b4a2ff; --d:#ffda7a; --blue:#8bc5ff;
+  --mono:ui-monospace,"Cascadia Code","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:12px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,"Microsoft YaHei","PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+h1,h2,h3,p{margin:0}
+a{color:var(--a);text-underline-offset:4px}
+button,input,select{font:inherit;color:inherit}
+input,button,select{min-width:0}
+button,select{background:var(--light);border:1px solid #344757;border-radius:7px;padding:6px 12px;cursor:pointer;line-height:1.45}
+button:disabled{opacity:.4;cursor:default}
+button:not(:disabled):hover,select:hover{background:#233745;border-color:#52748c}
+button[aria-pressed=true],.accent{color:var(--a);border-color:#337568;background:#153530}
+button.accent:not(:disabled):hover{background:#215346}
+:focus-visible{outline:3px solid var(--d);outline-offset:3px}
+input[type=range]{accent-color:var(--a);width:100%;height:20px;cursor:pointer;margin:0;display:block}
+input[type=number],input[type=search]{background:#0d161e;border:1px solid #394b5c;border-radius:6px;padding:4px 6px;font-family:var(--mono);font-size:14px}
+input[type=number]{width:70px;text-align:center;color:var(--ink);font-weight:600}
+input[type=search]{width:100%;padding:10px 14px}
+code,kbd,.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+code{overflow-wrap:anywhere}
+strong{color:#fff}
+small,.sub{font-size:13px;color:var(--muted)}
+.row,.tools,.actions,.legend,.shortcuts,.brand{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.between{justify-content:space-between}
+.wrap{width:min(1480px,96%);margin:auto}
+header{background:#0d151e;border-bottom:1px solid var(--line)}
+.brand{font:600 14px var(--mono);letter-spacing:.02em;gap:12px}
+.brand svg{width:29px;height:29px}
+.brand .sep{color:#537084}
+header .wrap{padding:13px 0}
+header button,header a,.shortcuts button,.tools button,select{font-size:13px}
+header a{color:var(--muted);text-decoration:none;margin-right:8px}
+header a:hover{color:white}
+.intro{margin:22px 0 18px;align-items:flex-end}
+h1{font-size:clamp(22px,2.15vw,34px);line-height:1.4;letter-spacing:-.02em}
+h1 span{color:var(--d);font-size:.95em;letter-spacing:-.04em}
+.intro p{margin-top:4px;font-size:14px;color:var(--muted)}
+nav{display:grid;grid-template-columns:repeat(9,1fr);gap:0;margin:0 0 14px;border:1px solid var(--line);border-radius:11px;background:var(--panel);overflow:hidden}
+nav button{min-height:48px;background:transparent;border:0;border-radius:0;color:var(--muted);white-space:nowrap;padding:0 6px;font-weight:600;font-size:14px;position:relative}
+nav button+button{border-left:1px solid var(--line)}
+nav i{display:inline-block;color:#7991a8;font:500 12px var(--mono);margin-right:7px}
+nav button[aria-current=step]{background:#153730;color:var(--a);box-shadow:inset 0 -3px var(--a)}
+nav button[aria-current=step] i{color:var(--a)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(345px,30%,424px);gap:14px;align-items:start}
+.col{display:grid;gap:14px;min-width:0}
+article,aside,.read{background:var(--panel);border:1px solid var(--line);border-radius:14px;min-width:0;overflow:hidden}
+article .title,aside,.read{padding:16px 20px}
+.title{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+h2{font-size:19px;line-height:1.45}
+h3{font-size:16px}
+.tag,label small,.eyebrow{font-size:12px;font-weight:600;color:var(--muted);letter-spacing:.045em}
+.eyebrow{color:var(--a);display:flex;align-items:center;gap:8px;font-family:var(--mono)}
+.eyebrow:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.chip{display:inline-flex;color:var(--blue);font:13px var(--mono);cursor:pointer;background:#182b3e;border-color:#355373;align-items:center;padding:5px 8px;white-space:nowrap}
+.stage{background:#0b141e;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.diagramScroll{overflow:auto;position:relative;scrollbar-color:#3e5469 #101a26}
+#graph{position:relative;aspect-ratio:840/390;isolation:isolate;width:100%}
+canvas{display:block;width:100%;height:100%;position:absolute;inset:0}
+#ink{touch-action:pan-x pan-y}
+.legend{font-size:13px;gap:14px;justify-content:space-between;padding:0 20px 11px;color:var(--muted)}
+.legend .row{gap:14px}
+.dot:before{content:"";display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--color);margin-right:6px}
+#hint{font-size:12px;min-height:20px;color:var(--blue)}
+#frames{padding:10px 18px;min-height:55px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#frames button{padding:4px 9px;font:13px var(--mono)}
+#frames span{color:var(--muted);font-size:13px}
+.bar{display:flex;gap:8px;align-items:center;border-top:1px solid var(--line);padding:12px 18px;flex-wrap:wrap}
+.bar button{font-size:14px;min-height:36px}
+.bar .spacer{flex:1}
+#play{min-width:90px}
+.bar .num{font-size:13px;color:var(--muted)}
+#next{background:var(--a);color:#06261f;font-weight:700;border:1px solid transparent}
+#next:hover{background:#89f0d9}
+.controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px}
+.knob label{display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;gap:5px}
+.knob label span{font-size:14px;font-weight:600;color:#c5d6e5}
+#controlBox{padding:15px 20px}
+#controlBox .shortcuts{margin-top:13px;gap:6px}
+#controlBox .shortcuts button{padding:5px 9px}
+.detail{font-size:14px;line-height:1.72;color:#c8d7e4;overflow-wrap:anywhere}
+.detail p{margin:8px 0 12px}
+.detail code{font-size:13px;color:#f2f6fa}
+.detail h3{color:var(--ink);margin:12px 0 3px}
+.detail b{color:var(--d)}
+.a{color:var(--a)}.b{color:var(--b)}.c{color:var(--c)}.d{color:var(--d)}
+.formula{background:#0a131d;border:1px solid #263847;border-radius:9px;padding:10px 12px;font:14px/1.8 var(--mono);color:#e4f0f7;margin:9px 0;overflow-wrap:anywhere}
+#macroTags,.sourceLinks{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+#macroTags button,.tiny{font:12px var(--mono);overflow-wrap:anywhere;padding:6px;color:var(--blue)}
+.kicker{color:#9eb0c0;font-size:13px;margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
+.smallAction{background:transparent;border:0;color:var(--a);font-size:13px;padding:3px 6px}
+.codebox{padding:11px 0;font:13px/1.7 var(--mono);background:#0c141e;border-block:1px solid var(--line);overflow:auto}
+.codeRow{display:grid;grid-template-columns:46px minmax(0,1fr);align-items:start;white-space:pre-wrap;overflow-wrap:anywhere;padding:2px 14px 2px 0;tab-size:4}
+.codeRow button,.ln{font:inherit;border:0;color:#859fb4;background:none;line-height:inherit;padding:0 10px 0 0;text-align:right}
+.codeRow.hot{background:#14332f;box-shadow:inset 3px 0 var(--a)}
+.codeRow.hot button,.codeRow.hot .ln{color:var(--a)}
+.kw{color:#c5a6ff}.func{color:#7fdfeb}.const{color:#f6be81}
+#srcPanel .title{padding:13px 16px}
+#srcPanel .foot{padding:11px 16px;font-size:13px;color:var(--muted)}
+#srcPanel a{color:var(--blue)}
+.read{margin:14px 0}
+.read summary{cursor:pointer;font-size:15px;font-weight:650}
+.read p{color:var(--muted);font-size:14px;margin:9px 0}
+.read details+details{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+details[open]>summary{color:var(--a)}
+footer{padding:4px 0 26px;font-size:13px;color:var(--muted)}
+dialog{color:var(--ink);background:var(--panel);border:1px solid #3c5369;border-radius:16px;width:min(95vw,940px);max-height:90dvh;padding:0;box-shadow:0 24px 100px #000b}
+dialog::backdrop{background:#000b;backdrop-filter:blur(3px)}
+dialog .title{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);padding:15px 18px;z-index:1}
+.dialogbody{padding:14px 18px}
+#finder{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;margin-bottom:10px}
+.definition{padding:14px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.definition strong{color:var(--a);font:600 15px var(--mono)}
+.definition p{font-size:14px;color:#c3d3df;margin:4px 0}
+.definition small{font-size:12px}
+.definition .num{color:var(--d);font-size:14px}
+.definition code{color:var(--muted);font-size:13px}
+.defline{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.defline .num{margin-right:auto}
+#zoom{display:none}
+#focusData{color:var(--d);background:#302b20;border:1px solid #6b5939;padding:4px 9px;font-weight:600}
+#focusData[hidden]{display:none}
+#focusData:hover{background:#463e2b}
+#excerpt{max-height:365px;scrollbar-color:#476176 #0c141e}
+#srcPanel .foot{padding-block:8px}
+#dialogTitle{overflow-wrap:anywhere;font-size:17px}
+#guide{margin:0}
+#guide li{color:var(--muted);margin:8px 0}
+#guide code{color:var(--d)}
+@media(min-width:1550px){.detail{font-size:15px}}
+@media(max-width:1110px){
+ .layout{grid-template-columns:minmax(0,1fr);gap:12px}
+ .wrap{width:min(96%,910px)}
+ #right{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}
+ nav i{display:none}
+ .intro{margin:18px 0 12px}
+ .intro .tools{width:100%}
+}
+@media(max-width:720px){
+ .wrap{width:95%}header .wrap{padding:9px 0}.brand{font-size:13px;gap:6px}
+ header .brand .sep,header .brand .trail{display:none}
+ .intro{margin:12px 0}.intro p{font-size:13px}.intro .tools{gap:6px}
+ .intro select{max-width:100%}nav{grid-template-columns:repeat(3,1fr);margin-bottom:10px}
+ nav button{min-height:35px;font-size:13px}nav button:nth-child(n+4){border-top:1px solid var(--line)}
+ nav i{display:inline-block;font-size:11px}
+ #right{grid-template-columns:1fr}
+ .layout,.col{gap:10px}
+ article .title,aside,.read,#controlBox{padding:12px}
+ h2{font-size:16px}
+ .title{gap:5px}.title .chip{font-size:12px}
+ .legend{padding:5px 12px 9px;font-size:12px;gap:3px}
+ .bar,#frames{padding:10px;gap:6px}
+ .bar button{padding:6px 9px}
+ .bar select{padding:7px 5px}
+ #play{min-width:0}
+ .bar .num,.bar .spacer{display:none}
+ #frames button{padding:5px 7px}
+ .controls{gap:12px 14px}.knob label span{font-size:12px}.knob label{align-content:space-between;min-height:55px}
+ .knob label{flex-wrap:wrap}
+ input[type=number]{font-size:14px;width:62px}
+ #graph{min-width:650px}#graph.fit{min-width:0}
+ #zoom{display:inline-flex}
+ .dialogbody{padding:12px}
+ .codeRow{grid-template-columns:39px minmax(0,1fr)}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap row between">
+    <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="#56e6c4" d="M2 9 16 2l14 7-14 7z"/><path fill="#749dfd" d="M2 13l14 7 14-7v5l-14 7-14-7z"/><path fill="#b4a2ff" d="M2 21l14 7 14-7v3l-14 7-14-7z"/></svg>CUDA <span class="sep">/</span> <span class="trail">03 &nbsp; Tensor Core GEMM</span></div>
+    <div class="tools">
+      <a href="cudaTensorCoreGemm.html#wmma">三讲原图 ↗</a>
+      <button id="guideBtn">使用说明</button>
+      <button id="macroBtn" class="accent">宏速查</button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="row between intro">
+    <div>
+      <h1>追踪一次矩阵乘加 <span class="num" id="target"></span></h1>
+      <p>4096 × 4096 · FP16 输入，FP32 累加。选一个元素，沿源码看它从显存到片段再回到显存。</p>
+    </div>
+    <div class="tools">
+      <label class="sub" for="mode">输入</label>
+      <select id="mode"><option value="demo">课堂算例 · 前 80 项</option><option value="dense">正负整数 · 全 4096 项</option></select>
+      <button id="reset">重置</button>
+    </div>
+  </div>
+  <nav id="tabs" aria-label="执行阶段"></nav>
+  <div class="layout">
+    <div class="col">
+      <article>
+        <div class="title"><h2 id="title"></h2><div class="tools"><button class="smallAction" id="focusData" hidden>放大</button><button class="smallAction" id="zoom">放大图</button><button class="chip" id="goSource"></button></div></div>
+        <div class="stage">
+          <div class="diagramScroll" id="scroll"><div id="graph" class="fit"><canvas id="gpu" aria-hidden="true"></canvas><canvas id="ink" role="img" aria-labelledby="title" aria-describedby="explain"></canvas></div></div>
+          <div class="legend"><div class="row"><span class="dot" style="--color:var(--a)">A 行</span><span class="dot" style="--color:var(--b)">B 列</span><span class="dot" style="--color:var(--c)">C / 累加器</span><span class="dot" style="--color:var(--d)">选中位置</span></div><span id="hint"></span></div>
+        </div>
+        <div id="frames"></div>
+        <div class="bar">
+          <button id="prev" aria-label="上一阶段">← 上一步</button>
+          <button id="play" class="accent">▶ 演示</button>
+          <select id="speed" aria-label="播放速度"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+          <div class="spacer"></div><span class="num" id="counter"></span>
+          <button id="next" aria-label="下一阶段">下一步 →</button>
+        </div>
+      </article>
+      <article id="controlBox">
+        <div class="controls" id="coords"></div>
+        <div class="shortcuts" id="presets"></div>
+      </article>
+    </div>
+    <div class="col" id="right">
+      <aside>
+        <div class="row between"><span class="eyebrow" id="stageTag"></span><button class="smallAction" id="whyBtn">展开讲解</button></div>
+        <div class="detail" id="explain" aria-live="polite"></div>
+        <div class="kicker">本步用到的宏 · 点名称看定义和单位</div>
+        <div id="macroTags"></div>
+      </aside>
+      <article id="srcPanel">
+        <div class="title"><h3 class="num">cudaTensorCoreGemm.cu</h3><button id="srcBtn" class="smallAction">放大源码</button></div>
+        <div class="codebox" id="excerpt"></div>
+        <div class="row between foot"><span>单击行号看上下文</span><a id="github" href="#" target="_blank" rel="noopener">GitHub 源码 ↗</a></div>
+      </article>
+    </div>
+  </div>
+  <section class="read">
+    <details id="more"><summary id="moreTitle">本步详解</summary><div id="moreText" class="detail"></div></details>
+    <details><summary>两个输入规则与数值范围</summary>
+      <p>课堂算例取 α = 1.1、β = 1.2、C = 10。前 80 项取 A[r][p] = 1 + r % 3 + floor(p / 16)，B[p][c] = 1 + (c + 1) % 4，其余输入置零。切换大块 33 和 0，局部坐标保持 [18][19] 时应分别得到 452 和 276。</p>
+      <p>正负整数取 α = β = 1、C[r][c] = (r + c) % 9、A[r][p] = (3r + 7p) % 13 − 6、B[p][c] = (5c + 11p) % 17 − 8。每一段都按这套规则取值。大块 0 的 D[18][19] 应为 −50。</p>
+      <p>本页使用 JavaScript 按公式推算，显示值经过舍入。CUDA 的浮点累加顺序可能带来末位差异。原程序用随机的 0、1、2，<a href="cudaTensorCoreGemm.html#chunks">原图第三讲</a>保留了 T400 上特定输入的逐步记录。</p>
+    </details>
+    <details><summary>把这个例子和 CUTLASS 对起来</summary>
+      <p>按阶段对照。大块由线程块调度，沿 K 方向取数、复用输入和反复乘加属于主循环（mainloop），缩放、重排和写回属于输出阶段（epilogue）。本例还在主循环前把 βC / α 放入累加器，这需要 α 非零。</p>
+      <p>普通稠密 GEMM 可以先从 cuBLAS 开始。有布局、算法或融合要求再看 cuBLASLt。想调整现成内核的计算或输出方式，再读 CUTLASS 的组件。<a href="../../../notes/knowledge.md#实际项目如何选择矩阵乘法实现">工程选型笔记</a> · <a href="https://docs.nvidia.com/cutlass/latest/media/docs/cpp/efficient_gemm.html">CUTLASS 分层说明 ↗</a></p>
+    </details>
+  </section>
+  <footer class="row between"><span id="renderer"></span><span>以源码默认配置推演 · 坐标从 0 开始 · 动画速度仅用于阅读</span></footer>
+</main>
+<dialog id="dialog" aria-labelledby="dialogTitle">
+  <div class="title"><h2 id="dialogTitle"></h2><button id="close">关闭 ×</button></div>
+  <div class="dialogbody" id="dialogBody"></div>
+</dialog>
+<!-- 离线源码快照。同步注释时原样替换下面脚本内的 .cu 文件文本，首行和开始标签在同一行。
+     讲解中的行号、步骤区间和代码摘录取自这份快照。行号从 1 开始。 -->
+<script type="text/plain" id="cu">/* Copyright (c) 2022, NVIDIA CORPORATION. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *  * Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ *  * Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *  * Neither the name of NVIDIA CORPORATION nor the names of its
+ *    contributors may be used to endorse or promote products derived
+ *    from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+// 阅读起点　先找到 simple_wmma_gemm 函数定义上方的第一讲。简版排在分块版之后，适合先读。
+// 同目录 cudaTensorCoreGemm.html 可以离线打开。三讲都跟踪 D[18][19]，一次只看一个带编号的小节。
+//   第一讲　简版。先看一行乘一列，再看一个 warp 怎样一起完成一小块结果。图中选“找到 warp”。
+//   第二讲　分块版。回到 main 的 SHMEM_SZ，再进 compute_gemm，跟着 C[18][19] 找到它的累加器。
+//   第三讲　从 warp_ptr 往下读。跟着 A[18][5]、B[5][19] 走到一次乘加，最后跟着 276 写回 D。
+// 阅读顺序与源码排版分开。真正运行时 main 根据设备属性选择一个核函数，两条路径不会前后各算一次。
+// 所有坐标从 0 开始。矩阵形状写成行数 × 列数，元素写成 [行][列]，线程坐标写成 (x, y)。
+// 第二条复习路线　离线打开同目录 cudaTensorCoreGemm.webgl.html。按源码行号单步看搬运、计算和写回。
+// 图中的默认大块是 33，跟踪 D[146][147]。切到 0 即可对照原先三讲中的 D[18][19]。
+// 两个例子在大块内都是 [18][19]。用下标找位置，用课堂数据算数值，原例的随机输入另算。
+// 读到宏时可以在图里搜索名称，查看默认值、单位、定义行和使用位置。Ctrl+G 可在 VS Code 跳到指定行。
+// CUDA sample demonstrating a GEMM computation using the Warp Matrix Multiply
+// and Accumulate API introduced in CUDA 9.
+
+// In this program, the compute_gemm kernel computes the result of a matrix
+// multiplication and addition: D = alpha * A * B + beta * C. The dimensions of
+// both C and D matrices are M_GLOBAL x N_GLOBAL. The A matrix is M_GLOBAL x
+// K_GLOBAL (row-major), the B matrix is K_GLOBAL x N_GLOBAL (column-major). In
+// that kernel, each CTA computes one 128 x 128 tile of the resulting matrix per
+// iteration. When the tile is computed, the CTA stores it to the global memory
+// and begins a new iteration, selecting a new 128 x 128 tile to compute.
+// Each CTA consists of eight warps. For the 128 x 128 tile, each warp computes
+// eight 16 x 16 subtiles, organized in a 2 x 4 two-dimensional array. Warps
+// compute the 16 x 16 subtiles using nvcuda::wmma::mma_sync operations by
+// moving through the K_GLOBAL dimension of the A and B matrices and
+// accumulating the intermediate result in the local thread state.
+
+// There are a number of simple optimizations used in the algorithm:
+// - The CTA copies the 128 x 128 tile of the C matrix from the global memory to
+//   shared memory. After that is done, each warp loads the C matrix fragments
+//   from shared memory, thus avoiding a random global memory access.
+// - On each internal iteration, the CTA copies a portion of the A and B
+//   matrices from global memory to shared memory. After that, all warps in the
+//   CTA reuse the A and B data from shared memory, thus reducing the number of
+//   data copies from global memory.
+// - The portions of the A and B matrices are stored in shared memory with an
+//   additional padding (skew) to reduce the number of shared memory access bank
+//   conflicts.
+//   (See a detailed explanation near the SKEW_HALF macro definition.)
+// - When the CTA finishes computing the tiles of the resulting matrix, each
+//   warp stores its subtiles to shared memory. The CTA then copies the shared
+//   memory contents to global memory, again avoiding redundant random global
+//   memory  accesses.
+// - Note that the CTA tile size is chosen to maximize the GPU register
+//   utilization, but carefully enough to avoid local memory use.
+
+#include <assert.h>
+#include <cuda.h>
+// mma.h 提供 nvcuda::wmma 下的片段类型和矩阵操作。下文用 wmma:: 访问这些接口。
+#include <mma.h>
+#include <stdio.h>
+
+// helper functions and utilities to work with CUDA
+#include <helper_cuda.h>
+#include <helper_functions.h>
+
+// Externally configurable parameters.
+
+// 默认关闭 CPU 对照。要启用可在编译时定义 CPU_DEBUG=1。它会增加输出拷回、主机内存和一次完整 CPU 乘法。
+#ifndef CPU_DEBUG
+// Set this to 1 to verify the correctness of the GPU-computed matrix.
+#define CPU_DEBUG 0
+#endif
+
+// 该宏在编译时选择每次搬入多少个 K 方向的小块。main 在运行时另外决定能否启动分块版。
+#ifndef SHARED_MEMORY_LIMIT_64K
+// Set this to 0 to use more than 64 Kb of shared memory to cache data, to
+// improve the performance of the computations on GPU.
+// Note that you need a GPU that can have more than 64 Kb of shared memory
+// per multiprocessor.
+// 1 表示按 64 KiB 预算编译，选择 CHUNK_K = 4。改成 0 后选择 8，需要 72 KiB。
+// 这个开关不会主动分配共享内存。实际字节数要看 main 的 SHMEM_SZ 和启动配置的第三项。
+#define SHARED_MEMORY_LIMIT_64K 1
+#endif
+
+// GPU configuration.
+
+// 一个 warp 内有 32 个 lane，从 0 数到 31。4096 / 128 也等于 32，它数的是整张输出每行有几个大块。
+#define WARP_SIZE 32
+
+// MMA matrix tile dimensions.
+
+// 这组 M、N、K 只描述一次矩阵乘加的形状。A 片段有 M 行 K 列，B 有 K 行 N 列，结果有 M 行 N 列。
+// 下面的 WMMA_M、WMMA_N、WMMA_K 在简版中使用。本例两组数值都是 16。
+// 分块版中，M、N 对应单次乘加输出的行数和列数，K 表示每个点积本次要累加的项数。
+// 搬 C、D 的循环也用 K 作为横带高度，这是因为本例 M = N = K = 16。换形状时要重新核对。
+#define M 16
+#define N 16
+#define K 16
+
+// 简版用 WMMA_M、WMMA_N、WMMA_K 声明片段。前两个决定一次放多少个结果，最后一个决定点积循环步长。
+#define WMMA_M 16
+#define WMMA_N 16
+#define WMMA_K 16
+
+// GEMM configuration.
+
+// 每个方向排 256 个小块，默认整张矩阵的三个维度都是 16 × 256 = 4096。
+// 第一讲的 32 × 80 乘 80 × 48 只作为给简版单独传参的实验，不能把小尺寸直接套到分块版的循环里。
+// M_TILES 沿输出向下数，N_TILES 沿输出向右数，K_TILES 数的是沿 A 的列或 B 的行共有几段。单位都是小块。
+// 只看 D，每个方向有 256 个 16 元素宽的小块，也就是 32 个 128 元素宽的大块。
+#define M_TILES 256
+#define N_TILES 256
+#define K_TILES 256
+
+// 全局量的单位换回单个元素。M_GLOBAL × K_GLOBAL 是 A，K_GLOBAL × N_GLOBAL 是 B。
+// C 和 D 都为 M_GLOBAL × N_GLOBAL。K_GLOBAL 既是点积总长度，也是 A 的行跨度和 B 的列跨度。
+#define M_GLOBAL (M * M_TILES)
+#define N_GLOBAL (N * N_TILES)
+#define K_GLOBAL (K * K_TILES)
+
+// C 和 D 按行主序读写。A、B 的布局分别在 matrix_a、matrix_b 的片段类型里指定。
+#define C_LAYOUT wmma::mem_row_major
+
+// Implementation constants.
+
+// 以下常量用于 compute_gemm。CTA 就是一个线程块。一个块有 8 × 32 = 256 个线程，按一维编号。
+// WARPS_PER_BLOCK 是每个线程块的 warp 数。THREADS_PER_BLOCK 是 <<<...>>> 的第二项。
+// 这里每块只有 256 个线程，不用为 128 × 128 个输出各建一个线程。每个线程在本机持有 64 个累加值。
+#define WARPS_PER_BLOCK   8
+#define THREADS_PER_BLOCK (WARP_SIZE * WARPS_PER_BLOCK)
+
+// CHUNK_K 的单位是长度为 16 的片段。默认值 4 让一个块沿 K 方向一次搬 64 项，分 4 步计算。
+// 若取 8，就要搬 128 项。把下方每行的 16 个填充位置也算进去，两张输入表共需 72 KiB，超过 64 KiB。
+#if SHARED_MEMORY_LIMIT_64K
+// With only 64 Kb shared memory available, we can fit two 8-tile chunks of
+// the A and B matrix data, that are 16 * 16 * 8 * 8 * 2 = 32 Kb each
+// (i.e. two 8x8 arrays of tiles of 16x16 half-typed elements per CTA).
+// But we cannot account the 8 Kb total skew overhead, without which the
+// performance would be severely impacted. So we choose to reduce the chunk size
+// in half, i.e. the amount of A and B matrix data we cache in shared memory.
+// Accordingly, this doubles the number of outer iterations across the global K
+// dimension, which only slightly impacts the performance.
+#define CHUNK_K 4
+#else
+// 另一分支每行搬 128 个 half。每行需 16 个 lane，一轮 2 行，共 16 轮。下文的逐线程例子都按默认分支推导。
+#define CHUNK_K 8
+#endif
+
+// 默认每行有效部分 4 × 16 个 half，占 128 字节。一个 lane 搬一个 int4，即 16 字节，保存 8 个 half 的原始位。
+// 一个 warp 共搬 32 × 16 = 512 字节，一轮覆盖 4 行，每行由 8 个 lane 分工。填充位置不从显存搬入。
+// CHUNK_LINE_BYTES 只算有效的 half，行尾为错开相邻行起始 bank 而留出的空间不参与拷贝。
+// WARP_COPY_BYTES 按每个线程复制一次 int4 算。两者相除得到 CHUNK_COPY_LINES_PER_WARP。
+// CHUNK_COPY_LINE_LANES 表示一条连续数据占几个 lane。32 / 4 = 8，所以 laneId / 8 选组、% 8 选组内位置。
+#define CHUNK_LINE_BYTES          (CHUNK_K * K * sizeof(half))
+#define WARP_COPY_BYTES           (WARP_SIZE * sizeof(int4))
+#define CHUNK_COPY_LINES_PER_WARP (WARP_COPY_BYTES / CHUNK_LINE_BYTES)
+#define CHUNK_COPY_LINE_LANES     (WARP_SIZE / CHUNK_COPY_LINES_PER_WARP)
+
+// 记住向右和向下两个方向。ROW 表示沿一行向右排，所以它决定列数。COL 表示沿一列向下排，决定行数。
+// 沿水平方向排 2 个 warp，每个 warp 排 4 个片段。沿竖直方向排 4 个 warp，每个 warp 排 2 个片段。
+#define BLOCK_ROW_WARPS 2
+#define BLOCK_COL_WARPS 4
+
+#define WARP_ROW_TILES 4
+#define WARP_COL_TILES 2
+
+// 一张输出片段为 16 × 16。一个 warp 的输出为 32 × 64。一个块每轮输出 (4 × 32) × (2 × 64) = 128 × 128。
+// 沿一行向右的 4 × 2 = 8 是 BLOCK_ROW_TILES，沿一列向下的 2 × 4 = 8 是 BLOCK_COL_TILES。
+// 这两个 8 决定每轮处理 64 个小块。WARPS_PER_BLOCK 也等于 8，含义是同一块里有几组线程。
+#define BLOCK_ROW_TILES (WARP_ROW_TILES * BLOCK_ROW_WARPS)
+#define BLOCK_COL_TILES (WARP_COL_TILES * BLOCK_COL_WARPS)
+
+// 这里的步长用于 C 和 D，单位为 float。显存跨行加 4096，共享内存跨行加 128，向右换一个 warp 加 64。
+#define GLOBAL_MEM_STRIDE N_GLOBAL
+
+// SHMEM_STRIDE = 16 × 8。SHMEM_OFFSET = 16 × 4 只负责向右切换计算区。
+// 搬 A、B 时会换成 half 视图，此处的 128 和 64 不能拿去充当那个视图的行跨度。
+#define SHMEM_STRIDE (N * BLOCK_ROW_TILES)
+#define SHMEM_OFFSET (N * WARP_ROW_TILES)
+
+// The macro below is used to shift rows of the A matrix and columns of the B matrix
+// in shared memory to minimize possible bank conflicts.
+// Before performing the nvcuda::wmma::mma_sync operation, the warp must load the matrix
+// data using the nvcuda::wmma::load_matrix_sync operation. Although the memory access pattern
+// is not specified for that function, each lane in the warp can read one or multiple matrix
+// elements from different matrix rows or columns.
+// For shared memory, such access can result in bank conflicts if different rows / columns
+// of the matrix map to the same bank. By shifting each row and column by a few bytes, we
+// make sure that they map to different banks, thus reducing the number of possible bank
+// conflicts.
+// The number of 16 two-byte "half" elements is chosen as the minimum possible shift because
+// we must keep each row and column 256-bit aligned, as required by nvcuda::wmma::load_matrix_sync.
+// 第三讲再看这里。每行 64 个 half 的行首相距 128 字节，即 32 个 32 位字。32 个 bank 正好循环一圈。
+// 加 16 个 half 后，步长变成 160 字节，即 40 个字。若第 0 行从相对 bank 0 开始，后面依次是 8、16、24、0。
+// 额外的 32 字节保留了片段起点的 256 位对齐。该偏移能错开部分行首，冲突还取决于同一条指令的实际访问。
+// 每 4 字节换到下一个 bank，一个 bank 能容纳许多字。若起点在 bank 0，half 下标除以 2 取整再对 32 取余即为编号。
+// 下标 0、1 对应 bank 0，2、3 对应 bank 1，62、63 对应 bank 31。下标 64 重新回到 bank 0。
+// SKEW_HALF 的 16 个空位恰好占 8 个字。下一行从下标 80 开始，(80 / 2) % 32 = 8。
+// 例如 shmem[18][5] 的 half 下标是 1445，相对 bank 为 722 % 32 = 18。bank 编号由地址决定，和 laneId 分开算。
+#define SKEW_HALF 16
+
+// 先提交启动表达式，再用 cudaGetLastError 检查错误状态。这里没有等待内核执行完毕，
+// 运行中的错误还可能在后面的同步或回读处报告。原例只在 compute_gemm 的启动处用了这个宏。
+#define checkKernelErrors(expr)                                                               \
+    do {                                                                                      \
+        expr;                                                                                 \
+                                                                                              \
+        cudaError_t __err = cudaGetLastError();                                               \
+        if (__err != cudaSuccess) {                                                           \
+            printf("Line %d: '%s' failed: %s\n", __LINE__, #expr, cudaGetErrorString(__err)); \
+            abort();                                                                          \
+        }                                                                                     \
+    } while (0)
+
+using namespace nvcuda;
+
+// CPU 在 main 已分配好的三块内存中填入 0、1、2。交互图为便于手算使用另一组有规律的输入。
+__host__ void init_host_matrices(half *a, half *b, float *c)
+{
+    for (int i = 0; i < M_GLOBAL; i++) {
+        for (int j = 0; j < K_GLOBAL; j++) {
+            // 这里 i 是 A 的行，j 是点积方向的位置 p。相邻两个 j 连续存放。
+            a[i * K_GLOBAL + j] = (half)(rand() % 3);
+        }
+    }
+
+    for (int i = 0; i < N_GLOBAL; i++) {
+        for (int j = 0; j < K_GLOBAL; j++) {
+            // 这里 i 换成 B 的列，j 仍是 p。B[p][i] 放在 b[i × K_GLOBAL + p]，沿同一列的 p 连续。
+            b[i * K_GLOBAL + j] = (half)(rand() % 3);
+        }
+    }
+
+    for (int t = 0; t < M_GLOBAL * N_GLOBAL; t++) {
+        c[t] = static_cast<float>(rand() % 3);
+    }
+}
+
+// 【2.2】先划分任务。以 block_pos = 0 为例，本轮输出覆盖行 0～127、列 0～127。
+// 同目录交互图第二讲可以在 C 和 D 的同一坐标上切换搬运和计算分工。这里继续跟踪 [18][19]。
+__global__ void compute_gemm(const half *A, const half *B, const float *C, float *D, float alpha, float beta)
+{
+    // 启动时分给每个块的动态共享内存。A、B 阶段按每行 80 个 half 寻址。第 0～63 列放数据，64～79 列留空。
+    // C、D 阶段从同一基址改按每行 128 个 float 寻址。强转只改变指针步长，不把旧数据做数值转换。
+    // 共享内存随这个线程块一起释放。块还活着时，block_pos 循环会多次复用它。
+    extern __shared__ half shmem[][CHUNK_K * K + SKEW_HALF];
+
+    // Warp and lane identification.
+    // 本版只有一维线程。线程 36 拆成 warp 1 的 lane 4，线程 9 则是 warp 0 的 lane 9。
+    // 固定一个线程看，warpId 不随阶段变化。固定一个矩阵坐标看，先后访问它的线程却可以不同。
+    // 例如线程 36 在搬运时负责局部 [18][19]，在乘加时它和 warp 1 的其他线程一起负责列 64～127。
+    const unsigned int warpId = threadIdx.x / WARP_SIZE;
+    const unsigned int laneId = threadIdx.x % WARP_SIZE;
+
+    // Offset in shared memory from which the B matrix is stored.
+    // A 用前 128 行，B 的每一列横放在后 128 行中的一行。B 的局部第 19 列对应共享行 128 + 19 = 147。
+    const size_t shmem_idx_b_off = BLOCK_COL_TILES * M;
+
+    // This pointer is used to access the C and D matrix tiles this warp computes.
+    // 【2.3】先看从同一基址算出的两个指针。shmem_warp_tile_ptr 用于计算。warp w 的左上角为 [(w / 2) × 32][(w % 2) × 64]。
+    //   warp 0　行  0～31，列 0～63     warp 1　行  0～31，列 64～127
+    //   warp 2　行 32～63，列 0～63     warp 3　行 32～63，列 64～127
+    //   warp 4、5 负责行 64～95，warp 6、7 负责行 96～127。目标 [18][19] 属于左上角的 warp 0。
+    // 把指针拆成二维坐标。计算起点的行是 (w / 2) × 32，列是 (w % 2) × 64。要向下走一行就跨过 128 个 float。
+    // warp 1 计算从 [0][64] 开始，下面的搬运却从 [16][0] 开始。两个指针共享同一基址，没有另分配两张表。
+    float *shmem_warp_tile_ptr =
+        (float *)&shmem[0][0] + (warpId / 2) * SHMEM_STRIDE * K * 2 + (warpId % 2) * SHMEM_OFFSET;
+
+    // This pointer is used to stream the C and D matrices block-wide tile to and
+    // from shared memory.
+    // shmem_warp_stream_ptr 用于连续搬运 C、D。这里 stream 是数据指针名的一部分，与 cudaStream_t 无关。
+    // warp w 负责完整的 16 行，起始行 16 × w，横跨全部 128 列。同一个 [18][19] 这时归 warp 1。
+    // 为什么要换分工？按完整行搬便于相邻 lane 连续读写，按矩形计算便于同一 warp 重用 A 的行和 B 的列。
+    float *shmem_warp_stream_ptr = (float *)&shmem[0][0] + warpId * SHMEM_STRIDE * K;
+
+    // Adjust the beta scaler, as it'll be multiplied by alpha at the end of
+    // each tile computation. Technically this is not generally correct (may
+    // result in a loss of precision). Zero still needs to be specially handled
+    // though.
+    // 先把传入的 β 变成 β / α，函数内后面使用的 beta 就是这个新值。示例 α = 1.1，β = 1.2。
+    // 数学上 α × (AB + βC / α) = αAB + βC。要求 α 非零，浮点舍入也可能与简版的先乘后加不同。
+    beta /= alpha;
+
+    // Each CTA slides along the 128 x 128 tiles from the top left corner of the
+    // matrix to the right and down, and selects the next tile to compute. Once
+    // there's no such tile, all warps in this CTA exit.
+    // 【2.4】分清线程块编号和它本轮处理的输出位置。4096 / 128 = 32，一共 32 × 32 = 1024 个位置。
+    // gridDim.x = 6 时，0 号线程块依次处理 0、6、12、18、24、30、36……。6 个块各做 171 或 170 轮。
+    // 为什么 blockIdx.x = 0 会先做位置 0、再做位置 6？这里 gridDim.x = 6，每个线程块隔 6 个位置取下一份任务。
+    // 六个线程块反复取任务就能覆盖整张 32 × 32 的大块网格。位置 33 由线程块 3 在第 6 次循环处理。
+    // 这个 for 省略了中间的条件表达式。每轮先算左上角，下方的 if 检查是否越界，越界就用 break 退出。
+    for (unsigned int block_pos = blockIdx.x;; block_pos += gridDim.x) {
+        // block_tile_i、block_tile_j 以 16 × 16 的小块为单位。大块每边有 8 个小块，所以 i = (位置 / 32) × 8，
+        // j = (位置 % 32) × 8。位置 33 对应 (8, 8)，再乘 16 得到全局左上角 [128][128]。
+        // 只换坐标单位，没有改变显存布局。下面两个量指向本轮 8 × 8 张小表中左上角那张的全局小块坐标。
+        // 若只想要大块行列，直接用 (block_pos / 32, block_pos % 32)。位置 0 和 6 的商都是 0，余数却是 0 和 6。
+        //   位置 6  → 大块 (0, 6) → 小块 (0, 48) → 首元素 [0][768]。
+        //   位置 33 → 大块 (1, 1) → 小块 (8, 8)  → 首元素 [128][128]。
+        // 用原式拆一次。33 × 8 = 264，除以每行 256 个小块，商 1 还要乘大块高度 8，余数 8 已经是小块列号。
+        // 下标单位依次变成大块、小块、元素，1 × 128 和 8 × 16 指向同一个位置。此处还没取任何元素。
+        const unsigned int block_tile_i = ((block_pos * BLOCK_ROW_TILES) / N_TILES) * (BLOCK_COL_TILES);
+        const unsigned int block_tile_j = (block_pos * BLOCK_ROW_TILES) % N_TILES;
+
+        // Stop when there are no more D matrix tiles to compute in this CTA.
+        // 到第 256 个小块行时，起始行已经是 4096。整个块使用相同条件退出，不会留下部分线程继续等块同步。
+        if (block_tile_i >= M_TILES) {
+            break;
+        }
+
+        // This warp's pointer to the C matrix data to copy memory from to shared
+        // memory.
+        // 【2.5】跟一次实际搬运。位置 0 的 warp 1 从 C 第 16 行开始，gmem_idx = 16 × 4096 = 65536。
+        // 共享内存中这个 warp 从 float 下标 16 × 128 = 2048 开始。两个地址的跨行步长不同。
+        // 位置 33 的 warp 1 怎样找到显存起点？先按 16 行为一排来数，这个 warp 比大块起点低一排。
+        //   行 = (block_tile_i + warpId) × M = (8 + 1) × 16 = 144，也等于 1 × 128 + 1 × 16。
+        //   列 = block_tile_j × N = 8 × 16 = 128。8 个 warp 搬的每条横带都覆盖完整 128 列，所以列不加 warpId。
+        //   gmem_idx = 144 × 4096 + 128 = 589952，单位为 float。Warp 内的 32 个线程先得到相同的行首指针。
+        // 在本块自己的共享内存中仍从 [16][0] 开始。大块偏移只在显存一侧相加，和把图像的一个区域拷到独立缓冲区一样。
+        const size_t gmem_idx                 = (block_tile_i + warpId) * M * GLOBAL_MEM_STRIDE + block_tile_j * N;
+        const float *src_gmem_warp_stream_ptr = &C[gmem_idx];
+
+        // Stream multiple C tiles to shared memory.
+        // 这一层的 i 每次加 1，向下移动一个元素行。#pragma unroll 请求编译器展开固定循环，不会多启动线程。
+#pragma unroll
+        for (int i = 0; i < K; i++) {
+            // 一个 int4 搬 16 字节，恰好容纳 4 个 float 的原始位。32 个 lane 各搬 4 个，合起来刚好一行 128 个。
+            // copy_t 是 int4 的别名。先用 float* 加上行偏移，再转成 int4*，此时 +1 前进 16 字节。
+            // 可以按 dst4[laneId] = src4[laneId] 来读。复制时保留原始位，四个浮点数的数值没有转成整数。
+            typedef int4 copy_t;
+
+            // 线程 36 的 laneId = 4。i = 2 时来到第 18 行，转为 copy_t* 后加 4 就跳过 16 个 float。
+            // 从 C[65536 + 2 × 4096 + 16] 起连续读 73744～73747，写进共享内存 2048 + 2 × 128 + 16 = 2320 起的四格。
+            // 目标 C[18][19] 是这组的最后一个，显存下标 73747，共享下标 2323。
+            // 换到位置 33，线程 36 仍在 i = 2 时读写列偏移 4 × 4 = 16。这是本行中一组四个 float 的起点。
+            //   显存从 589952 + 2 × 4096 + 16 = 598160 读到 598163，最后一个是 C[146][147]。
+            //   共享从 2048 + 2 × 128 + 16 = 2320 写到 2323，最后一个是局部 [18][19]。
+            // 每个线程搬 16 次，每次 4 个 float，256 × 16 × 4 恰好填满 128 × 128。不同 warp 可以先后到达屏障。
+            *((copy_t *)(shmem_warp_stream_ptr + SHMEM_STRIDE * i) + laneId) =
+                *((copy_t *)(src_gmem_warp_stream_ptr + GLOBAL_MEM_STRIDE * i) + laneId);
+        }
+
+        // 等 8 个 warp 都写好自己的 16 行。下面 warp 0 会读刚才 warp 1 写的第 18 行，所以只同步 warp 0 不够。
+        __syncthreads();
+
+        // These fragments will accumulate the result of A and B matrix fragment
+        // multiplications along the K_GLOBAL dimension.
+        // 【2.6】拆开这一条声明。先遮住变量名后面的两个方括号，只读左边的类型。
+        //   wmma::fragment     每个线程持有局部片段，32 个线程合起来表示一张小表。
+        //   wmma::accumulator  它负责保存旧和并接收下一次乘加结果。第一讲的 acc_frag 也是这个角色。
+        //   M, N, K, float     一次乘加的形状为 16 × 16 × 16，每张输出小表有 16 × 16 个 float。
+        // 现在看右边。c[2][4] 表示一个 warp 排了两行、四列，共八张这样的小表。大写 C 是显存指针。
+        //   c[0][0]  c[0][1]  c[0][2]  c[0][3]    对应本 warp 的第  0～15 行
+        //   c[1][0]  c[1][1]  c[1][2]  c[1][3]    对应本 warp 的第 16～31 行
+        // 注意两层坐标。warp 0 的 c[1][1] 选中行 16～31、列 16～31 的一整张表。目标 [18][19] 在表内是 [2][3]。
+        // 先分清选表和选元素。此刻只声明了局部片段，下一段才把 C 的值读进去。
+        // 8 张表组成的矩形有 32 行、64 列。上排四张读到的 C 来自一个搬运 warp，下排四张来自下一个。
+        // 例如 warp 0 只取 warp 0、1 各自横带的左半边。右半边给 warp 1 计算。数据留在原位，读取分工变了。
+        wmma::fragment<wmma::accumulator, M, N, K, float> c[WARP_COL_TILES][WARP_ROW_TILES];
+
+        // Load the C matrix tiles into fragments from shared memory.
+#pragma unroll
+        for (int i = 0; i < WARP_COL_TILES; i++) {
+#pragma unroll
+            for (int j = 0; j < WARP_ROW_TILES; j++) {
+                // warp 0 的 i = 1、j = 1，得到小表首地址 16 × 128 + 16 = 2064。表内目标再加 2 × 128 + 3 = 259。
+                // 2064 + 259 = 2323，和线程 36 写入的地址一致。跨行使用整张共享表的行宽 128，不能用片段宽度 16。
+                // 与刚才的搬运循环比较。这里 i 加 1 就下移整整 16 行，j 加 1 就右移整整 16 列。
+                // 对于位置 33，全局 [146][147] 减去 [128][128] 得 [18][19]，再减去小表原点 [16][16] 得 [2][3]。
+                //   搬运方找到 (1 × 16 + 2) × 128 + (4 × 4 + 3) = 2323。
+                //   计算方找到 (1 × 16 + 2) × 128 + (1 × 16 + 3) = 2323。相同的两个 1 在这里分别选片段行和列。
+                const float *tile_ptr = shmem_warp_tile_ptr + i * SHMEM_STRIDE * K + j * N;
+
+                // 一次把这一张表装进 c[i][j]。本次标号实验中，warp 0 的 lane 9 在 c[1][1].x[1] 读到了 73747。
+                // 73747 是实验特地填入的显存下标标记。换成数值实验时，同一坐标的输入 C 是 10。
+                wmma::load_matrix_sync(c[i][j], tile_ptr, SHMEM_STRIDE, C_LAYOUT);
+            }
+        }
+
+        // 等全块把 C 全部读进片段。从此原共享内存的 C 可以被 A、B 覆盖，已装入的局部值仍保留在各线程中。
+        __syncthreads();
+
+        // Scale the C matrix.
+#pragma unroll
+        for (int i = 0; i < WARP_COL_TILES; i++) {
+#pragma unroll
+            for (int j = 0; j < WARP_ROW_TILES; j++) {
+#pragma unroll
+                // i、j 选小表，t 遍历当前线程在这张表里持有的元素。本机每张累加器片段每线程有 8 个 float。
+                // 共 8 张表，每线程保存 64 个累计值。此数只统计累加器，编译器还要给指针、输入片段等分配寄存器。
+                for (int t = 0; t < c[i][j].num_elements; t++) {
+                    // C[18][19] = 10 时，初值约为 10 × (1.2 / 1.1) = 10.909091。此后在这个数上累加 A × B。
+                    // 第二讲可以停在这里。记住目标从线程 36 的连续搬运进入了 warp 0 的 c[1][1]。
+                    // 只在开始处理这个输出大块时放入一次 βC / α。c 在 tile_k 和 k_step 两层循环外声明，
+                    // 后面 256 次更新沿用这个初值。若每批重新初始化 c，就会丢掉先前的点积。
+                    c[i][j].x[t] *= beta;
+                }
+            }
+        }
+
+        // 【3.1】本节沿点积方向移动，用 p 表示第几项。先固定 block_pos = 0，不动输出的行和列。
+        // 目标 D[18][19] 需要 A[18][p] × B[p][19]。先找 p = 5 这两个输入分别由谁搬。
+        // Select what warp copies what matrix to shared memory.
+        // Warps 0-3 copy the A matrix, warps 4-7 copy the B matrix.
+        // 下面按搬运对象分工。每个 warp 连续负责 2 × 16 = 32 行 A 或 32 列 B。warpId % 4 选其中的第几组。
+        //   warp 0、1、2、3 分别搬 A 的行 0～31、32～63、64～95、96～127。
+        //   warp 4、5、6、7 分别搬 B 的列 0～31、32～63、64～95、96～127。
+        // A 的一行和 B 的一列都有 4096 个连续的 half。比如 warp 5 从 B 第 32 列的起点 B + 32 × 4096 开始。
+        // 这里只决定谁搬输入。装完之后，8 个 warp 都按第二讲的矩形区域计算。
+        // 沿用位置 33。warp 0 从 A 的第 128 行开始，warp 4 从 B 的第 128 列开始。两边的偏移都是 128 × 4096。
+        // 求 D[146][147] 时，对于第 p 项，A 访问 146 × 4096 + p，B 访问 147 × 4096 + p。
+        // 行号和列号都换成了全局坐标，p 仍从 0 开始。同一个 warp_ptr 在本 warp 中相同，下一步 lane_ptr 才分开。
+        const half *warp_ptr = (warpId < 4) ? (&A[block_tile_i * M * K_GLOBAL] + M * K_GLOBAL * (warpId % 4) * 2)
+                                            : (&B[block_tile_j * N * K_GLOBAL] + N * K_GLOBAL * (warpId % 4) * 2);
+
+        // Go through the global K dimension by a fixed step at a time.
+        // 【3.2】tile_k 数的是 16 项的小段。每次前进 CHUNK_K = 4 段，所以每批有 4 × 16 = 64 项。
+        //   tile_k =   0   本批 p =    0～63     A 取 128 行 × 64 列，B 取 64 行 × 128 列
+        //   tile_k =   4   本批 p =   64～127    两个输入都沿点积方向前进 64 项
+        //   tile_k = 252   本批 p = 4032～4095   一共 64 批
+        // 每批从显存读入两张表共 32 KiB 有效数据，另有 8 KiB 行尾填充留在共享内存中。
+#pragma unroll
+        for (int tile_k = 0; tile_k < K_TILES; tile_k += CHUNK_K) {
+            // Copy slices of the A and B matrices to shared memory.
+            // The first half of the warps in the CTA copy the A matrix, the rest copy
+            // the B matrix.
+            // shmem_idx 先定位每个 warp 负责的第一条共享内存行。warp 0 从 0 开始，warp 4 从 128 开始。
+            // 这里的 shmem_idx 是二维数组的行号。起点依次是 0、32、64、96 和 128、160、192、224。
+            // B 的共享行号为 128 + 块内列号。位置 33 时 128 + 19 正巧等于 B 的全局列号 147，位置 0 时两者是 147 和 19。
+            size_t shmem_idx = warpId < (WARPS_PER_BLOCK / 2)
+                                 ? (M * (warpId % (WARPS_PER_BLOCK / 2)) * 2)
+                                 : (N * (warpId % (WARPS_PER_BLOCK / 2)) * 2 + shmem_idx_b_off);
+
+            // First half of the warp copies the first row / column of the matrix,
+            // the second half of the warp copies the next.
+            // 【3.3】相邻两段英文注释所说的半个 warp 一行对应 CHUNK_K = 8。默认 CHUNK_K = 4 时每行只需 8 个 lane。
+            //   laneId / 8 选本轮的第几行。0～7、8～15、16～23、24～31 分别对应行偏移 0、1、2、3。
+            //   laneId % 8 选行内第几个 int4。先按 half* 加 tile_k × 16 和行偏移，再转成 int4*，此后加 1 跨 8 个 half。
+            // 例如 lane 17 先到本轮的第 2 行，再前进 8 个 half，负责本批的局部第 8～15 项。
+            // 这两行只计算源指针。位置 33，warp 0，tile_k = 0，取 lane 17 看清除法和余数。
+            //   warp_ptr 指向 A[128][0]。17 / 8 = 2，先用 half* 跳过 2 × 4096 个元素，到 A[130][0]。
+            //   强转后 17 % 8 = 1，向右跨过一个 int4，即 8 个 half，最终指向 A[130][8]，下标 532488。
+            //   若 tile_k = 4，这个线程从 A[130][72] 开始。tile_k × 16 和组内的 8 项偏移分别计算。
+            // 声明 int4 *lane_ptr 中的星号表示指针类型。下面赋值右边的 *lane_ptr 才会读取这一组数据。
+            int4 *lane_ptr = (int4 *)(warp_ptr + tile_k * K + (laneId / CHUNK_COPY_LINE_LANES) * K_GLOBAL)
+                           + (laneId % CHUNK_COPY_LINE_LANES);
+
+            // Shift the second half of the warp to the next row / column in the
+            // shared memory.
+            // 共享行也加同一个组号。warp 0 的 lane 16 从行 2 开始，warp 4 的 lane 24 从行 128 + 3 = 131 开始。
+            // 同一组的 8 个 lane 得到相同的目标行号。lane 17 的目标是第 2 行，下面赋值左边再选列 8～15。
+            shmem_idx += laneId / CHUNK_COPY_LINE_LANES;
+
+            // 每个 warp 一轮搬 4 行，32 行要搬 8 轮。这里的 i 是搬运次数，与后面选 c[i][j] 的 i 作用域不同。
+            //   线程 16  = warp 0 的 lane 16。依次负责 A 的行 2、6、10、14、18、22、26、30。
+            //   线程 152 = warp 4 的 lane 24。依次负责 B 的列 3、7、11、15、19、23、27、31。
+            // 这两个线程都在 i = 4 时轮到目标行或列，组内编号都是 0，均搬本批的前 8 项。
+#pragma unroll
+            // 循环上限在默认配置下为 ((32 / 2) / 4) × 2 = 8。位置 33 的线程 17 每次都搬 8～15 列。
+            //   显存 A 行号依次为 130、134、138、142、146、150、154、158。
+            //   共享内存行号依次为   2、  6、 10、 14、 18、 22、 26、 30。
+            // i = 4 时同组的线程 16 搬 A[146][0～7]，线程 17 搬 A[146][8～15]。两组八项正好组成一次 WMMA 所需的一行。
+            for (int i = 0; i < ((WARP_SIZE / 2) / CHUNK_COPY_LINES_PER_WARP) * 2; i++) {
+                // Copy 16 bytes at once in each lane.
+                // 第一批取 p = 5。一次拷贝已包含下标 0～7 的八项，所以目标就在这次搬入的第 5 号位置。
+                //   A[18][5] 来自 A[18 × 4096 + 5] = A[73733]，写入 shmem[18][5]，half 下标 18 × 80 + 5 = 1445。
+                //   B[5][19] 来自 B[19 × 4096 + 5] = B[77829]，写入 shmem[147][5]，half 下标 147 × 80 + 5 = 11765。
+                // 这里的 80 是 64 个有效位置加 SKEW_HALF 的 16 个填充位置。相邻两行的起点相差 80 个 half。
+                // 把复制拆成两端看。位置 33 的线程 17 第一次从 half 下标 532488 读取，写入 2 × 80 + 8 = 168 开始的八个位置。
+                // 显存按 4096 跳，目标按 80 跳。行尾填充的 16 个 half 不写也不参与点积，不能把这些位置当成补零数据。
+                *((int4 *)&shmem[shmem_idx][0] + (laneId % CHUNK_COPY_LINE_LANES)) = *lane_ptr;
+
+                // Advance the global memory pointer and the shared memory index.
+                // 前进时先转回 half*，因而加 4 × 4096 就是跨过 A 的四行或 B 的四列。共享内存只需把行号加 4。
+                // 先转回 half*，因为 K_GLOBAL 的单位是 half 元素。若直接给 int4* 加同样的数，偏移会放大 8 倍。
+                // 每轮跳 4 行的原因是四组线程已各搬一行。lane 17 从 A[130][8] 到 A[134][8]，目标从 [2][8] 到 [6][8]。
+                lane_ptr = (int4 *)((half *)lane_ptr + K_GLOBAL * CHUNK_COPY_LINES_PER_WARP);
+                shmem_idx += CHUNK_COPY_LINES_PER_WARP;
+            }
+
+            // 等整个块写好这一批 A、B。比如 warp 0 接下来同时要读自己搬的 A 和 warp 4、5 搬的 B。
+            __syncthreads();
+
+            // Compute a grid of C matrix tiles in each warp.
+            // 【3.4】k_step 在这一批内取 0、1、2、3，对应共享列起点 0、16、32、48。一个步骤消费 16 项。
+            // 若用 q 表示这 16 项内的位置，全局 p = (tile_k + k_step) × 16 + q。源码由一次 WMMA 完成这段乘加。
+            // 例子 p = 53 对应 (0 + 3) × 16 + 5，p = 69 对应 (4 + 0) × 16 + 5。
+#pragma unroll
+            // 不要把三个循环混在一起。block_pos 选输出大块，tile_k 选一批 64 项，k_step 在这批内选 16 项。
+            // 沿用位置 33，D[146][147] 的行和列始终不动。A 沿第 146 行向右取，B 沿第 147 列向下取。
+            for (int k_step = 0; k_step < CHUNK_K; k_step++) {
+                // 每步换新的输入 a[2]、b[4]。输出 c[2][4] 在 tile_k 循环外声明，因此下一步还会继续累加。
+                //   a[0] 对应本 warp 的上 16 行，a[1] 对应下 16 行。
+                //   b[0]～b[3] 分别对应从左到右的四组输出列，每组 16 列。每张输入片段的形状都是 16 × 16。
+                wmma::fragment<wmma::matrix_a, M, N, K, half, wmma::row_major> a[WARP_COL_TILES];
+                wmma::fragment<wmma::matrix_b, M, N, K, half, wmma::col_major> b[WARP_ROW_TILES];
+
+#pragma unroll
+                for (int i = 0; i < WARP_COL_TILES; i++) {
+                    // 一个 warp 行内的左右两个 warp 共用同一批 A。warp 0、1 的 a[0] 从共享行 0 开始，a[1] 从行 16 开始。
+                    // warpId / 2 只挑选 4 排中的哪一排。warp 0 与 1 用同一批 A，加载到各自独立的 fragment。
+                    // 先用 i 选上、下半区，再用 k_step 选点积段。例如 i = 1、k_step = 2，warp 0 从 [16][32] 读取 16 × 16。
+                    size_t      shmem_idx_a = (warpId / 2) * M * 2 + (i * M);
+                    const half *tile_ptr    = &shmem[shmem_idx_a][k_step * K];
+
+                    // A 行主序，下一行的起点要跨 80 个 half。这里传入包含填充的行跨度，即便本步只取一行里的 16 个数。
+                    wmma::load_matrix_sync(a[i], tile_ptr, K * CHUNK_K + SKEW_HALF);
+
+#pragma unroll
+                    for (int j = 0; j < WARP_ROW_TILES; j++) {
+                        // 【3.5】只在 i = 0 时装入 B。留意右花括号的位置，只有 B 的载入受条件控制，乘加每次都执行。
+                        //   i = 0　先装 a[0]。j 每变一次，装一张 b[j]，马上更新上排的 c[0][j]。
+                        //   i = 1　再装 a[1]。四张 b[j] 仍在本步的局部片段里，可以直接更新下排的 c[1][j]。
+                        if (i == 0) {
+                            // Load the B matrix fragment once, because it is going to be
+                            // reused against the other A matrix fragments.
+                            // B 的每一列横放成共享内存的一行。偶数 warp 用前 64 列，奇数 warp 用后 64 列。
+                            // warp 0 的 b[0]～b[3] 起始共享行分别是 128、144、160、176。warp 2、4、6 也能复用这批数据。
+                            // 128 跳过整个 A，64 × (warpId % 2) 选左右两组 B，16 × j 选该组中的第几张表。
+                            // 虽然 B 以一列为单位横放在 shmem 中，b[j] 的 col_major 仍将这 16 条连续数据解释为 B 的 16 列。
+                            size_t      shmem_idx_b = shmem_idx_b_off + (WARP_ROW_TILES * N) * (warpId % 2) + (j * N);
+                            const half *tile_ptr    = &shmem[shmem_idx_b][k_step * K];
+
+                            // 片段 b[j] 声明为 col_major。相邻两列 B 的起点在共享内存中相差 80 个 half。
+                            wmma::load_matrix_sync(b[j], tile_ptr, K * CHUNK_K + SKEW_HALF);
+                        }
+
+                        // 把这条语句按本步的执行顺序排成两行。每张 a 用 4 次，每张 b 用 2 次，6 次片段载入支持 8 次矩阵乘加。
+                        //   a[0] 依次配 b[0]、b[1]、b[2]、b[3]    更新 c[0][0]、c[0][1]、c[0][2]、c[0][3]
+                        //   a[1] 依次配 b[0]、b[1]、b[2]、b[3]    更新 c[1][0]、c[1][1]、c[1][2]、c[1][3]
+                        // 跟到第 6 次，即 i = 1、j = 1。第一步从 shmem[16][0] 和 shmem[144][0] 开始取两张表。
+                        // 目标局部 [2][3] 在 q = 5 用 shmem[16 + 2][5] × shmem[144 + 3][5]，正好是线程 16 和 152 搬来的两个数。
+                        // 这个位置每步更新一次，64 批 × 4 步共更新 256 次。整个 warp 的八张表在本轮大块中共做 2048 次 WMMA。
+                        // 位置 33，目标在第 6 次的表内 [2][3]。第一步取 A[146][0～15]、B[0～15][147]。
+                        //   A 的前八项由线程 16 搬，后八项由 17 搬。B 的两段来自线程 152、153。
+                        //   q = 5 用 shmem[18][5] × shmem[147][5]，q = 9 用 [18][9] × [147][9]。
+                        //   搬运线程只决定数据从哪里来。整个 warp 一起做一次 16 × 16 × 16 乘加，更新 256 个输出。
+                        // 第 4 个参数提供旧和，第 1 个参数接收新和。if (i == 0) 的右花括号在上面，第二排四次乘加照常执行。
+                        wmma::mma_sync(c[i][j], a[i], b[j], c[i][j]);
+                    }
+                }
+            }
+
+            // 【3.6】四个 k_step 都只读当前这批共享数据，步与步之间没有覆盖。换批之前才需要等所有 warp 读完。
+            // p = 69 时线程 16、152 改读 A[73797]、B[77893]，仍写 shmem[18][5]、shmem[147][5]。
+            // 若提前覆盖，慢 warp 应读到的 A[18][5] = 1 就可能变成 A[18][69] = 5。最后一批也要等，因为下一步要改写 D。
+            // 大块 33 也复用共享下标。课堂输入中 A[146][5] = 3，下一批的 A[146][69] = 7，两个都写到 [18][5]。
+            // 这里保护最后一次读取。下一批写完还需要上方的同步，才能放心使用新的 7。
+            __syncthreads();
+        }
+
+        // 【3.7】跟着数值写回。现在把第一讲的五段输入放到 4096 方阵中，p ≥ 80 的乘积设为零，C 仍填 10。
+        // 目标从 10.909091 开始，前四步分别加 16、32、48、64，第一批后约为 170.909088。
+        // 第二批第一步再加 80，得到约 250.909088。其余 251 步的乘积都是零。这个数值例子和默认随机输入分开看。
+        // Store the D fragments to shared memory.
+#pragma unroll
+        for (int i = 0; i < WARP_COL_TILES; i++) {
+#pragma unroll
+            for (int j = 0; j < WARP_ROW_TILES; j++) {
+#pragma unroll
+                // Uniform, point-wise transformations of ALL fragment elements by ALL
+                // threads in the warp are well-defined even though element indices
+                // within fragment storage are not defined.
+                // 全 warp 对所有局部元素统一乘 α。目标约 250.909088 × 1.1，本次 float 结果为 276。
+                // 若换成交互图中的正负整数输入，最后一步仍有非零贡献，累计从 −37 变成 −50，可用来核对末批寻址。
+                // 大块 33 按同样规则推算另一格。p < 80 时 A[r][p] = 1 + r % 3 + p / 16，B[p][c] = 1 + (c + 1) % 4，除法取整。
+                // D[146][147] 对应 A 的五段值 3、4、5、6、7，B 都为 1，各段贡献为 48、64、80、96、112。
+                // 初值约 10.909091，点积 400，最后得到 1.1 × 400 + 1.2 × 10 = 452。实际程序使用随机数，答案并不固定。
+                for (int t = 0; t < c[i][j].num_elements; t++)
+                    c[i][j].x[t] *= alpha;
+
+                // 重新按每行 128 个 float 使用共享内存。warp 0 的 c[1][1] 又从 2064 开始，目标落在 2064 + 2 × 128 + 3 = 2323。
+                float *tile_ptr = shmem_warp_tile_ptr + i * SHMEM_STRIDE * K + j * N;
+
+                // 先让各 warp 按自己计算的矩形写回。store_matrix_sync 按行主序重排分散在各 lane 的元素，写出完整小表。
+                wmma::store_matrix_sync(tile_ptr, c[i][j], SHMEM_STRIDE, C_LAYOUT);
+            }
+        }
+
+        // 等全块都把 D 写到共享内存。稍后 warp 1 会从行 18 读出刚才由 warp 0 写好的 276。
+        __syncthreads();
+
+        // Now that shared memory contains all the D tiles, stream them to global
+        // memory.
+        // 切回整行搬运。gmem_idx 与最初读 C 时相同，基地址换成了输出 D。
+        float *dst_gmem_warp_stream_ptr = &D[gmem_idx];
+
+#pragma unroll
+        for (int i = 0; i < K; i++) {
+            // 线程 36 再次在 i = 2、laneId = 4 时读取共享 float 下标 2320～2323，依次为 540、804、1068、276。
+            // 这里 int4 一次搬 4 个 float。写入 D[73744～73747]，最后一项就是 D[18][19] = 276。
+            // 同一逻辑坐标在第一讲小实验中是 18 × 48 + 19 = 883，在这里是 18 × 4096 + 19 = 73747。
+            // 位置 33 的目标也在共享下标 2323。线程 36 在 i = 2 时取出 2320～2323，写入 D[598160～598163]。
+            // 其中最后一格 D[146][147] 是 452。计算时用矩形划分，写回显存时由 8 个 warp 各搬 16 整行。
+            *((int4 *)(dst_gmem_warp_stream_ptr + GLOBAL_MEM_STRIDE * i) + laneId) =
+                *((int4 *)(shmem_warp_stream_ptr + SHMEM_STRIDE * i) + laneId);
+        }
+
+        // 最后等所有线程读完这块共享内存中的 D。否则先进入下一轮的 warp 可能提前搬入新 C，覆盖别人尚未读出的值。
+        // 例如本机 0 号块接下来处理位置 6，左上角变为 [0][768]。该同步只约束本块，与其他块的进度无关。
+        // T400 例子中，处理位置 33 的线程块 3 下一轮去位置 39。共享内存的局部指针和 64 KiB 缓冲区都能继续用。
+        __syncthreads();
+    }
+}
+
+// 【1.1】先算一个输出。这个函数用矩阵 A、B 和 C 算出 D。第一步只看 D[18][19]。
+// 课堂例子有 32 个 token，每个 token 有 80 个输入特征，要算 48 个输出特征。
+//   A 是 32 × 80。A[18][p] 是第 18 行输入的第 p 个特征。
+//   B 是 80 × 48。B[p][19] 是这个特征对第 19 列输出的权重。
+//   C 和 D 都是 32 × 48。C 提供已有数值，D 接收结果。大写 C 在这份 GPU 代码里始终是输入。
+// 输入行 18 和输出列 19 固定。把 p 从 0 走到 79 就得到 80 对相乘的数。
+//   sum = A[18][0] × B[0][19] + A[18][1] × B[1][19] + … + A[18][79] × B[79][19]
+//   D[18][19] = α × sum + β × C[18][19]。α 和 β 是两个系数。
+// 先停在这里。能在这两行里找到 A 的第 18 行、B 的第 19 列，以及只出现一次的 C，就读完了这一小节。
+// Performs an MxNxK GEMM (C=alpha*A*B + beta*C) assuming:
+//  1) Matrices are packed in memory.
+//  2) M, N and K are multiples of 16.
+//  3) Neither A nor B are transposed.
+// Note: This is a less performant version of the compute_gemm kernel. It is
+// designed for
+//       demonstration purposes only to show the CUDA WMMA API use without
+//       relying on availability of the shared memory.
+// 下方的 a、b、c、d 是四块设备内存的首地址。m_ld、n_ld、k_ld 在课堂实验中依次为 32、48、80。
+// 上方英文公式把结果也叫 C。以实际写回为准，函数末尾将结果存入 d，调用者仍可使用原来的 c。
+__global__ void
+simple_wmma_gemm(half *a, half *b, float *c, float *d, int m_ld, int n_ld, int k_ld, float alpha, float beta)
+{
+    // Leading dimensions. Packed with no transpositions.
+    // 【1.2】行主序和列主序如何找地址？这里的 ld 是相邻两行或两列起点的元素间距。
+    // A 按行存，每行 80 个 half。A[18][5] 的下标为 18 × 80 + 5 = 1445。
+    // B 按列存，每列 80 个 half。B[5][19] 的下标为 19 × 80 + 5 = 1525。
+    // 若线性层权重 W 按行存成 48 × 80，W[19][5] 也在 1525。用列主序 B 表示 W 的转置可直接读这份内存。
+    // C、D 按行存，每行 48 个 float。D[18][19] 在 18 × 48 + 19 = 883。指针加下标时不再乘字节数。
+    int lda = k_ld;
+    int ldb = k_ld;
+    int ldc = n_ld;
+
+    // Tile using a 2D grid
+    // 【1.3】先找到负责这块输出的 warp。main 的简版配置是 blockDim = (128, 4)，x 方向先排满。
+    // 看 block (0, 0) 的线程 (41, 1)。线性编号 1 × 128 + 41 = 169，块内 warp 号为 5，lane 为 9。
+    // 和它同一 warp 的 32 个线程都在 y = 1，x 从 32 到 63，所以这里得到同一对 warpM = 1、warpN = 1。
+    // 本例用 x 方向选输出块行、y 方向选输出块列。把 warpM 和 warpN 分别乘以 16，得到左上角 [16][16]。
+    // 这个 warp 共同写 D 的 16～31 行、16～31 列。目标在小块内的坐标为 [18 − 16][19 − 16] = [2][3]。
+    int warpM = (blockIdx.x * blockDim.x + threadIdx.x) / warpSize;
+    int warpN = (blockIdx.y * blockDim.y + threadIdx.y);
+
+    // Declare the fragments
+    // 【1.4】先按角色读这四个 fragment。每个线程持有自己的局部数据，全 warp 的数据合起来描述一张小矩阵。
+    // 前两个声明指定输入角色、一次乘加的 M/N/K、元素类型、存储布局。加载时按布局解释源地址。
+    // a_frag 装 16 行输入中的一段，b_frag 装 16 列权重中的一段。输入均为 half，下面的累计结果用 float。
+    // 为什么几个 warp 使用同名的 a_frag 不会互相覆盖？这些局部对象属于各自的线程，32 个线程合起来表示一张表。
+    // 例如简版小实验的 warp 4 和 5 分别负责行 0～15 和 16～31，都用 B 的列 16～31。
+    // 它们共享只读的 B 输入地址，但各自加载和持有片段。下一轮覆盖自己用完的输入，旧和留在 acc_frag 中。
+    wmma::fragment<wmma::matrix_a, WMMA_M, WMMA_N, WMMA_K, half, wmma::row_major> a_frag;
+    wmma::fragment<wmma::matrix_b, WMMA_M, WMMA_N, WMMA_K, half, wmma::col_major> b_frag;
+    // accumulator 表示能接收 16 × 16 个输出的累加器片段。模板中的 K 决定每次点积取多少项。
+    // acc_frag 保存目前为止的 AB 部分和，跨过整个 i 循环。c_frag 最后才装 C，并接收加权后的 D。
+    // 两个声明的类型相同，分工由使用它们的语句决定。声明本身没有读显存，也没有把数值清零。
+    wmma::fragment<wmma::accumulator, WMMA_M, WMMA_N, WMMA_K, float>              acc_frag;
+    wmma::fragment<wmma::accumulator, WMMA_M, WMMA_N, WMMA_K, float>              c_frag;
+
+    // 只在进入循环前清零一次。若每段都清零，最后只会留下末尾 16 项。局部片段退出作用域后无需手动释放。
+    wmma::fill_fragment(acc_frag, 0.0f);
+
+    // Loop over k
+    // 【1.5】先只读 i = 0。每次沿点积方向取 16 项，例子里 i 依次是 0、16、32、48、64。
+    // 固定 A 的起始行 16 和 B 的起始列 16，让 A 的起始列与 B 的起始行一起前进。
+    for (int i = 0; i < k_ld; i += WMMA_K) {
+        int aCol = i;
+        int aRow = warpM * WMMA_M;
+        int bCol = warpN * N;
+        int bRow = i;
+
+        // Bounds checking
+        // 这里检查的是小块左上角。小实验只启用 2 × 3 个有效 warp，其余 10 个整组跳过。
+        // m、n、k 需要是 16 的倍数。即使小块左上角没越界，剩余的行或列也必须能容下整块。
+        if (aRow < m_ld && aCol < k_ld && bRow < k_ld && bCol < n_ld) {
+            // Load the inputs
+            // 每次调用都让整个 warp 按同一块首地址、同一跨度加载。结果写入第一个参数指定的片段。
+            // i = 0 时传 a + 16 × 80 和 b + 16 × 80。偏移恰好都是 1280，起点分别是 A[16][0] 与 B[0][16]。
+            // 目标的局部坐标为 [2][3]。段内 k = 5 时，实际配对的是 a[1280 + 2 × 80 + 5] 和 b[1280 + 3 × 80 + 5]。
+            // 把 1280 和最终的 1445、1525 分开看。传入的是整张小表的起点，后两者才是这一个乘积用到的下标。
+            // 所谓“自动取 16 × 16”需要三件事一起成立。片段类型给出形状和布局，指针给出起点，lda、ldb 给出跨行或跨列的步长。
+            // 各 lane 按约定传同一个起点，不在这里额外加 laneId。函数不会替调用者检查尺寸或填补越界位置。
+            wmma::load_matrix_sync(a_frag, a + aCol + aRow * lda, lda);
+            wmma::load_matrix_sync(b_frag, b + bRow + bCol * ldb, ldb);
+
+            // Perform the matrix multiplication
+            // 【1.6】按“新和 = A 片段 × B 片段 + 旧和”读四个参数。第 4 个提供旧和，第 1 个接收新和。
+            // 两处都写 acc_frag，就能保留前几段的结果。一次调用更新 16 × 16 个位置，每个位置累加 16 项。
+            // 整组都调用这个接口，不能只挑负责某个输出的 lane 进入。这里的 sync 只涉及当前 warp。
+            // 课堂输入中 A 第 18 行分五段，段内依次全为 1、2、3、4、5，B 第 19 列全为 1。
+            //   i          0    16    32    48    64
+            //   本段增加  16    32    48    64    80
+            //   累计      16    48    96   160   240
+            // 先只看前两次。16 个 1 × 1 得 16，接着 16 个 2 × 1 得 32。同一位置先存 16，再存 16 + 32 = 48。
+            // 课堂 K = 80 时共走五段。一次调用更新整张表的 256 个元素，每个元素再加 16 项。
+            // 五次后数学上完成 (16 × 80) 乘 (80 × 16)。A、B 每次只取一段，整个输出片段保持 16 × 16。
+            wmma::mma_sync(acc_frag, a_frag, b_frag, acc_frag);
+        }
+    }
+
+    // Load in the current value of c, scale it by beta, and add this our result
+    // scaled by alpha
+    // 【1.7】所有段都乘完后再取 C。这里只处理目标输出小块一次，βC 也只加一次。
+    int cCol = warpN * WMMA_N;
+    int cRow = warpM * WMMA_M;
+
+    if (cRow < m_ld && cCol < n_ld) {
+        // C[16][16] 的起点是 16 × 48 + 16 = 784，局部 [2][3] 对应 784 + 2 × 48 + 3 = 883。
+        // 累加器的类型里没有指定内存布局，所以读 C 和写 D 都显式传入 mem_row_major。
+        // WMMA 载入和存储要求起点 32 字节对齐。这里的 half 跨度为 8 的倍数，float 跨度为 4 的倍数。
+        wmma::load_matrix_sync(c_frag, c + cCol + cRow * ldc, ldc, wmma::mem_row_major);
+
+        // 这里的 i 已经换了含义。它遍历当前线程手里的片段元素。两个同类型累加器的对应元素做同一个运算。
+        // 本次 T400 上 c_frag.num_elements 为 8，即每个线程处理 8 个 float。A、B 片段的本地元素数可能不同。
+        // 课堂输入 C[18][19] = 10，α = 1.1，β = 1.2，该位置得到 1.1 × 240 + 1.2 × 10 = 276。
+        // T400 的标号实验中，lane 9 的 x[1] 恰好对应下标 883。整组共同执行了乘加，lane 9 只是持有这份结果。
+        // 片段内部次序依实现而定。若操作依赖行列，应先按已知布局存出来，再按坐标访问，避免写死 lane 或 x 下标。
+        // 8 指本次实验中每线程在一张累加器里持有的 float 个数。整个 warp 仍是 32 个线程。输入片段的局部数量要单独看。
+        // T400 的这次编译里 a_frag 和 b_frag 每线程都是 16 个 half。不能用 256 / 32 推断任意片段的存储布局。
+        for (int i = 0; i < c_frag.num_elements; i++) {
+            c_frag.x[i] = alpha * acc_frag.x[i] + beta * c_frag.x[i];
+        }
+
+        // Store the output
+        // 全 warp 一起把 16 × 16 的结果写回 d。上面的逐项缩放只改了 c_frag，显存里的 c 仍保留原值。
+        // 第一次读到 D[883] 就可以停。想对照普通循环，接着看 matMultiplyOnHost。分块版从 main 的 SHMEM_SZ 另起。
+        // 以 D[18][19] 为例，给定小表起点 16 × 48 + 16 = 784 和行跨度 48，表内 [2][3] 便对应 784 + 2 × 48 + 3 = 883。
+        // store_matrix_sync 会按指定布局写回，调用方只需要知道整张小表的坐标，无须查某个 lane 的 x 下标。
+        wmma::store_matrix_sync(d + cCol + cRow * ldc, c_frag, ldc, wmma::mem_row_major);
+    }
+    // 选读底层指令时，可从 mma_sync 追到 PTX 的 wmma.mma。在一个只保留一次乘加的 sm_75 实验中，
+    // 编译器为它生成了 4 条 HMMA.1688.F32 机器指令。这个数只对应当时的编译目标和实验程序。
+}
+
+// 【CPU 对照】启用 CPU_DEBUG 后，main 把原始 C 复制到 result_host，并把这份副本作为这里的 C 传入。
+// 循环中的 i 是行、j 是列、k 是点积中的位置。可直接固定 i = 18、j = 19 对照简版的一次输出。
+__host__ void matMultiplyOnHost(half  *A,
+                                half  *B,
+                                float *C,
+                                float  alpha,
+                                float  beta,
+                                int    numARows,
+                                int    numAColumns,
+                                int    numBRows,
+                                int    numBColumns,
+                                int    numCRows,
+                                int    numCColumns)
+{
+    for (int i = 0; i < numCRows; i++) {
+        for (int j = 0; j < numCColumns; j++) {
+            float temp = 0.0;
+
+            for (int k = 0; k < numAColumns; k++) {
+                // A 沿行、B 沿列。k = 5 时分别取下标 1445、1525。这里将 half 转为 float 后在 CPU 逐项相乘累加。
+                temp += (float)A[i * numAColumns + k] * (float)B[j * numBRows + k];
+            }
+
+            // 这里覆盖的是主机副本。GPU 路径则用独立的 D 接收结果。两者最终都按行主序比较。
+            C[i * numCColumns + j] = temp * alpha + beta * C[i * numCColumns + j];
+        }
+    }
+}
+
+// 【运行入口】在仓库根目录执行 ./build/cudaTensorCoreGemm/cudaTensorCoreGemm，构建命令在同目录 CMakeLists.txt。
+// 读日志时先看矩阵尺寸，再确认实际选择的核函数。默认程序没有传入课堂尺寸或切换核函数的命令行参数。
+int main(int argc, char **argv)
+{
+    printf("Initializing...\n");
+
+    // 选卡后读取设备属性。dev 是设备编号，deviceProp 是 CPU 上接收属性的结构体。后面会读架构、SM 数量和共享内存。
+    int dev = findCudaDevice(argc, (const char **)argv);
+
+    cudaDeviceProp deviceProp;
+    checkCudaErrors(cudaGetDeviceProperties(&deviceProp, dev));
+
+    // Tensor cores require a GPU of Volta (SM7X) architecture or higher.
+    // 本例要求计算能力至少 7.0。T400 报告 7.5，可通过此检查。是否进入分块版由稍后的共享内存判断决定。
+    if (deviceProp.major < 7) {
+        printf("cudaTensorCoreGemm requires SM 7.0 or higher to use Tensor "
+               "Cores.  Exiting...\n");
+        exit(EXIT_WAIVED);
+    }
+
+    // 日志中每个 4096 都来自 16 × 256。M_GLOBAL 是输出行数，N_GLOBAL 是输出列数，K_GLOBAL 是每次点积的总长度。
+    printf("M: %d (%d x %d)\n", M_GLOBAL, M, M_TILES);
+    printf("N: %d (%d x %d)\n", N_GLOBAL, N, N_TILES);
+    printf("K: %d (%d x %d)\n", K_GLOBAL, K, K_TILES);
+
+    half  *A_h = NULL;
+    half  *B_h = NULL;
+    float *C_h = NULL;
+#if CPU_DEBUG
+    float *result_hD   = NULL;
+    float *result_host = NULL;
+#endif
+
+    // 普通主机内存中 A_h、B_h 各占 4096² × 2 = 32 MiB，C_h 占 64 MiB。CPU_DEBUG 另外开两个 64 MiB 的对照数组。
+    A_h = (half *)malloc(sizeof(half) * M_GLOBAL * K_GLOBAL);
+    B_h = (half *)malloc(sizeof(half) * K_GLOBAL * N_GLOBAL);
+    C_h = (float *)malloc(sizeof(float) * M_GLOBAL * N_GLOBAL);
+#if CPU_DEBUG
+    result_hD   = (float *)malloc(sizeof(float) * M_GLOBAL * N_GLOBAL);
+    result_host = (float *)malloc(sizeof(float) * M_GLOBAL * N_GLOBAL);
+#endif
+
+    half  *A = NULL;
+    half  *B = NULL;
+    float *C = NULL;
+    float *D = NULL;
+
+    // cudaMalloc 通过指针的地址写回设备地址。显存里 A、B 各 32 MiB，C、D 各 64 MiB，四块合计 192 MiB。
+    // D 只用于接收最后的结果。每块的动态共享内存由启动参数指定，独立于这四次显存分配。
+    checkCudaErrors(cudaMalloc(reinterpret_cast<void **>(&A), sizeof(half) * M_GLOBAL * K_GLOBAL));
+    checkCudaErrors(cudaMalloc(reinterpret_cast<void **>(&B), sizeof(half) * N_GLOBAL * K_GLOBAL));
+    checkCudaErrors(cudaMalloc(reinterpret_cast<void **>(&C), sizeof(float) * M_GLOBAL * N_GLOBAL));
+    checkCudaErrors(cudaMalloc(reinterpret_cast<void **>(&D), sizeof(float) * M_GLOBAL * N_GLOBAL));
+
+    // 这里按字节检查四个基地址是否为 128 的倍数。每次形成子块指针时还要保证偏移也满足相应操作的对齐要求。
+    assert(((unsigned long long)A) % 128 == 0);
+    assert(((unsigned long long)B) % 128 == 0);
+    assert(((unsigned long long)C) % 128 == 0);
+    assert(((unsigned long long)D) % 128 == 0);
+
+    init_host_matrices(A_h, B_h, C_h);
+
+    printf("Preparing data for GPU...\n");
+
+    // 先传 A、B、C 的内容，再把 D 清零。下面才记录 start，因此这些初始化操作不在事件计时区间内。
+    checkCudaErrors(cudaMemcpy(A, A_h, sizeof(half) * M_GLOBAL * K_GLOBAL, cudaMemcpyHostToDevice));
+    checkCudaErrors(cudaMemcpy(B, B_h, sizeof(half) * N_GLOBAL * K_GLOBAL, cudaMemcpyHostToDevice));
+    checkCudaErrors(cudaMemcpy(C, C_h, sizeof(float) * M_GLOBAL * N_GLOBAL, cudaMemcpyHostToDevice));
+    checkCudaErrors(cudaMemset(D, 0, sizeof(float) * M_GLOBAL * N_GLOBAL));
+
+    // 【2.1】从简版回到这里。以下都用官方 4096 方阵。先只看同一块共享内存分三次给谁用。
+    //   搬入 C　128 行 × 128 列 × 4 字节 = 65536 字节。所有 warp 把 C 读进局部累加器后，原位置可复用。
+    //   搬 A、B　两张表各 128 行，每行 64 个数据加 16 个填充，共 2 × 128 × 80 × 2 = 40960 字节。
+    //   写出 D　乘加全部结束后重新按 128 × 128 个 float 使用，仍需 65536 字节。
+    // 三个阶段依次复用同一地址，所以取最大值 64 KiB。先记住用途会变，稍后再定位每个同步点。
+    enum {
+        // Compute the right amount of shared memory to request.
+        // We need shared memory to hold per-CTA C and D matrix tiles, and to cache
+        // per-CTA chunks
+        // of the A and B matrices. Therefore, the right amount to request is the
+        // maximum of those
+        // two numbers.
+        // MAX 选两种容量中较大的一种。SHMEM_SZ 是枚举常量，单位为字节，C 和 D 分时使用同一区域。
+        // 64 KiB 预算下输入实占 40 KiB，若改用 CHUNK_K = 8 则需要 72 KiB，是否能启动还取决于设备限制。
+        SHMEM_SZ = MAX(sizeof(half) * (BLOCK_COL_TILES * M) * (CHUNK_K * K + SKEW_HALF) * 2,
+                       M * (BLOCK_ROW_WARPS * WARP_ROW_TILES) * N * (BLOCK_COL_WARPS * WARP_COL_TILES) * sizeof(float))
+    };
+
+    printf("Required shared memory size: %lu Kb\n", SHMEM_SZ / 1024UL);
+
+    // 简版最后算 αAB + βC。分块版先把 βC / α 放进累加器，累加 AB 后再统一乘 α。
+    const float alpha = 1.1f;
+    const float beta  = 1.2f;
+
+    cudaEvent_t start, stop;
+
+    // 事件记录在默认流上。start 之后还有选分支和启动准备，stop 之前在调试模式下还会回读 D。
+    // 原例只运行选中的路径一次。比较两个实现时要另做预热、同输入校验与多次计时。
+    checkCudaErrors(cudaEventCreate(&start));
+    checkCudaErrors(cudaEventCreate(&stop));
+    checkCudaErrors(cudaEventRecord(start));
+
+    // If enough shared memory available on the GPU use high performant kernel
+    // 这里比较的是一个 SM 的共享内存总量。T400 的 65536 字节恰好够，因此实测进入 compute_gemm。
+    // 移植时也要看单块允许的上限以及静态共享内存开销。设置属性或启动失败不会自动改走下面的 else。
+    if (deviceProp.sharedMemPerMultiprocessor >= SHMEM_SZ) {
+        printf("Computing... using high performance kernel compute_gemm \n");
+
+        // 本机单块默认上限为 48 KiB。先给本核函数申请使用最多 65536 字节动态共享内存的许可。
+        // 下方第三个启动参数才指定本次每块用 65536 字节。前两个参数分别是块数与每块线程数。
+        checkCudaErrors(cudaFuncSetAttribute(compute_gemm, cudaFuncAttributeMaxDynamicSharedMemorySize, SHMEM_SZ));
+        // T400 有 6 个 SM，这里启动 6 个块，每块 256 个线程。块和 SM 没有固定的编号绑定。
+        // 整张输出有 1024 个大块，接下来到 compute_gemm 的 block_pos 看 6 个线程块怎样分完它们。
+        checkKernelErrors(
+            (compute_gemm<<<deviceProp.multiProcessorCount, THREADS_PER_BLOCK, SHMEM_SZ>>>(A, B, C, D, alpha, beta)));
+#if CPU_DEBUG
+        checkCudaErrors(cudaMemcpy(result_hD, D, sizeof(float) * M_GLOBAL * N_GLOBAL, cudaMemcpyDeviceToHost));
+#endif
+    }
+    else {
+        // 共享内存判断未通过时才走简版。两条路径都用 WMMA，简版直接从显存装入片段，未显式搭建共享内存缓存。
+        dim3 gridDim;
+        dim3 blockDim;
+
+        // blockDim.x must be a multple of warpSize
+        // 128x4 means we have 16 warps and a block computes a 64x64 output tile
+        // 简版每块 128 × 4 = 512 个线程。x 方向每 32 人负责 16 行，y 方向每个取值负责 16 列。
+        // 一块最多覆盖 64 行 × 64 列。这里的 grid.x 沿输出行方向，grid.y 沿输出列方向。
+        blockDim.x = 128;
+        blockDim.y = 4;
+
+        // 4096 × 4096 时网格为 64 × 64。32 × 48 的课堂输出只需一个块，边缘无效的 warp 在函数内整组跳过。
+        gridDim.x = (M_GLOBAL + (WMMA_M * blockDim.x / 32 - 1)) / (WMMA_M * blockDim.x / 32);
+        gridDim.y = (N_GLOBAL + WMMA_N * blockDim.y - 1) / (WMMA_N * blockDim.y);
+
+        printf("Computing... using simple_wmma_gemm kernel\n");
+        // 对照 simple_wmma_gemm 的形参。三个整数依次为总行数、总列数、点积总长度，最后才是两项缩放系数。
+        simple_wmma_gemm<<<gridDim, blockDim>>>(A, B, C, D, M_GLOBAL, N_GLOBAL, K_GLOBAL, alpha, beta);
+#if CPU_DEBUG
+        checkCudaErrors(cudaMemcpy(result_hD, D, sizeof(float) * M_GLOBAL * N_GLOBAL, cudaMemcpyDeviceToHost));
+#endif
+    }
+
+    // stop 排在所选分支之后。CPU 等待它完成才能读取两事件之间的时长，不必等待无依赖的其他流。
+    checkCudaErrors(cudaEventRecord(stop));
+    checkCudaErrors(cudaEventSynchronize(stop));
+
+#if CPU_DEBUG
+    printf("Verifying correctness of the computations...\n");
+
+    // result_hD 接收 GPU 输出，result_host 从原 C 的副本开始在 CPU 上原地更新。CPU 计算在 stop 之后执行。
+    memcpy(result_host, C_h, sizeof(float) * M_GLOBAL * N_GLOBAL);
+
+    matMultiplyOnHost(A_h, B_h, result_host, alpha, beta, M_GLOBAL, K_GLOBAL, K_GLOBAL, N_GLOBAL, M_GLOBAL, N_GLOBAL);
+
+    // 按元素比较绝对误差是否超过 0.1。此处仅打印超限项，未把不匹配传给最后的返回值。
+    // 未打开 CPU_DEBUG 时没有这一步，看到 Time 和 TFLOPS 只能说明程序走到了计时输出处。
+    for (int i = 0; i < N_GLOBAL * M_GLOBAL; i++) {
+        if (fabs(result_hD[i] - result_host[i]) > 0.1f)
+            printf("mismatch i=%d result_hD=%f result_host=%f\n", i, result_hD[i], result_host[i]);
+    }
+    free(result_hD);
+    free(result_host);
+#endif
+
+    float milliseconds = 0;
+
+    // 事件给出毫秒。按每个输出完成 K_GLOBAL 次乘加、一次乘加算两次浮点运算，主项为 2 × 4096³ = 137438953472。
+    // 将运算量除以秒数再除以 10¹² 得 TFLOP/s。这是整次调用区间的平均值，不能直接当作 Tensor Core 的硬件峰值。
+    checkCudaErrors(cudaEventElapsedTime(&milliseconds, start, stop));
+
+    printf("Time: %f ms\n", milliseconds);
+    printf("TFLOPS: %.2f\n",
+           static_cast<double>((static_cast<double>(M_GLOBAL) * N_GLOBAL * K_GLOBAL * 2) / (milliseconds / 1000.))
+               / 1e12);
+
+    // 普通主机数组用 free，四个显存数组用 cudaFree。原例未显式销毁 start、stop。
+    // 若将此函数放进长驻进程重复调用，取得时长后还应分别调用 cudaEventDestroy。
+    free(A_h);
+    free(B_h);
+    free(C_h);
+    checkCudaErrors(cudaFree(reinterpret_cast<void *>(A)));
+    checkCudaErrors(cudaFree(reinterpret_cast<void *>(B)));
+    checkCudaErrors(cudaFree(reinterpret_cast<void *>(C)));
+    checkCudaErrors(cudaFree(reinterpret_cast<void *>(D)));
+
+    return 0;
+}
+</script>
+<script>
+'use strict';
+
+// 顶部的四个值决定要追踪哪个输出、哪一个乘积。所有下标均从零开始。
+const $ = id => document.getElementById(id);
+const div = (n, d) => Math.floor(n / d);
+const seq = (n, offset=0) => Array.from({length:n}, (_,i)=>i+offset);
+const fmt = n => String(+n.toFixed(6));
+const rc = (r,c) => `[${r}][${c}]`;
+const defaults = {pos:33, r:18, c:19, p:5, mode:'demo', side:'A'};
+const state = {...defaults};
+const steps = [
+  ['tile','定位大块','从 4096 × 4096 选到一个元素',310,325],
+  ['copyC','搬入 C','一个 warp 一次搬一行 C',337,361],
+  ['fragment','装入片段','同一个坐标，谁搬、谁算？',376,413],
+  ['split','分配 A / B','各用四个 warp，沿 K 取一批输入',430,449],
+  ['copy','逐线程搬运','跟着 lane_ptr 搬 8 个 half',462,499],
+  ['bank','对齐与 bank','为什么每行多留 16 个 half？',211,218],
+  ['mma','矩阵乘加','两张 A、四张 B，更新八张输出',508,556],
+  ['sum','沿 K 累加','放大一个输出，跟完 256 步',556,566],
+  ['write','写回 D','从计算矩形切回整行搬运',586,619]
+];
+const fromHash = () => Math.max(0,steps.findIndex(v=>v[0]===location.hash.slice(1)));
+let step=fromHash(), playing=false, timer=0, animation=0, focusData=false;
+const magnifiable=()=>step===4||step===6;
+const alpha = () => state.mode==='demo' ? 1.1 : 1;
+const beta = () => state.mode==='demo' ? 1.2 : 1;
+// 课堂数据便于心算，和原程序的 rand() 区分开。非零的 80 项也按 4096 的跨度存放。
+function aValue(row,p) {
+  if(state.mode==='dense') return (3*row+7*p)%13-6;
+  return p<80 ? 1+row%3+div(p,16) : 0;
+}
+function bValue(p,col) {
+  if(state.mode==='dense') return (5*col+11*p)%17-8;
+  return p<80 ? 1+(col+1)%4 : 0;
+}
+const cValue = (row,col) => state.mode==='demo' ? 10 : (row+col)%9;
+function dot(row,col,lo=0,hi=4096) {
+  let sum=0;
+  for(let k=lo;k<hi;k++) sum+=aValue(row,k)*bValue(k,col);
+  return sum;
+}
+const dValue = (row,col) => alpha()*dot(row,col)+beta()*cValue(row,col);
+
+// 反向定位。先算全局行、列，再分别寻找搬运 C/D 的线程、乘加的 warp 和输入 A/B 的线程。
+function trace() {
+  const {pos,r,c,p,side}=state;
+  const by=div(pos,32), bx=pos%32, y=by*128, x=bx*128;
+  const R=y+r, C=x+c, G=R*4096+C, S=r*128+c;
+  const sw=div(r,16), sl=div(c,4), st=sw*32+sl, si=r%16, f=c%4;
+  const g0=(y+sw*16)*4096+x, s0=sw*16*128;
+  const w=2*div(r,32)+div(c,64), i=div(r%32,16), j=div(c%64,16);
+  const fi=r-r%16, fj=c-c%16, origin=fi*128+fj, call=i*4+j;
+  const batch=div(p,64), tk=batch*4, s=p%64, ks=div(s,16), q=p%16;
+  const piece=div(s,8), lo=p-q, k0=batch*64;
+  function input(kind) {
+    const B=kind==='B', u=B?c:r, base=B?x:y;
+    const group=u%4, start=div(u,32)*32, round=div(u%32,4);
+    const warp=div(u,32)+(B?4:0), lane=group*8+piece;
+    const tid=warp*32+lane, line=base+u, shared=u+(B?128:0);
+    const global=line*4096+p, offset=shared*80+s;
+    const initial=(base+start+group)*4096+k0+piece*8;
+    const value=B?bValue(p,C):aValue(R,p);
+    return {kind,B,u,base,group,start,round,warp,lane,tid,line,shared,global,offset,initial,value};
+  }
+  const A=input('A'), B=input('B'), pick=side==='A'?A:B;
+  const C0=cValue(R,C), init=C0*beta()/alpha(), prev=dot(R,C,0,lo);
+  const inc=dot(R,C,lo,lo+16), before=init+prev, after=before+inc;
+  const full=prev+inc+dot(R,C,lo+16), D=alpha()*full+beta()*C0;
+  const vector=seq(4,C-f).map(col=>dValue(R,col));
+  return {...state,by,bx,y,x,R,C,G,S,sw,sl,st,si,f,g0,s0,w,i,j,fi,fj,origin,call,
+          batch,tk,s,ks,q,piece,lo,k0,A,B,pick,C0,init,prev,inc,before,after,full,D,vector};
+}
+const anchor = 'https://github.com/Yoshi-233/cuda-samples/blob/notes-zh/';
+const path = 'cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu';
+const gitLine = n => anchor+path+'#L'+n;
+const esc = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const lines = ['', ...$('cu').textContent.trimEnd().split('\n')];
+const ref = (n,label='L'+n) => `<button class="chip" data-line="${n}">${label}</button>`;
+const formula = (...rows) => `<div class="formula">${rows.join('<br>')}</div>`;
+const val = (s,type='d')=>`<span class="${type}">${s}</span>`;
+
+// 所有本文件定义的宏。定义行和使用位置直接从同一份离线源码中提取。
+const macros = {
+  CPU_DEBUG:['0 · 关闭','编译时设成 1 会拷回 D 并在 CPU 上验证。完整 4096 方阵的 CPU 计算量很大。'],
+  SHARED_MEMORY_LIMIT_64K:['1 · 开启','编译时的容量预算。取 1 选每批 4 段，取 0 选 8 段。main 另做设备判断，启动参数才决定每块申请的字节数。'],
+  WARP_SIZE:['32 线程 / warp','threadIdx.x 除以 32 的商是 warpId，余数是 laneId。每行恰好有 32 个输出大块属于另一层划分。'],
+  M:['16 行','一次 WMMA 的 A 和输出片段高度。block_tile_i 乘 M 得到全局起始行。'],
+  N:['16 列','一次 WMMA 的 B 和输出片段宽度。block_tile_j 乘 N 得到全局起始列。'],
+  K:['16 项','一次乘加中每个点积取 16 对。原例也用 K 作 C、D 横带的高度，因为本例 M、N、K 相等。'],
+  WMMA_M:['16 行','简版 A 和输出小块的行数，warpM × WMMA_M 是输出起始行。'],
+  WMMA_N:['16 列','简版 B 和输出小块的列数，warpN × WMMA_N 是输出起始列。'],
+  WMMA_K:['16 项','简版的点积循环每次前进 16 项。K 总长为 80 时循环 5 次。'],
+  M_TILES:['256 个小块','整张输出沿行号增大方向有 256 个小块。用来判断当前大块是否超出底边。'],
+  N_TILES:['256 个小块','整张输出每行有 256 个 16 列的小块。block_pos × 8 对它取余，得到首个小块的列号。'],
+  K_TILES:['256 段','总点积长度 4096 ÷ 16。tile_k 从 0 走到 252，每步加 4，每批内部做 4 步。'],
+  M_GLOBAL:['4096 行','M × M_TILES。A、C、D 的行数。'],
+  N_GLOBAL:['4096 列','N × N_TILES。B、C、D 的列数，也决定 C、D 的显存跨行步长。'],
+  K_GLOBAL:['4096 项','K × K_TILES。A 有这么多列，B 有这么多行。A 下一行或 B 下一列的起点相隔这么多个 half。'],
+  C_LAYOUT:['wmma::mem_row_major','C 在共享内存中按行读出，D 也按行存回。A、B 片段的布局由各自的模板参数指定。'],
+  WARPS_PER_BLOCK:['8 warp / 块','搬输入时前四组搬 A，后四组搬 B。计算时八组排成四行两列。'],
+  THREADS_PER_BLOCK:['256 线程 / 块','8 × 32 个线程，启动 compute_gemm 的第二项。一个块每轮负责 128 × 128 个输出。'],
+  CHUNK_K:['4 段 / 批，另一分支为 8','每段 16 项。默认每批 64 项，64 批。另一分支每批 128 项，32 批，此时每个 warp 每轮 2 行、每行 16 个 lane、共 16 轮。'],
+  CHUNK_LINE_BYTES:['128 字节 / 有效行','4 × 16 个 half，每个 2 字节。不含行尾留空的 32 字节。另一分支为 256 字节。'],
+  WARP_COPY_BYTES:['512 字节 / 轮 / warp','32 个 lane 各搬一个 16 字节的 int4。合计数据量，实际硬件可以拆成多次事务。'],
+  CHUNK_COPY_LINES_PER_WARP:['4 行 / 轮 / warp','512 ÷ 128。每轮完成 A 的 4 行或 B 的 4 列，下一轮把源和目标都推进 4 条。'],
+  CHUNK_COPY_LINE_LANES:['8 个 lane / 有效行','32 ÷ 4。laneId / 8 选行，laneId % 8 选行内第几个 int4。每个 int4 容纳 8 个 half。'],
+  BLOCK_ROW_WARPS:['横向 2 个 warp','沿一行向右排，整块宽 2 × 64 = 128 列。'],
+  BLOCK_COL_WARPS:['纵向 4 个 warp','沿一列向下排，整块高 4 × 32 = 128 行。'],
+  WARP_ROW_TILES:['横向 4 个小块','决定每个 warp 的 b[4] 和 c[2][4] 中的 4。覆盖 4 × 16 = 64 个输出列。'],
+  WARP_COL_TILES:['纵向 2 个小块','决定每个 warp 的 a[2] 和 c[2][4] 中的 2。覆盖 2 × 16 = 32 个输出行。'],
+  BLOCK_ROW_TILES:['横向 8 个小块','2 组 × 每组 4 张。相邻输出大块的首个小块列号相差 8。'],
+  BLOCK_COL_TILES:['纵向 8 个小块','4 组 × 每组 2 张。乘以 M 得 128 行，也是 B 在共享内存中的起始行。'],
+  GLOBAL_MEM_STRIDE:['4096 个 float','显存里的 C、D 向下走一行跨 4096 个元素，占 16384 字节。'],
+  SHMEM_STRIDE:['128 个 float','共享内存里的 C、D 跨行 8 × 16 个元素。装入 16 × 16 的片段也沿用这整张表的跨度。'],
+  SHMEM_OFFSET:['64 个 float','计算分工从左侧 warp 换到右侧 warp 时，沿同一行前进 4 × 16 列。'],
+  SKEW_HALF:['16 个 half / 行','A、B 每行末尾留 32 字节。默认跨度 80 个 half，每行起始 bank 相对错开 8，同时保留 32 字节对齐。'],
+  checkKernelErrors:['函数式宏','先执行传入的启动表达式，再用 cudaGetLastError 检查错误状态。异步执行是否完成仍需要另行同步。']
+};
+// 这些符号常和上面的宏一起读。按来源单独标明，避免把枚举或编译指示当作本文件定义的宏。
+const extra = {
+  SHMEM_SZ:['65536 字节 / 块 · 枚举','取 max(2 × 128 × 80 × 2, 128 × 128 × 4)。A/B 用 40 KiB，C 和 D 先后各用 64 KiB。CHUNK_K = 8 时最大值为 72 KiB。',867],
+  MAX:['外部宏','从两个表达式里取较大值。此处用于计算动态共享内存的字节数。',867,640],
+  EXIT_WAIVED:['2 · 外部宏','所选设备计算能力低于 7.0 时，样例用这个返回码表示跳过运行。',800,44],
+  checkCudaErrors:['外部宏','检查表达式返回的 CUDA 状态码，出错时给出文件名、行号和错误说明。',893,602],
+  __LINE__:['预定义宏','编译时展开成当前位置的源文件行号，checkKernelErrors 在错误消息中打印展开位置。',228],
+  '#pragma unroll':['编译指示','请求编译器展开接下来的循环。每个线程还是执行原来的逻辑，不增加 warp 数。',342],
+  warpSize:['CUDA 内置变量','简版用它将线程号换成 warp 号。这份源码里另外定义了 WARP_SIZE 宏。',661]
+};
+
+function highlight(s) {
+  const k=s.indexOf('//'), code=k<0?s:s.slice(0,k);
+  return esc(code).replace(/\b(?:for|if|else|const|int4?|float|half|unsigned|size_t|typedef|__shared__|extern|return|do|void|break|[A-Z][A-Z_0-9]*|[0-9]+|[a-zA-Z_]\w*(?=\())\b/g,
+    word=>`<span class="${/^[A-Z0-9]/.test(word)?'const':/^(for|if|else|const|int4?|float|half|unsigned|size_t|typedef|__shared__|extern|return|do|void|break)$/.test(word)?'kw':'func'}">${word}</span>`)
+    +(k<0?'':`<span class="sub">${esc(s.slice(k))}</span>`);
+}
+function codeRows(nums,hot,full=false) {
+  return nums.map(n=>{
+    const text=full?lines[n]:lines[n].trim();
+    const number=full?`<a class="ln" href="${gitLine(n)}" target="_blank" rel="noopener" title="在 GitHub 查看第 ${n} 行">${n}</a>`:
+      `<button data-line="${n}" title="展开第 ${n} 行">${n}</button>`;
+    return `<div class="codeRow${hot.includes(n)?' hot':''}" data-row="${n}">${number}<span>${highlight(text)}</span></div>`;
+  }).join('');
+}
+const dialog=$('dialog'), body=$('dialogBody');
+function showDialog(title,content) {
+  pause();
+  $('dialogTitle').textContent=title;
+  body.innerHTML=content;
+  if(!dialog.open) dialog.showModal();
+  dialog.scrollTop=0;
+}
+function source(n,scope=[n,n]) {
+  const a=Math.max(1,Math.min(n-30,scope[0])), b=Math.min(lines.length-1,Math.max(n+35,scope[1]));
+  const buttons=`<div class="row between" style="margin:10px 0">
+    <button data-line="${a}" ${a===n?'disabled':''}>↑ 向前读</button>
+    <button data-show="macros">宏速查</button>
+    <a target="_blank" rel="noopener" href="${gitLine(n)}">GitHub L${n} ↗</a>
+    <button data-line="${b}" ${b===n?'disabled':''}>向后读 ↓</button></div>`;
+  showDialog(`cudaTensorCoreGemm.cu · L${n}`, buttons+`<div class="codebox">${codeRows(seq(b-a+1,a),[n],true)}</div>`+buttons);
+  const row=body.querySelector('.hot');
+  dialog.scrollTop+=row.getBoundingClientRect().top-dialog.getBoundingClientRect().top-dialog.clientHeight*.4;
+}
+const entries=Object.entries({...macros,...extra}).map(([name,[value,meaning,line,helper]])=>{
+  const defs=[], uses=[], usePattern=new RegExp('(^|\\W)'+name+'(?!\\w)');
+  lines.forEach((raw,n)=>{
+    const s=raw.split('//')[0].trim();
+    if(!s||s.startsWith('/*')||s.startsWith('* ')) return;
+    if(line===n||s.match(/^#define\s+(\w+)/)?.[1]===name) defs.push(n);
+    else if(usePattern.test(s)&&!s.startsWith('#ifndef')) uses.push(n);
+  });
+  const locations=defs.map(n=>ref(n)).join(' ');
+  const definition=defs.map(n=>`<code>${esc(lines[n].trim().replace(/\s+/g,' '))}</code>`).join('<br>');
+  const help=helper?`<a href="${anchor}Common/helper_cuda.h#L${helper}" target="_blank" rel="noopener">Common/helper_cuda.h · L${helper} ↗</a>`:'';
+  const where=uses.length?`<div class="sourceLinks"><small>${uses.length>5?'部分使用位置':'使用位置'}</small> ${uses.slice(0,5).map(n=>ref(n)).join(' ')}</div>`:'';
+  return {name,search:[name,value,meaning,...defs].join(' ').toLowerCase(),html:
+    `<div class="definition"><div class="defline"><strong>${name}</strong><span class="num">${value}</span>${locations}</div>
+    ${definition}<p>${meaning} ${help}</p>${where}</div>`};
+});
+function glossary(filter='') {
+  showDialog('宏速查 · 定义、单位和使用位置',`<div id="finder"><input id="query" type="search" placeholder="搜宏名、数字或含义，例如 跨行" aria-label="筛选宏"><span id="matches" class="sub"></span></div>
+    <p class="sub">本文件定义 ${Object.keys(macros).length} 个宏。末尾另列枚举、外部宏和编译指示等。数值按默认配置展开。点行号查阅原文。</p><div id="entries"></div>`);
+  const query=$('query');
+  query.value=filter;
+  query.oninput=()=>{
+    const key=query.value.trim().toLowerCase();
+    const items=entries.filter(e=>e.search.includes(key)).sort((a,b)=>Number(b.name.toLowerCase()===key)-Number(a.name.toLowerCase()===key));
+    $('matches').textContent=items.length+' / '+entries.length;
+    $('entries').innerHTML=items.map(v=>v.html).join('')||'<p>没有匹配项，清空搜索框即可查看全部。</p>';
+  };
+  query.oninput();
+  query.focus();
+  query.select();
+}
+function guide() {
+  showDialog('先跟一个数，再换一个位置',`<ol id="guide">
+    <li>默认选择大块 33，块内 [18][19]。先看图中金色位置，再看右侧代入数值的公式。小屏幕可点击「放大图」后横向滑动。</li>
+    <li>下方滑杆和输入框控制大块编号、局部行、局部列、点积下标 p。点图中格子也能改变选中位置，其他阶段会跟着更新。</li>
+    <li>想复习线程 17，进第 5 步选 A，点「线程 17」后看 i = 0 和 i = 4。它每轮往下跳四行。点「展开 8 个 half」核对同一条复制两端的元素和字节偏移。再看 B，列号也按同样规律前进。</li>
+    <li>想复习 <code>if (i == 0)</code>，进第 7 步按顺序点八个片段。选下排时，B 用的是本步上排已经加载的片段。点「展开 16 × 16」观察一个输出对应的行和列。</li>
+    <li>想检查跨批次覆盖，先设 p = 5，再取 69。两次访问相同的共享位置，显存下标和累加器里的旧和都会变。换到正负整数输入后还可以检查最后一项。</li>
+    <li>左右方向键切换阶段，空格播放或暂停。演示按阅读顺序展开部分循环，和 GPU 的实际调度、耗时无关。切换阶段会保留目标，播放会改变正在跟踪的位置。</li>
+    <li>点行号看本页附带的源码快照。在 VS Code 打开 <code>cudaTensorCoreGemm.cu</code> 后按 Ctrl+G，输入相同行号。GitHub 链接指向学习分支，今后加注释可能改变行号。</li>
+    <li>前置内容可以直接看简版的 ${ref(671,'片段 L671')} ${ref(702,'加载 L702')} ${ref(716,'乘加 L716')} ${ref(748,'存储 L748')}。回到分块版，看 ${ref(867,'共享容量 L867')} ${ref(897,'启动 L897')}。</li>
+  </ol>`);
+}
+
+// WebGL 2 用一次实例绘制提交网格、颜色、路径和移动的数据。透明画布单独排版文字。
+const gpu=$('gpu'), ink=$('ink'), ctx=ink.getContext('2d');
+const W=840, H=390;
+const mint='#56e6c4', orange='#ffac70', violet='#b4a2ff', gold='#ffda7a', blue='#8bc5ff',
+      white='#eef6ff', muted='#a9bfd1', faint='#557084', navy='#0b141e', panel='#162737', edge='#33495c';
+const colors=new Map();
+const hits=[];
+let gl=null, flat=null, instances=[], phase=1;
+function initGPU() {
+  gl=gpu.getContext('webgl2',{antialias:false,alpha:true,premultipliedAlpha:true});
+  if(!gl) return false;
+  const program=gl.createProgram();
+  function shader(type,src) {
+    const s=gl.createShader(type);
+    gl.shaderSource(s,src);
+    gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(program,s);
+    gl.deleteShader(s);
+  }
+  shader(gl.VERTEX_SHADER,`#version 300 es
+    layout(location=0) in vec4 bounds;
+    layout(location=1) in vec4 tint;
+    layout(location=2) in vec2 params;
+    out vec4 color;
+    out vec2 local;
+    flat out vec2 halfSize;
+    flat out float radius;
+    const vec2 vertices[6]=vec2[6](vec2(-1,-1),vec2(1,-1),vec2(-1,1),vec2(-1,1),vec2(1,-1),vec2(1,1));
+    void main() {
+      halfSize=bounds.zw*.5;
+      local=vertices[gl_VertexID]*(halfSize+1.);
+      float c=cos(params.y),s=sin(params.y);
+      vec2 p=bounds.xy+mat2(c,s,-s,c)*local;
+      gl_Position=vec4(p/vec2(420.,-195.)+vec2(-1.,1.),0.,1.);
+      radius=params.x;
+      color=tint;
+    }`);
+  shader(gl.FRAGMENT_SHADER,`#version 300 es
+    precision highp float;
+    in vec4 color;
+    in vec2 local;
+    flat in vec2 halfSize;
+    flat in float radius;
+    out vec4 pixel;
+    void main(){
+      vec2 d=abs(local)-halfSize+radius;
+      float dist=length(max(d,vec2(0)))+min(max(d.x,d.y),0.)-radius;
+      float aa=max(.001,fwidth(dist)*.5);
+      float a=(1.-smoothstep(-aa,aa,dist))*color.a;
+      pixel=vec4(color.rgb*a,a);
+    }`);
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+  for(const [index,size,offset] of [[0,4,0],[1,4,4],[2,2,8]]) {
+    gl.enableVertexAttribArray(index);
+    gl.vertexAttribPointer(index,size,gl.FLOAT,false,40,offset*4);
+    gl.vertexAttribDivisor(index,1);
+  }
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+  $('renderer').textContent='WebGL 2 · 本地绘制';
+  return true;
+}
+function fallback() {
+  gl=null;
+  gpu.hidden=true;
+  gpu.style.display='none';
+  flat=ctx;
+  $('renderer').textContent='Canvas 2D · 当前浏览器未启用 WebGL 2，仍可逐步查看';
+}
+try { if(!initGPU()) fallback(); } catch { fallback(); }
+gpu.addEventListener('webglcontextlost',e=>{e.preventDefault();fallback();render();});
+gpu.addEventListener('webglcontextrestored',()=>{
+  try {
+    if(initGPU()) {gpu.style.display='';gpu.hidden=false;flat=null;}
+    else fallback();
+  } catch { fallback(); }
+  render();
+});
+
+function box(x,y,w,h,color,alpha=1,radius=0,angle=0) {
+  if(w<=0||h<=0) return;
+  const r=Math.min(radius,w/2,h/2);
+  if(gl) {
+    if(!colors.has(color)) colors.set(color,[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)/255));
+    instances.push(x+w/2,y+h/2,w,h,...colors.get(color),alpha,r,angle);
+  } else {
+    flat.save();
+    flat.translate(x+w/2,y+h/2);
+    flat.rotate(angle);
+    flat.fillStyle=color;
+    flat.globalAlpha=alpha;
+    flat.beginPath();
+    if(flat.roundRect) flat.roundRect(-w/2,-h/2,w,h,r);
+    else flat.rect(-w/2,-h/2,w,h);
+    flat.fill();
+    flat.restore();
+  }
+}
+function segment(x1,y1,x2,y2,color,width=1,a=1) {
+  const len=Math.hypot(x2-x1,y2-y1);
+  box((x1+x2-len)*.5,(y1+y2-width)*.5,len,width,color,a,width/2,Math.atan2(y2-y1,x2-x1));
+}
+function arrow(x,y,X,Y,color=mint) {
+  segment(x,y,X,Y,color,1.8,.62);
+  const rad=Math.atan2(Y-y,X-x);
+  for(const d of [-.55,.55]) segment(X,Y,X-9*Math.cos(rad+d),Y-9*Math.sin(rad+d),color,2);
+  const t=phase;
+  if(t<1) {
+    const u=x+(X-x)*t,v=y+(Y-y)*t;
+    box(u-8,v-8,16,16,color,.18,8);
+    box(u-3.5,v-3.5,7,7,color,1,3.5);
+  }
+}
+function outline(x,y,w,h,color=gold,t=2) {
+  box(x,y,w,t,color);
+  box(x,y+h-t,w,t,color);
+  box(x,y,t,h,color);
+  box(x+w-t,y,t,h,color);
+}
+function label(x,y,text,color=white,size=14,weight=500,max=810,align='center') {
+  ctx.fillStyle=color;
+  ctx.textBaseline='middle';
+  ctx.textAlign=align;
+  const family=/^[\x00-\x7F×÷−→≈αβ·…～]+$/.test(text)?'"Cascadia Code",Consolas,"Liberation Mono",monospace':'system-ui,"Microsoft YaHei",sans-serif';
+  ctx.font=`${weight} ${size}px ${family}`;
+  ctx.fillText(text,x,y,max);
+}
+const title=(x,text,color=white,max=248)=>label(x,28,text,color,16,650,max);
+function band(text,color=gold,sub='') {
+  box(20,328,800,51,panel,1,8);
+  box(20,335,3,37,color,1,2);
+  label(420,sub?343:354,text,color,15,650,778);
+  if(sub) label(420,364,sub,muted,13,500,780);
+}
+function region(x,y,w,h,fn) {hits.push({x,y,w,h,fn});}
+function matrix(x,y,n,d,rr,cc,color,click) {
+  const z=d/n;
+  box(x,y,d,d,edge,1,3);
+  for(let r=0;r<n;r++) for(let c=0;c<n;c++) {
+    const current=r===rr&&c===cc;
+    const same=(r===rr||c===cc);
+    const gap=n>20?.9:1.6;
+    box(x+c*z+gap*.5,y+r*z+gap*.5,z-gap,z-gap,current?gold:same?color:navy,current?1:same?.31:.9,1.3);
+    if(n===8) label(x+(c+.5)*z,y+(r+.5)*z,`${r},${c}`,current?navy:same?white:muted,11,600);
+  }
+  const a=x+cc*z,b=y+rr*z;
+  outline(a-1.5,b-1.5,z+3,z+3,gold,n===32?1.5:2);
+  label(a+z/2,y-11,cc,gold,12,600);
+  label(x-13,b+z/2,rr,gold,12,600);
+  region(x,y,d,d,(u,v)=>click(div(v,z),div(u,z)));
+}
+function drawTile(t) {
+  const {by,bx,y,x,pos,r,c,R,C,G,fi,fj}=t;
+  title(140,'全局 · 32 × 32 个大块',blue);
+  title(420,'块内 · 8 × 8 张小表',violet);
+  title(700,'表内 · 16 × 16 个元素',mint);
+  matrix(36,66,32,208,by,bx,blue,(i,j)=>change({pos:i*32+j}));
+  matrix(316,66,8,208,fi/16,fj/16,violet,(i,j)=>change({r:i*16+r%16,c:j*16+c%16}));
+  matrix(596,66,16,208,r%16,c%16,mint,(i,j)=>change({r:fi+i,c:fj+j}));
+  arrow(253,170,289,170,blue);arrow(533,170,569,170,violet);
+  label(140,298,`位置 ${pos} · 大块 (${by}, ${bx})`,blue);
+  label(420,298,`局部 ${rc(r,c)}`,violet);
+  label(700,298,`表内 ${rc(r%16,c%16)}`,mint);
+  band(`左上角 ${rc(y,x)} + 局部 ${rc(r,c)} → D${rc(R,C)}`,gold,
+       `显存 float 下标 = ${R} × 4096 + ${C} = ${G}`);
+}
+// 同一块 128 × 128 的两种分工。两个图都以元素为坐标，没有重排底层数据。
+function ownership(t,x,y,d,compute,color) {
+  const {r,c,w,sw,fi,fj}=t;
+  const h=d/(compute?4:8), wid=d/(compute?2:1), z=d/128;
+  for(let k=0;k<8;k++) {
+    const px=x+(compute?k%2:0)*wid,py=y+(compute?div(k,2):k)*h;
+    const active=compute?w===k:sw===k;
+    box(px+1,py+1,wid-2,h-2,active?color:panel,active?.38:1,3);
+    if(active) outline(px+1,py+1,wid-2,h-2,color,1.4);
+    label(px+wid*.5,py+h*.5,compute?'warp '+k:`w${k}  ·  ${k*16}–${k*16+15} 行`,active?white:muted,13,active?700:500,wid-10);
+  }
+  if(compute) {
+    for(let i=1;i<8;i++) {
+      segment(x+16*z*i,y,x+16*z*i,y+d,muted,.65,.3);
+      segment(x,y+16*z*i,x+d,y+16*z*i,muted,.65,.3);
+    }
+    outline(x+fj*z+2,y+fi*z+2,z*16-4,z*16-4,gold,1.6);
+  }
+  const cx=x+(c+.5)*z,cy=y+(r+.5)*z;
+  box(cx-4,cy-4,8,8,gold,1,4);
+  region(x,y,d,d,(a,b)=>change({r:div(b,z),c:div(a,z)}));
+}
+function drawCopyC(t) {
+  const {c,r,R,C,g0,s0,G,S,si,f,sl,st,sw,C0}=t;
+  title(142,'C · 显存中的 128 × 128',violet);
+  ownership(t,28,61,228,false,violet);
+  label(142,308,`warp ${sw} · i = ${si}`,violet);
+  arrow(268,174,302,174,violet);
+  title(563,'放大一行 · 32 个 lane 各搬 4 个 float',blue,486);
+  label(564,60,`全局行 ${R}    列 ${t.x}～${t.x+127}    跨行 +4096`,muted);
+  for(let l=0;l<32;l++) {
+    const x=316+l*15.5;
+    box(x,79,14,38,l===sl?gold:blue,l===sl?1:.35,2);
+    if(l%4===0||l===31) label(x+7,130,l,muted,11,500);
+    region(x,79,15.5,38,()=>change({c:l*4+f}));
+  }
+  const src=323+sl*15.5;
+  arrow(src,144,src,169,gold);
+  label(564,187,`线程 ${st}  ·  lane ${sl}  ·  一个 int4 = 16 字节`,gold,15,650);
+  for(let j=0;j<4;j++) {
+    const x=316+j*124,hl=j===f;
+    box(x,208,118,76,hl?gold:violet,hl?.19:.11,6);
+    if(hl) outline(x,208,118,76,gold,1.5);
+    label(x+59,223,`C[${G-f+j}]`,hl?gold:violet,13,600,116);
+    label(x+59,245,`↓  ${cValue(R,C-f+j)}`,white,14,600);
+    label(x+59,268,`smem[${S-f+j}]`,hl?gold:blue,13,600,114);
+    region(x,208,118,76,()=>change({c:c-f+j}));
+  }
+  label(564,308,`共享行 ${r}    列 ${c-f}～${c-f+3}    跨行 +128`,muted);
+  band(`线程 ${st} 拷贝 C${rc(R,C)} = ${C0} → 共享 float 下标 ${S}`,gold,
+       `源 ${g0} + ${si} × 4096 + ${sl} × 4 + ${f}      目标 ${s0} + ${si} × 128 + ${sl} × 4 + ${f}`);
+}
+function drawFragment(t) {
+  const {i,j,r,c,S,sw,w,st,origin,init}=t;
+  title(150,'写入共享内存 · 8 条横带',violet);
+  title(690,'读取共享内存 · 4 × 2 区域',mint);
+  ownership(t,30,58,240,false,violet);
+  ownership(t,570,58,240,true,mint);
+  label(150,313,`线程 ${st} · warp ${sw}`,violet);
+  label(690,313,`warp ${w} · c${rc(i,j)}`,mint);
+  label(420,78,'共享位置保持不动',muted);
+  label(420,108,rc(r,c),gold,24,650);
+  arrow(285,144,550,144,gold);
+  label(420,170,`float 下标 ${S}`,gold,16,650);
+  label(420,206,'__syncthreads()',blue,16,600);
+  label(420,229,'全块写完 C 才能跨 warp 读',muted,13);
+  label(420,265,`片段内 ${rc(r%16,c%16)}`,white,16,650);
+  band(`c${rc(i,j)} 的起点 ${origin} + ${r%16} × 128 + ${c%16} = ${S}`,mint,
+    `装入片段后乘 β / α，目标的初值约为 ${fmt(init)}。接下来同一块共享内存可以用来存 A、B。`);
+}
+
+function drawSplit(t) {
+  const {r,c,R,C,A,B,k0,s}=t;
+  title(140,'A · 128 行 × 64 项',mint);
+  title(700,'B · 64 项 × 128 列',orange);
+  title(420,'共享内存 · 256 行',blue);
+  label(140,56,`向右取 p = ${k0}～${k0+63}`,muted);
+  label(700,56,`向下取 p = ${k0}～${k0+63}`,muted);
+  for(let n=0;n<4;n++) {
+    const y=79+n*46,x=598+n*51;
+    box(38,y,204,43,mint,n===A.warp?.4:.13,4);
+    label(140,y+21,`w${n} · 行 ${n*32}～${n*32+31}`,A.warp===n?white:muted,14,600);
+    box(x,79,48,181,orange,n+4===B.warp?.4:.13,4);
+    label(x+24,146,'w'+(n+4),n+4===B.warp?white:muted,15,600);
+    label(x+24,171,n*32,muted,12);
+    label(x+24,191,'–'+(n*32+31),muted,12);
+    for(const [dy,obj,color] of [[0,A,mint],[119,B,orange]]) {
+      const sy=62+dy+n*28;
+      box(317,sy,165,26,color,obj.start===n*32?.44:.14,2);
+      box(482,sy,40,26,faint,.48,2);
+      label(399,sy+13,`${obj.kind} · w${n+(obj.B?4:0)}`,obj.start===n*32?white:muted,13,600);
+    }
+  }
+  const ay=79+(r+.5)*46/32,bx=598+(c+.5)*51/32;
+  box(38,ay-1,204,2,gold);box(bx-1,79,2,181,gold);
+  box(38+(s+.5)*204/64-4,ay-4,8,8,gold,1,4);
+  box(bx-4,79+(s+.5)*181/64-4,8,8,gold,1,4);
+  arrow(251,ay,309,62+(r+.5)*112/128,mint);
+  arrow(586,170,531,181+(c+.5)*112/128,orange);
+  box(317+(s+.5)*165/64-3,62+(r+.5)*112/128-3,6,6,gold,1,2);
+  box(317+(s+.5)*165/64-3,181+(c+.5)*112/128-3,6,6,gold,1,2);
+  label(420,307,'64 个有效 half  +  16 个空位',muted,13);
+  label(140,282,`A 的第 ${R} 行 → 共享行 ${r}`,mint,14,650);
+  label(700,282,`B 的第 ${C} 列 → 共享行 ${128+c}`,orange,14,650);
+  region(38,79,204,184,(u,v)=>change({r:div(v*128,184),p:k0+div(u*64,204),side:'A'}));
+  region(598,79,204,181,(u,v)=>change({c:div(u*128,204),p:k0+div(v*64,181),side:'B'}));
+  band(`A${rc(R,t.p)} × B${rc(t.p,C)}     →     shmem${rc(r,s)} × shmem${rc(128+c,s)}`,
+    gold,`线程 ${A.tid} 搬 A，线程 ${B.tid} 搬 B。B 的一列连续存放，这里横放到共享内存的一行。`);
+}
+function drawCopy(t) {
+  const {pick:o,p,piece,s,k0,side}=t;
+  const {B,round,tid,warp,lane,line,offset,global,shared,group,start,base}=o;
+  const color=B?orange:mint, word=B?'列':'行', d=p%8;
+  title(215,`warp ${warp} · 32 个 lane 分为 4 组`,color,380);
+  title(624,`线程 ${tid} · lane ${lane} 的 8 轮搬运`,gold,366);
+  label(225,57,`每格一个 int4，横向合成一整${word}的 64 项`,muted,13);
+  for(let j=0;j<8;j++) {
+    label(83+j*41,84,'+'+(8*j),j===piece?gold:muted,12,600);
+    for(let g=0;g<4;g++) {
+      const x=64+j*41,y=98+g*33, n=g*8+j;
+      box(x,y,38,30,n===lane?gold:color,n===lane?1:group===g?.36:.13,4);
+      label(x+19,y+15,n,n===lane?navy:white,15,650);
+      region(x,y,38,30,()=>change({[B?'c':'r']:start+round*4+g,p:k0+j*8+d}));
+    }
+  }
+  for(let g=0;g<4;g++) label(36,113+g*33,base+start+round*4+g,g===group?gold:muted,12,600,48);
+  label(225,250,`lane ${lane} ÷ 8 → 组 ${group}，余 ${piece} → +${piece*8} 个 half`,color,14,650,397);
+  label(225,273,`${side} 的${word}号 ${line} · p = ${p-d}～${p-d+7}`,white,14);
+  label(225,303,'显存起点   '+(global-d)+'     共享起点   '+(offset-d),muted,13,500,397);
+  label(450,57,'i',muted,13); label(562,57,`显存 ${side} · ${word}号 / p`,muted,13); label(732,57,'共享 · 行 / 列',muted,13);
+  for(let j=0;j<8;j++) {
+    const y=72+j*31,selected=round===j;
+    const u=start+group+j*4;
+    if(selected) box(431,y-1,385,28,gold,.14,5);
+    label(450,y+13,j,selected?gold:muted,14,600);
+    label(562,y+13,`${base+u} / ${p-d}～${p-d+7}`,selected?gold:color,14,550,151);
+    if(selected) arrow(644,y+13,668,y+13,gold);
+    else label(656,y+13,'→',faint,15);
+    label(737,y+13,`${u+(B?128:0)} / ${s-d}～${s-d+7}`,selected?gold:muted,14,550,127);
+    region(431,y-1,385,29,()=>selectRound(j));
+  }
+  const address=B?rc(p,line):rc(line,p);
+  band(`${side}${address} = ${o.value}    →    shmem${rc(shared,s)}     ·     int4 内偏移 ${d}`,gold,
+    `half 下标    ${global-d} + ${d} = ${global}    →    ${offset-d} + ${d} = ${offset}     ·     跨轮分别加 16384 和 320`);
+}
+function drawBank(t) {
+  const {pick:o,s,side}=t;
+  const {B,shared,offset}=o;
+  const color=B?orange:mint, g0=div(shared,8)*8;
+  title(218,'每行 64 个 half · 不留空',muted,374);
+  title(620,'每行 80 个 half · 留 16 个空位',color,380);
+  for(const [x,stride] of [[64,64],[467,80]]) {
+    label(x+174,56,`行跨度 ${stride*2} 字节 = ${stride/2} 个 32 位字`,muted,13);
+    for(let b=0;b<32;b++) if(b%4===0||b===31) label(x+b*10.4+5,83,b,muted,11,550);
+    for(let i=0;i<8;i++) {
+      const row=g0+i, y=99+i*23, first=div(row*stride,2)%32;
+      const hit=div(row*stride+s,2)%32, taken=div(s,8)*4;
+      label(x-25,y+10,row,row===shared?gold:muted,13,600);
+      for(let b=0;b<32;b++) {
+        const word=(b-first+32)%32, selected=row===shared&&word>=taken&&word<taken+4;
+        box(x+10.4*b,y,9.2,19,b===hit&&row===shared?gold:b===first?blue:selected?color:edge,
+            b===first||selected?1:row===shared?.92:.58,1.5);
+        if(b===first) outline(x+10.4*b-.5,y-.5,10,20,blue,1.6);
+        if(selected&&b===hit) outline(x+10.4*b-.5,y-.5,10,20,gold,2);
+        region(x+10.4*b,y,10.4,23,()=>change({[B?'c':'r']:row%128,p:t.k0+word*2+s%2}));
+      }
+    }
+    const first=div(shared*stride,2)%32;
+    label(x+165,302,`第 ${shared} 行 · 起始 bank ${first} → 目标 bank ${div(shared*stride+s,2)%32}`,stride===80?color:muted,14,600,358);
+  }
+  band(`${side} · shmem${rc(shared,s)}    floor(${offset} ÷ 2) % 32 = ${div(offset,2)%32}`,gold,
+       '蓝色标记行首，金色标记目标。一个 int4 覆盖四个 32 位字。两图都假设数组起点在 bank 0。');
+}
+
+function drawMma(t) {
+  const {i,j,w,ks,call,r,c,fi,fj,q,lo}=t;
+  title(209,`warp ${w} · 第 ${call+1} / 8 次 mma_sync`,mint,393);
+  title(633,`p = ${lo}～${lo+15}   ·   k_step = ${ks}`,blue,360);
+  const x=182, y=138, dx=120, dy=76;
+  for(let col=0;col<4;col++) {
+    const u=x+col*dx,begin=128+(w%2)*64+col*16;
+    const ready=i===1||col<=j;
+    box(u,58,111,49,orange,ready?.27:.08,6);
+    if(col===j) outline(u,58,111,49,orange,1.8);
+    label(u+56,73,`b[${col}]`,ready?orange:muted,15,650);
+    label(u+56,94,rc(begin,ks*16),ready?white:muted,13);
+    if(col===j) arrow(u+56,110,u+56,y+i*dy-4,orange);
+  }
+  for(let row=0;row<2;row++) {
+    const v=y+row*dy, begin=div(w,2)*32+row*16;
+    box(26,v,125,65,mint,row<=i?.27:.08,6);
+    if(row===i) outline(26,v,125,65,mint,1.8);
+    label(88,v+21,`a[${row}]`,row<=i?mint:muted,16,650);
+    label(88,v+45,rc(begin,ks*16),white,14);
+    if(row===i) arrow(154,v+32,x+j*dx-4,v+32,mint);
+    for(let col=0;col<4;col++) {
+      const u=x+col*dx,n=row*4+col, current=n===call;
+      box(u,v,111,65,current?gold:violet,current?.21:n<call?.25:.08,6);
+      if(current) outline(u,v,111,65,gold,2);
+      label(u+56,v+20,'c'+rc(row,col),current?gold:white,16,650);
+      label(u+56,v+46,current?'正在更新':n<call?'已加本段':'等本段',current?gold:muted,13);
+      region(u,v,111,65,()=>selectCall(n));
+    }
+  }
+  label(87,84,'A / B 下方是',muted,13);
+  label(87,103,'共享起点',muted,13);
+  label(742,83,i===0?'本次加载 B':'复用上排的 B',orange,15,650,149);
+  label(742,108,j===0?'本排加载 A':'沿用同一张 A',mint,14,600);
+  const left=681,top=149;
+  matrix(left,top,16,120,r%16,c%16,violet,(u,v)=>change({r:fi+u,c:fj+v}));
+  label(741,292,`表内 ${rc(r%16,c%16)}`,gold,14,600);
+  label(418,306,`每张 a 配四张 b，每张 b 用两次。一次乘加更新 16 × 16 个位置。`,muted,13);
+  band(`c${rc(i,j)} ← a[${i}] × b[${j}] + c${rc(i,j)}   ·   当前格本段增加 ${t.inc}`,gold,
+       `其中 q = ${q} 的一项是 shmem${rc(r,t.s)} × shmem${rc(128+c,t.s)} = ${t.A.value} × ${t.B.value}`);
+}
+function drawSum(t) {
+  const {R,C,lo,q,tk,ks,init,before,inc,after,batch}=t;
+  title(215,`段 ${tk+ks+1} / 256   ·   批 ${batch+1} / 64`,blue,395);
+  title(618,`D${rc(R,C)} · 本段的 16 对输入`,gold,378);
+  ['p','A 行','B 列','乘积'].forEach((s,i)=>label(49,65+i*34,s,[muted,mint,orange,violet][i],14,650));
+  for(let k=0;k<16;k++) {
+    const j=lo+k,x=84+k*46,a=aValue(R,j),b=bValue(j,C);
+    if(k===q) outline(x-2,49,46,135,gold,1.6);
+    [j,a,b,a*b].forEach((value,n)=>{
+      const fill=[blue,mint,orange,violet][n];
+      box(x,51+n*34,42,29,fill,k===q?.28:.10,3);
+      label(x+21,66+n*34,value,k===q?gold:fill,14,600,40);
+    });
+    region(x,49,46,135,()=>change({p:j}));
+  }
+  label(421,202,`一格内的 16 项合计 ${inc}。每次调用共有 256 格一起更新。`,muted,13);
+  const boxes=[['前面各段 + 初值',before,violet],['这一段的贡献',inc,mint],['新的部分和',after,gold]];
+  boxes.forEach(([name,value,color],i)=>{
+    const x=36+i*272;
+    box(x,222,223,86,color,.10,8);
+    label(x+111,244,name,muted,14);
+    label(x+111,278,fmt(value),color,22,650,208);
+  });
+  label(284,265,'+',white,24,650);arrow(541,265,568,265,gold);
+  band(`初值 ${fmt(init)}，已计入 ${lo+16} / 4096 项   ·   tile_k = ${tk}，k_step = ${ks}`,gold,
+    ks===3?(batch===63?'最后一批读完，等全块再把共享内存切换回 float。':'本批结束。L566 等全块读完旧数据，再把下一批写到相同的共享行。'):'本批还有下一步。a、b 将读取新的 16 项，累加器 c 保留刚算出的部分和。');
+}
+function drawWrite(t) {
+  const {r,c,w,i,j,sw,st,sl,C,R,full,init,D,vector,G,S,f}=t;
+  title(142,`warp ${w} · 写入整张片段`,mint);
+  title(420,'共享内存 · 等待所有写入',violet);
+  title(698,`warp ${sw} · 搬回显存`,blue);
+  box(29,67,226,213,mint,.08,8);
+  label(142,94,'c'+rc(i,j)+'  ·  '+rc(r%16,c%16),mint,15,650);
+  label(142,135,`${fmt(full+init)} × ${alpha()}`,white,17,600,212);
+  label(142,176,fmt(D),gold,26,700,211);
+  label(142,222,'store_matrix_sync',mint,15,600);
+  label(142,249,`起点 ${t.origin} · 跨行 128`,muted,13);
+  arrow(261,174,293,174,mint);
+  ownership(t,305,59,230,false,violet);
+  arrow(547,174,578,174,blue);
+  label(420,307,`L598   ·   float 下标 ${S}`,violet,14,600);
+  label(697,72,`线程 ${st} · lane ${sl} · i = ${t.si}`,blue,14,600);
+  for(let n=0;n<4;n++) {
+    const y=99+46*n;
+    box(588,y,220,40,n===f?gold:blue,n===f?.21:.11,5);
+    label(650,y+20,`D[${G-f+n}]`,n===f?gold:muted,14,500,120);
+    label(756,y+20,fmt(vector[n]),n===f?gold:white,15,650,94);
+    region(588,y,220,40,()=>change({c:c-f+n}));
+  }
+  label(697,305,`D${rc(R,C)} = ${fmt(D)}`,gold,15,650);
+  band(`共享 ${rc(r,c)} → D[${G}]      ${alpha()} × ${full} + ${beta()} × ${t.C0} = ${fmt(D)}`,gold,
+    `L619 等所有 warp 完成对 D 的读取。${t.pos+6<1024?'按 T400 的 6 个块计算，该块下一轮处理位置 '+(t.pos+6)+'。':'按 T400 的 6 个块计算，该块下一轮到达边界并退出。'}`);
+}
+// 放大第 488 行的一次 16 字节复制和第 556 行的一次 WMMA。
+function drawPacket(t) {
+  const {pick:o,side,p,s}=t, {B,tid,line,shared,global,offset,round}=o;
+  const color=B?orange:mint, pos=p%8, start=p-pos, d=s-pos, src=global-pos, dst=offset-pos;
+  title(213,'显存 · 一个 int4 的八个 half',color,390);
+  title(623,'共享内存 · 保持相同的位序',blue,390);
+  label(420,57,`线程 ${tid}   ·   i = ${round}   ·   *lane_ptr   →   shmem[${shared}][${d}～${d+7}]`,gold,15,650);
+  for(const [x,name] of [[46,'p'],[159,'源 half 下标'],[284,'值'],[420,'字节'],[553,'值'],[666,'目标 half 下标'],[784,'bank']])
+    label(x,86,name,muted,13,550);
+  for(let k=0;k<8;k++) {
+    const y=99+27*k,selected=pos===k, val=B?bValue(start+k,line):aValue(line,start+k);
+    if(selected) box(18,y,804,25,gold,.14,4);
+    for(const [x,w] of [[251,66],[520,66]]) {
+      box(x,y+1,w,23,selected?gold:color,selected?.9:.19,3);
+      label(x+w/2,y+13,val,selected?navy:white,14,650);
+    }
+    label(46,y+13,start+k,selected?gold:muted,13,600);
+    label(159,y+13,`${side}[${src+k}]`,selected?gold:color,14,600);
+    label(666,y+13,`shmem[${dst+k}]`,selected?gold:blue,14,600);
+    label(784,y+13,div(dst+k,2)%32,selected?gold:muted,13,600);
+    segment(326,y+13,381,y+13,color,1,.6);
+    segment(460,y+13,510,y+13,color,1,.6);
+    segment(502,y+8,510,y+13,color,1.5);
+    segment(502,y+18,510,y+13,color,1.5);
+    if(phase<1) box(326+phase*175,y+8,10,10,selected?gold:color,1,4);
+    label(420,y+13,`${2*k}–${2*k+1}`,selected?gold:muted,13,500);
+    region(18,y,804,27,()=>change({p:start+k}));
+  }
+  band(`${side}${B?rc(p,line):rc(line,p)} = ${o.value}   →   shmem${rc(shared,s)}   ·   组内字节 ${2*pos}、${2*pos+1}`,gold,
+       `一次赋值搬完八项。相对各自基址的起始字节偏移为 ${src*2} 和 ${dst*2}。右列显示相对 bank 编号。`);
+}
+function drawProduct(t) {
+  const {r,c,R,C,i,j,w,q,lo,fi,fj,ks,s,inc,before,after,A,B}=t;
+  const size=12.5, left=36, mid=317, right=598, top=74, a=r%16, b=c%16;
+  title(136,`a[${i}] · A 第 ${R} 行`,mint);
+  title(417,`b[${j}] · B 第 ${C} 列`,orange);
+  title(698,`c${rc(i,j)} · 表内 ${rc(a,b)}`,violet);
+  label(136,50,`共享起点 ${rc(fi,16*ks)}`,muted,13);
+  label(417,50,`共享起点 ${rc(128+fj,16*ks)}`,muted,13);
+  label(698,50,`warp ${w} 更新 256 格`,muted,13);
+  for(let n=0;n<16;n++) for(let m=0;m<16;m++) {
+    const y=top+size*n;
+    for(const [x,selected,strong,tint] of [
+      [left,n===a,n===a&&m===q,mint],
+      [mid,m===b,m===b&&n===q,orange],
+      [right,n===a||m===b,n===a&&m===b,violet]]) {
+      box(x+size*m,y,size-1.25,size-1.25,strong?gold:tint,strong?1:selected?.62:.13,1);
+      if(strong) outline(x+size*m-1,y-1,size+.75,size+.75,gold,1.5);
+    }
+  }
+  for(const [x,row,col] of [[left,a,q],[mid,q,b],[right,a,b]]) {
+    label(x-13,top+(row+.5)*size,row,gold,13,600);
+    label(x+(col+.5)*size,top-9,col,gold,12,600);
+  }
+  label(270,174,'×',white,26,500);
+  arrow(525,174,568,174,violet);
+  label(136,293,`线程 ${A.tid} → ${rc(r,s)} = ${A.value}`,mint,14,600,260);
+  label(417,293,`线程 ${B.tid} → ${rc(128+c,s)} = ${B.value}`,orange,14,600,260);
+  label(698,293,`旧和 + 本段 ${inc} → ${fmt(after)}`,violet,14,600,266);
+  region(left,top,200,200,(u,v)=>change({r:fi+div(v,size),p:lo+div(u,size)}));
+  region(mid,top,200,200,(u,v)=>change({c:fj+div(u,size),p:lo+div(v,size)}));
+  region(right,top,200,200,(u,v)=>change({r:fi+div(v,size),c:fj+div(u,size)}));
+  band(`q = ${q}   ·   A${rc(R,t.p)} × B${rc(t.p,C)} = (${A.value}) × (${B.value}) = ${A.value*B.value}`,gold,
+    `金色是一对输入，整行和整列做点积。旧和 ${fmt(before)} 加上这一段的 16 项，才得到 ${fmt(after)}。`);
+}
+
+const plots=[drawTile,drawCopyC,drawFragment,drawSplit,drawCopy,drawBank,drawMma,drawSum,drawWrite];
+let current=trace();
+function render() {
+  const dpr=Math.min(devicePixelRatio||1,3);
+  const width=Math.max(1,Math.round(ink.clientWidth*dpr)), height=Math.max(1,Math.round(ink.clientHeight*dpr));
+  for(const canvas of [ink,gpu]) {
+    if(canvas.width!==width||canvas.height!==height) {canvas.width=width;canvas.height=height;}
+  }
+  ctx.setTransform(width/W,0,0,height/H,0,0);
+  ctx.clearRect(0,0,W,H);
+  hits.length=0;
+  instances=[];
+  if(focusData&&step===4) drawPacket(current);
+  else if(focusData&&step===6) drawProduct(current);
+  else plots[step](current);
+  if(gl) {
+    gl.viewport(0,0,width,height);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(instances),gl.DYNAMIC_DRAW);
+    gl.drawArraysInstanced(gl.TRIANGLES,0,6,instances.length/10);
+  }
+}
+function motion() {
+  cancelAnimationFrame(animation);
+  const now=performance.now(),duration=matchMedia('(prefers-reduced-motion: reduce)').matches?0:730/Number($('speed').value);
+  function update(time) {
+    phase=duration?Math.min(1,(time-now)/duration):1;
+    render();
+    if(phase<1) animation=requestAnimationFrame(update);
+  }
+  update(now);
+}
+
+// 右侧解释和源码都使用当前坐标。展开后保留整数除法、指针单位和屏障两侧的读写。
+function lesson(t) {
+  const {pos,by,bx,y,x,r,c,R,C,G,S,sw,sl,st,si,f,g0,s0,w,i,j,fi,fj,origin,call,p,
+    batch,tk,s,ks,q,piece,lo,k0,A,B,pick:o,side,C0,init,inc,before,after,full,D}=t;
+  const {warp,lane,group,round,tid,start,base,line,shared,global,offset,initial}=o;
+  const kind=o.B?'列':'行', color=o.B?'b':'a', a0=fi, b0=128+fj;
+  const address=o.B?rc(p,C):rc(R,p), v=p%8;
+  const frag='c'+rc(i,j), dotExpr=`A${rc(R,p)} × B${rc(p,C)}`;
+  const startG=(base+start)*4096, startS=start+(o.B?128:0);
+  const handoff=sw===w?'恰好是同一个 warp，片段里由哪个 lane 持有仍取决于实现。':'读写双方属于不同 warp，需要整个线程块同步。';
+  switch(step) {
+    case 0: return {
+      hint:'点三张表，依次换大块、小表、元素',
+      code:[310,319,320,324],hot:[319,320],
+      tags:'M N M_TILES N_TILES BLOCK_ROW_TILES BLOCK_COL_TILES THREADS_PER_BLOCK SHMEM_SZ',
+      summary:`<h3>先把三种单位对齐</h3>
+        <p>一行排 32 个大块。位置 <b>${pos}</b> 在大块第 ${by} 行、第 ${bx} 列。每边又各排 8 张 16 × 16 的小表。</p>
+        ${formula(`block_tile_i = ${by} × 8 = ${by*8}`,`block_tile_j = ${bx} × 8 = ${bx*8}`,val(`首元素 ${rc(by*8*16,bx*8*16)}`))}
+        <p>两个变量记录左上角那张小表在全局的位置。乘 16 才换成元素坐标。再加块内 ${rc(r,c)}，就找到 <b>D${rc(R,C)}</b>。</p>`,
+      heading:'为什么乘 8？位置 0 和 6 有什么区别？',
+      more:`<h3>沿着原公式做一次整数除法</h3>
+        <p>${ref(319)} ${pos} × BLOCK_ROW_TILES = ${pos*8}。除以 N_TILES = 256，商 ${by} 是大块行号，乘 8 得到小块行号 ${by*8}。余数 ${bx*8} 已经是小块列号。向下 ${by} × 128 和 ${by*8} × 16 都到达行 ${y}。向右同理。</p>
+        <p>位置 0 和 6 都在第 0 排，左上角分别是 [0][0]、[0][768]。位置 33 在第 1 排、第 1 列，左上角是 [128][128]。大块数 32 × 32、小块数 256 × 256、线程数 256 属于三种计数。</p>
+        <h3>一组线程为什么能算这么多块？</h3>
+        <p>${ref(897)} 启动的块数取设备 SM 数，T400 的例子中为 6。${ref(310)} 每次加 gridDim.x，线程块 ${pos%6} 第 ${div(pos,6)+1} 轮处理位置 ${pos}。线程块编号和 SM 编号没有固定绑定。一个线程块里的 8 个 warp 合作算完本轮区域，再找下一个位置。</p>`
+    };
+    case 1: return {
+      hint:'点横带换行，点蓝条换 lane，点下方四格选 float',
+      code:[292,337,338,343,347,356,357,361],hot:[356,357],
+      tags:'WARP_SIZE M N K GLOBAL_MEM_STRIDE SHMEM_STRIDE #pragma_unroll',
+      summary:`<h3>先定位 warp，再定位线程</h3>
+        <p>warp ${sw} 从本块第 ${sw*16} 行开始。8 个 warp 各搬 16 行，都从大块左边界出发。</p>
+        ${formula(`行 = (${by*8} + ${sw}) × 16 = ${y+sw*16}`,`列 = ${bx*8} × 16 = ${x}`,`gmem_idx = ${g0}`)}
+        <p>第 ${si+1} 轮的 lane ${sl} 搬一组 4 个 float。目标在组内偏移 ${f}。两端的跨度不同。</p>
+        ${formula(val(`C[${G-f}～${G-f+3}]`,'c'),val(`↓ 线程 ${st} · 16 字节`),val(`共享 [${S-f}～${S-f+3}]`,'a'))}`,
+      heading:'gmem_idx 为什么要加 warpId？int4 会改掉浮点值吗？',
+      more:`<p>${ref(337)} <code>block_tile_i</code> 和 <code>warpId</code> 在这里都以 16 行为一步，可以相加后再乘 M。前者选大块第一行，后者选本 warp 的横带。列方向共用同一个起点。<code>gmem_idx</code> 计的是 float 下标，接着对 C 取地址才得到指针。</p>
+        ${formula(`显存    ${g0} + ${si} × 4096 + ${sl} × 4 + ${f} = ${G}`,`共享    ${s0} + ${si} × 128  + ${sl} × 4 + ${f} = ${S}`)}
+        <p>${ref(347)} <code>copy_t</code> 是 int4 的别名。先按 float* 跳到一行，再转换成每步 16 字节的指针。复制保留位模式，4 个 float 的原始位放入同一组就能搬走。A、B 的 half 只有 2 字节，同样大小的 int4 能搬 8 个。</p>
+        <p>一轮 32 × 4 = 128 列，16 轮覆盖 16 行。8 个 warp 合计搬 16384 个 float。各 warp 的进度可以不同，${ref(361)} 等整个块写完 C，才允许下一步按矩形读取。</p>`
+    };
+    case 2:return {
+      hint:'点任一图，比较同一位置的两个 warp 编号',
+      code:[284,285,292,376,389,393,398,408,413],hot:[389,393],
+      tags:'WARP_COL_TILES WARP_ROW_TILES BLOCK_COL_WARPS BLOCK_ROW_WARPS SHMEM_STRIDE SHMEM_OFFSET C_LAYOUT',
+      summary:`<h3>坐标固定，换一种分工</h3>
+        <p>线程 ${st}（warp ${sw}）写入的格子，交给 <b>warp ${w}</b> 的 ${frag} 读取。${handoff}</p>
+        ${formula(`warp = ⌊${r}/32⌋ × 2 + ⌊${c}/64⌋ = ${w}`,`${frag} 起点 ${rc(fi,fj)}`,val(`${origin} + ${r%16} × 128 + ${c%16} = ${S}`))}
+        <p>每张表由整个 warp 合作装入。C 中的 ${C0} 乘 β / α，片段里先存 <b>${fmt(init)}</b>。本轮大块只做一次初始化。</p>`,
+      heading:'两个指针怎么对到同一格？x[t] 到底有几个元素？',
+      more:`<p>${ref(292)} 搬运用的 <code>shmem_warp_stream_ptr</code> 从 [${sw*16}][0] 开始，<code>stream</code> 在这里指按行传输。${ref(284)} 计算用的 <code>shmem_warp_tile_ptr</code> 从 ${rc(div(w,2)*32,w%2*64)} 开始。它们都指向同一块共享内存，计算用的矩形是 32 行 × 64 列。</p>
+        ${formula(`搬运 (${sw} × 16 + ${si}) × 128 + ${sl} × 4 + ${f} = ${S}`,
+          `计算 (${fi} + ${r%16}) × 128 + ${fj} + ${c%16} = ${S}`)}
+        <p>${ref(376)} <code>c[2][4]</code> 中的 i、j 选小表，在表内还要指定 ${rc(r%16,c%16)} 才是目标格。各线程持有自己的局部片段，跨 warp 使用同名变量也互不覆盖。T400 的标号实验中，每个线程每张累加器表有 8 个 float，共 64 个。A、B 输入片段在这次编译里各有 16 个 half，不能套用 256 / 32 猜测每种片段。</p>
+        <p>${ref(393)} 用片段形状、首地址和跨度约定读取方式。${ref(398)} 等所有 warp 把 C 读入本地片段，才能让 A、B 复用这段存储。${ref(413)} 对每个线程自己持有的元素执行相同缩放，根本不用查哪个 lane 的 x[t] 对应哪一格。简版对照 ${ref(735)}。</p>`
+    };
+    case 3:return {
+      hint:'点 A 选行，点 B 选列，位置同时决定 p',
+      code:[264,275,430,431,440,447,448,449],hot:[430,431],
+      tags:'K_GLOBAL CHUNK_K K_TILES WARPS_PER_BLOCK BLOCK_COL_TILES M N SKEW_HALF SHMEM_SZ',
+      summary:`<h3>输出坐标不动，沿 K 移动</h3>
+        <p>当前点积需要 ${val('A 的第 '+R+' 行','a')} 和 ${val('B 的第 '+C+' 列','b')}。A 按行存，B 按列存。p 加 1 时两者的地址都前进一个 half。</p>
+        ${formula(val(`A[${R} × 4096 + ${p}] = ${A.value}`,'a'),val(`B[${C} × 4096 + ${p}] = ${B.value}`,'b'))}
+        <p>本批从 p = ${k0} 开始。warp ${A.warp} 搬 A 的 32 行，warp ${B.warp} 搬 B 的 32 列。B 越过 A 的 128 行，再取共享行 <b>128 + ${c} = ${128+c}</b>。</p>`,
+      heading:'B 的列为什么变成一行？64 KiB 够放三张表吗？',
+      more:`<p>${ref(430)} warp 0～3 负责 A，4～7 负责 B。<code>warpId % 4</code> 得到本组负责的 32 行或列的编号。对于目标，A 的 <code>warp_ptr</code> 从全局行 ${y+A.start} 开始，B 从列 ${x+B.start} 开始。B[p][列] 的显存下标是 列 × 4096 + p，这一列本来就连续，复制时直接横放。读片段时用 col_major 解释。</p>
+        <p>${ref(440)} tile_k = ${tk}，以 16 为单位。当前搬 p = ${k0}～${k0+63}，换到共享内存后只用列 0～63。整批 A、B 有效数据 2 × 128 × 64 × 2 = 32768 字节，加行尾留空的 8192 字节，共 40 KiB。</p>
+        <p>${ref(867)} C、A/B、D 分时复用同一片共享内存，三阶段分别占 64、40、64 KiB，取最大值。${ref(893)} 申请提高动态共享内存上限，${ref(897)} 启动第三项才给每个线程块分配实际字节数。线程块退出后由系统回收。</p>`
+    };
+
+    case 4:return {
+      hint:'点左图选 lane，点右表固定线程换轮次',
+      code:[462,463,469,480,488,494,495,499],hot:[462,463,488],
+      tags:'CHUNK_K K K_GLOBAL CHUNK_LINE_BYTES WARP_COPY_BYTES CHUNK_COPY_LINES_PER_WARP CHUNK_COPY_LINE_LANES',
+      summary:`<h3>${side} · 线程 ${tid} 怎样走到目标？</h3>
+        <p>${ref(462)} 只算地址。lane ${lane} 选第 ${group} 组，组内第 ${piece} 个 int4。指针转型前按 half 计，转型后走一步跨 8 个 half。</p>
+        ${formula(`${lane} / 8 = ${group}，${lane} % 8 = ${piece}`,`起点 = ${startG} + ${tk} × 16`,` + ${group} × 4096 + ${piece} × 8 = ${initial}`)}
+        <p>${ref(488)} 到 i = ${round}，<code>*lane_ptr</code> 读一组 16 字节，取组内偏移 ${v} 找到 <b>${side}${address}</b>。</p>
+        ${formula(val(`${initial} + ${round} × 4 × 4096 + ${v} = ${global}`,color),val(`shmem${rc(shared,s)} → 下标 ${offset}`))}`,
+      heading:'逐项拆开 lane_ptr、强制转换、复制和下一轮的地址',
+      more:`<h3>1　先按 half 指针找到连续数据的开头</h3>
+        <p>${ref(430)} <code>warp_ptr</code> 指向 ${side} 的第 ${base+start} ${kind}起点。${ref(462)} 本批加 <code>tile_k × K</code> = ${k0} 项，再按 <code>laneId / 8</code> 跳 ${group} 条。接着才转 int4*，用 <code>laneId % 8</code> 选该条里的 8 个 half。声明指针时的星号是类型的一部分。</p>
+        <h3>2　目标行和源一起向前走</h3>
+        <p>${ref(469)} 初始共享行 ${startS} + ${group} = ${startS+group}。${ref(480)} 每个 warp 的 32 条分 8 轮搬，每轮 4 条。当前 i = ${round}，源是第 ${line} ${kind}，目标在共享行 ${shared}。左、右两边现在都是 int4 指针，赋值才复制这一组原始位。</p>
+        ${formula(`显存 half 下标 ${line} × 4096 + ${p-v} = ${global-v}，最后一个是 ${global-v+7}`,
+          `共享 half 下标 ${shared} × 80 + ${s-v} = ${offset-v}，最后一个是 ${offset-v+7}`)}
+        <h3>3　为什么跳 4，为什么先转回 half*？</h3>
+        <p>${ref(494)} 每轮 4 组 lane 已经各搬一条，下一轮直接跳过这 4 条。原指针按 int4 计，必须先回到 half* 再加 4 × 4096，否则偏移会放大 8 倍。共享内存只加 4 个行号，实际相隔 4 × 80 个 half。最后一次更新后循环结束，不会继续解引用。</p>
+        <p>用「线程 17」预设复习。大块 33 的 A 从 [130][8] 开始，i = 4 到 [146][8]，同一行的线程 16 搬 [146][0～7]。切换到 B 时，跟随的是同一个乘积的另一半。${ref(499)} 等整个线程块写完 A 和 B，下一步所有 warp 都可以读取。</p>`
+    };
+    case 5:return {
+      hint:'点任一行的色格，换行并选中一个 32 位字',
+      code:[172,175,218,264,488,524,542],hot:[218,264],
+      tags:'SKEW_HALF CHUNK_K K CHUNK_LINE_BYTES CHUNK_COPY_LINE_LANES',
+      summary:`<h3>先换成 32 位字，再对 32 取余</h3>
+        <p>一个 half 占 2 字节，相邻的两个 half 合成一个 4 字节的字。图中每个格子表示该行内映射到某个 bank 的一个字。</p>
+        ${formula(`half 下标 = ${shared} × 80 + ${s} = ${offset}`,`32 位字下标 = ⌊${offset} / 2⌋ = ${div(offset,2)}`,val(`bank = ${div(offset,2)} % 32 = ${div(offset,2)%32}`))}
+        <p>行跨度从 32 个字变成 40 个字，相邻行首从同一位置变成错开 8 个 bank。图中行号按共享内存计。</p>`,
+      heading:'同一个 bank 就会冲突吗？为什么填充 16 个 half？',
+      more:`<p>${ref(211)} 以相对 bank 0 为数组起点，half 下标 0、1 对应 bank 0，2、3 对应 bank 1。到第 64 号下标回到 bank 0。第 0 行从 bank 0 开始，第 1 行加 80 个 half 后从 bank 8 开始，后面依次是 16、24、0。</p>
+        <p>${ref(218)} 多留 16 个 half 等于加 32 字节，步长 160 字节仍是 32 的倍数，满足本例片段首地址的对齐要求。${ref(524)} 与 ${ref(542)} 的载入步长要写 80。填充区不从显存拷贝，点积也不会乘它。</p>
+        <p>bank 是共享内存的分组编号，一个 bank 可以容纳很多字。判断冲突需要看同一条 warp 访存指令里各个事务的请求。多个线程读同一个字可广播。不同指令先后访问 bank 0 本身不能证明发生冲突。WMMA 的 lane 映射由实现决定，这张地址图不能充当实测冲突率。</p>`
+    };
+    case 6:return {
+      hint:'点任意 c[i][j] 换乘加，点右侧小表换元素',
+      code:[508,512,513,516,520,521,524,527,531,538,539,542,543,556],hot:[i===0?542:543,556],
+      tags:'M N K WARP_COL_TILES WARP_ROW_TILES CHUNK_K SKEW_HALF',
+      summary:`<h3>第 ${call+1} 次，i = ${i}，j = ${j}</h3>
+        <p>${j===0?'本排第一次使用 A，先装入 a['+i+']。':'沿用本排的 a['+i+']。'}${i===0?'进入 if，装入 b['+j+']。':'跳过 if，b['+j+'] 已在上排载入。'}第 543 行结束 if，<b>两排都会执行乘加</b>。</p>
+        ${formula(val(`a[${i}] 起点 ${rc(a0,ks*16)}`,'a'),val(`b[${j}] 起点 ${rc(b0,ks*16)}`,'b'),`各取 16 × 16，跨度 80`)}
+        <p>warp ${w} 的 32 个线程共同执行一次 WMMA。对 ${frag} 中的 ${rc(r%16,c%16)}，本段旧和 ${fmt(before)} 加 ${inc}，得到 <b>${fmt(after)}</b>。</p>`,
+      heading:'六次加载怎样支撑八次乘加？是按行算，还是整张表一起算？',
+      more:`<p>${ref(512)} 每步有两张 A 片段、四张 B 片段。${ref(524)} 每次换 i 装一张 A。${ref(531)} 只在 i = 0 时，每换 j 装一张 B。i = 1 仍在同一个 k_step 中，四张 B 已经在 warp 的局部片段中。下一步才会换一组全新的 A、B。</p>
+        ${formula(`A 行号 = ⌊${w}/2⌋ × 32 + ${i} × 16 = ${a0}，共享列 = ${ks} × 16`,
+          `B 行号 = 128 + (${w} % 2) × 64 + ${j} × 16 = ${b0}，共享列 = ${ks} × 16`)}
+        <p>每张 a[i] 配四张 b[j]，每张 b[j] 配上下两张 a[i]。另有跨 warp 复用。左右两个 warp 从共享内存读取相同的 A，纵向四个 warp 读取相同的 B，片段由各自的线程持有。</p>
+        <p>${ref(556)} 第 4 个参数是旧和，第 1 个参数接收新和。一次调用表示整张 16 × 16 的乘加，每个输出位置累加 16 对输入。数学上可以单独看一行点乘一列，源码里整个 warp 都参与。WMMA 调用次数与物理指令条数分开看，见 ${ref(750)}。</p>
+        <p>本次目标的 q = ${q} 这一项用 ${dotExpr}，由线程 ${A.tid}、${B.tid} 搬到共享内存 ${rc(r,s)} 和 ${rc(128+c,s)}。谁搬数据和谁持有输出没有固定对应关系。</p>`
+    };
+
+    case 7:return {
+      hint:'点任一竖列选择本段的 q，下面可切换批次和 k_step',
+      code:[376,413,440,499,508,556,566],hot:[556,566],
+      tags:'K K_TILES K_GLOBAL CHUNK_K WARP_ROW_TILES WARP_COL_TILES',
+      summary:`<h3>一个输出沿 K 方向更新 256 次</h3>
+        <p>tile_k 按 16 项计数，每次加 4 换批。k_step 在批内选 16 项，q 选目标乘积。黄色这一列只占本次乘加的一项。</p>
+        ${formula(`p = (${tk} + ${ks}) × 16 + ${q} = ${p}`,val(`${dotExpr}`),`= (${A.value}) × (${B.value}) = ${A.value*B.value}`)}
+        <p>本批的 ${ks+1} / 4 步累加这一整段。旧和包括最初的 βC / α 和前 ${lo} 项。${ks===3?'下一次写共享内存前，要等全块读完这一批。':'本批其他步骤只读不同的列，暂时无需覆盖 A、B。'}</p>`,
+      heading:'什么时候覆盖共享内存？为什么每个位置是 256 次，warp 却做 2048 次？',
+      more:`<p>${ref(440)} 每批搬 64 项，${ref(508)} 分四步消耗。一次 ${ref(556)} 更新一张 16 × 16 的表。一个输出在每步只属于其中一张表，所以一共更新 64 × 4 = 256 次。每个 warp 有 8 张表，一共执行 64 × 4 × 8 = 2048 次源代码级别的 WMMA 乘加。</p>
+        <p>${ref(499)} 等所有 warp 把新输入写好。${ref(566)} 等全部 warp 用完旧输入，才可换批。若快 warp 提前写下一批，慢 warp 可能在上一批读到新的值。最后一批结束同样要等，因为共享内存要切到 D 的写入。</p>
+        ${formula(`p = 5   → shmem[${r}][5] = ${aValue(R,5)}，shmem[${128+c}][5] = ${bValue(5,C)}`,
+          `p = 69  → shmem[${r}][5] = ${aValue(R,69)}，shmem[${128+c}][5] = ${bValue(69,C)}`)}
+        <p>${ref(376)} 累加器声明在两层 K 循环外。换批只会覆盖输入，部分和由 c 保留。上图逐列列出数学贡献，硬件内部的求和次序和舍入可以不同。</p>`
+    };
+    case 8:return {
+      hint:'点中间矩阵换坐标，点右侧四个结果换组内偏移',
+      code:[586,587,590,593,598,603,606,612,613,619],hot:[593,612,613],
+      tags:'C_LAYOUT SHMEM_STRIDE GLOBAL_MEM_STRIDE K WARP_SIZE WARPS_PER_BLOCK',
+      summary:`<h3>先算完所有段，再统一乘 α</h3>
+        <p>本页对整个 K 维求值。当前 p 只负责追踪某一项，移动它不会改变最终结果。</p>
+        ${formula(`初值 βC / α ≈ ${fmt(init)}`,`4096 项点积 = ${full}`,val(`D${rc(R,C)} = ${fmt(D)}`))}
+        <p>warp ${w} 用 ${frag} 写共享位置 ${rc(r,c)}。全块写完后，warp ${sw} 的线程 ${st} 取连续 4 个 float，把目标放进 <b>D[${G}]</b>。</p>`,
+      heading:'为什么不用自己查每个 x[t] 的坐标？最后两处屏障分别保护什么？',
+      more:`<p>${ref(300)} 源程序先把 β 除以 α。${ref(587)} 最后统一乘 α，数学上得到 αAB + βC。此处要求 α 非零，浮点实现的舍入也可能不同。简版在 ${ref(740)} 最后直接做线性组合。</p>
+        <p>${ref(593)} <code>store_matrix_sync</code> 用已知行主序将整张表写到共享内存，首元素下标 ${origin}，跨行 128。WMMA 自己处理局部 x[t] 与完整表之间的映射。${ref(598)} 所有 warp 等全块写好，才允许按横带读走 D。</p>
+        ${formula(`线程 ${st} = warp ${sw} × 32 + lane ${sl}，i = ${si}`,`共享下标 ${S-f}～${S-f+3} → D[${G-f}～${G-f+3}]`,
+          `依次写入 ${t.vector.map(fmt).join('，')}`)}
+        <p>${ref(612)} 分工和搬入 C 一致，源与目的方向对调。${ref(619)} 全块读完 D 后再复用这块存储搬下一张 C，防止旧 D 被过早覆盖。这几处块同步只协调本线程块。</p>`
+    };
+  }
+}
+
+// 控件始终改变真实的坐标，避免图上选中的 lane 与右侧数值脱节。
+function selectRound(n) {
+  const o=current.pick;
+  change({[o.B?'c':'r']:o.start+4*n+o.group});
+}
+function selectCall(n) {
+  const {w,r,c}=current;
+  change({r:div(w,2)*32+div(n,4)*16+r%16,c:(w%2)*64+(n%4)*16+c%16});
+}
+function frames(t) {
+  const slot=$('frames');
+  slot.replaceChildren();
+  function caption(text) {
+    const el=document.createElement('span');
+    el.textContent=text;
+    slot.append(el);
+  }
+  function btn(text,fn,on,disabled=false) {
+    const el=document.createElement('button');
+    el.textContent=text;
+    el.disabled=disabled;
+    if(on!==undefined) el.setAttribute('aria-pressed',on);
+    el.onclick=()=>{pause();fn();};
+    slot.append(el);
+  }
+  function batches() {
+    btn('−64',()=>change({p:t.p-64}),undefined,t.batch===0);
+    caption(`tile_k = ${t.tk}`);
+    btn('+64',()=>change({p:t.p+64}),undefined,t.batch===63);
+  }
+  function parts() {
+    caption('k_step');
+    for(let k=0;k<4;k++) btn(k,()=>change({p:t.k0+k*16+t.q}),k===t.ks);
+  }
+  switch(step) {
+    case 0:
+      caption('T400 · 同一线程块');
+      btn('上轮 −6',()=>change({pos:t.pos-6}),undefined,t.pos<6);
+      btn('下轮 +6',()=>change({pos:t.pos+6}),undefined,t.pos>=1018);
+      caption(`blockIdx.x = ${t.pos%6}，循环第 ${div(t.pos,6)+1} 轮`);
+      break;
+    case 1:
+      caption('搬运行 i');
+      for(let k=0;k<16;k++) btn(k,()=>change({r:t.sw*16+k}),k===t.si);
+      break;
+    case 2:
+    case 6:
+      caption(`warp ${t.w} · 选片段`);
+      for(let m=0;m<8;m++) btn(rc(div(m,4),m%4),()=>selectCall(m),m===t.call);
+      if(step===6) parts();
+      break;
+    case 3: batches();caption(`p = ${t.k0}～${t.k0+63}，沿 K 共 64 批`);break;
+    case 4:
+    case 5:
+      for(const side of ['A','B']) btn(side,()=>change({side}),side===t.side);
+      if(step===4) {
+        caption('搬运轮 i');
+        for(let m=0;m<8;m++) btn(m,()=>selectRound(m),m===t.pick.round);
+        btn('线程 17',()=>change({pos:33,r:18,c:19,p:9,side:'A'}));
+      } else {
+        caption('切换相邻共享行');
+        for(let u=0;u<8;u++) {
+          const row=div(t.pick.u,8)*8+u;
+          btn(row+(t.pick.B?128:0),()=>change({[t.pick.B?'c':'r']:row}),row===t.pick.u);
+        }
+      }
+      break;
+    case 7:
+      batches();parts();
+      btn('上段',()=>change({p:t.p-16}),undefined,t.p<16);
+      btn('下段',()=>change({p:t.p+16}),undefined,t.p>=4080);
+      break;
+    case 8:
+      caption('int4 内偏移');
+      for(let m=0;m<4;m++) btn(m,()=>change({c:t.c-t.f+m}),m===t.f);
+      caption(`本轮 ${t.pos} 已写完`);
+      if(t.pos<1018) btn('T400 · 下一轮 +6',()=>{step=0;change({pos:t.pos+6});});
+  }
+}
+const knobs=[
+  ['pos','大块位置 block_pos',1023],['p','点积下标 p',4095],
+  ['r','块内行 r',127],['c','块内列 c',127]
+];
+for(const [key,name,max] of knobs) {
+  const div=document.createElement('div');
+  div.className='knob';
+  div.innerHTML=`<label for="${key}"><span>${name}</span><input type="number" id="${key}" min="0" max="${max}" step="1" aria-label="${name}"></label>
+    <input type="range" id="${key}Bar" min="0" max="${max}" aria-label="${name}滑杆" step="1">`;
+  $('coords').append(div);
+  $(key+'Bar').oninput=e=>change({[key]:+e.target.value});
+  $(key).oninput=e=>{
+    if(e.target.value!==''&&e.target.validity.valid) change({[key]:+e.target.value});
+  };
+  $(key).onblur=e=>{
+    const n=e.target.value===''?state[key]:+e.target.value;
+    const v=Math.max(0,Math.min(max,Math.floor(n)));
+    if(v!==state[key]) change({[key]:v});
+    else e.target.value=v;
+  };
+  $(key).onkeydown=e=>{if(e.key==='Enter')e.target.blur();};
+}
+const presets=[
+  ['大块 0',{pos:0}],['大块 6',{pos:6}],['大块 33',{pos:33}],
+  ['回到 [18][19]',{r:18,c:19}], ...[5,9,53,69,4095].map(p=>['p = '+p,{p}])
+];
+for(const [label,patch] of presets) {
+  const button=document.createElement('button');
+  button.textContent=label;
+  button.onclick=()=>change(patch);
+  $('presets').append(button);
+}
+
+steps.forEach(([id,name],n)=>{
+  const tab=document.createElement('button');
+  tab.innerHTML=`<i>0${n+1}</i>${name}`;
+  tab.dataset.step=id;
+  tab.onclick=()=>navigate(n);
+  $('tabs').append(tab);
+});
+function update() {
+  current=trace();
+  const t=current, data=lesson(t), [,name,heading,from,to]=steps[step];
+  if(!magnifiable()) focusData=false;
+  $('focusData').hidden=!magnifiable();
+  $('focusData').textContent=focusData?(step===4?'返回 32 个 lane':'返回八张表'):(step===4?'展开 8 个 half':'展开 16 × 16');
+  $('focusData').setAttribute('aria-pressed',focusData);
+  if(focusData) {
+    data.hint=step===4?'点任一行，核对该 half 的值、偏移和相对 bank':'点 A 换行和 q，点 B 换列和 q，点 c 换输出';
+    data.hot=step===4?[488]:(t.i===0?[542,556]:[543,556]);
+  }
+  $('target').textContent=`D${rc(t.R,t.C)}`;
+  $('title').textContent=focusData?(step===4?'放大一次 16 字节拷贝':'放大一次矩阵乘加'):heading;
+  $('goSource').textContent=`L${from}–${to} ↗`;
+  const primary=data.hot.filter(n=>n>=from&&n<=to).at(-1)??from;
+  $('goSource').onclick=()=>source(primary,[from,to]);
+  $('srcBtn').onclick=()=>source(primary);
+  $('github').href=gitLine(primary);
+  $('excerpt').innerHTML=codeRows(data.code,data.hot);
+  const selected=$('excerpt').querySelectorAll('.hot');
+  const pane=$('excerpt');
+  pane.scrollTop+=selected[selected.length-1].getBoundingClientRect().top-pane.getBoundingClientRect().top-pane.clientHeight*.62;
+  $('hint').textContent=data.hint;
+  $('stageTag').textContent=`0${step+1} / 09   ${name}`;
+  $('explain').innerHTML=data.summary;
+  $('moreTitle').textContent=data.heading;
+  $('moreText').innerHTML=data.more;
+  $('macroTags').innerHTML=data.tags.split(' ').map(raw=>{
+    const key=raw.replace('#pragma_unroll','#pragma unroll');
+    return `<button data-macro="${key}">${key}</button>`;
+  }).join('');
+  $('mode').value=t.mode;
+  $('prev').disabled=step===0;
+  $('next').textContent=step===8?'回到开头 ↺':'下一步 →';
+  $('counter').textContent=`0${step+1} / 09`;
+  for(const [key] of knobs) {
+    if($(key).value!==String(t[key])) $(key).value=t[key];
+    $(key+'Bar').value=t[key];
+  }
+  [...$('presets').children].forEach((el,n)=>{
+    el.setAttribute('aria-pressed',Object.entries(presets[n][1]).every(([k,v])=>v===t[k]));
+  });
+  [...$('tabs').children].forEach((el,n)=>el.setAttribute('aria-current',step===n?'step':'false'));
+  frames(t);
+  motion();
+}
+function setHash() {
+  const hash='#'+steps[step][0];
+  if(hash!==location.hash) {
+    try { history.replaceState(null,'',hash); }
+    catch { location.hash=hash; }
+  }
+}
+function change(patch) {
+  pause();
+  Object.assign(state,patch);
+  setHash();
+  update();
+}
+function navigate(n) {
+  if(n<0||n>=steps.length) return;
+  focusData=false;
+  step=n;
+  change({});
+}
+function pause() {
+  clearTimeout(timer);
+  playing=false;
+  $('play').textContent='▶ 演示';
+  $('play').setAttribute('aria-pressed','false');
+}
+// 演示一个循环后恢复追踪的输出坐标。改变 lane 所在行时，对应的 D 下标也实时更新。
+function play() {
+  if(playing) {pause();return;}
+  const start={...state}, t=trace(), queue=[];
+  const push=(n,patch={},delay=3300,detail=false)=>queue.push({n,patch,delay,detail});
+  for(let n=step;n<steps.length;n++) {
+    switch(n) {
+      case 1:
+        for(const i of [...new Set([0,1,t.si])]) push(1,{r:t.sw*16+i},1400);
+        break;
+      case 4:
+        for(const obj of [t.A,t.B]) {
+          for(let i=0;i<=obj.round;i++)
+            push(4,{side:obj.kind,[obj.B?'c':'r']:obj.start+obj.group+i*4},i===obj.round?2300:1050);
+          push(4,{side:obj.kind},2400,true);
+        }
+        break;
+      case 6:
+        for(let m=0;m<8;m++)
+          push(6,{r:div(t.w,2)*32+div(m,4)*16+t.r%16,c:(t.w%2)*64+m%4*16+t.c%16},m===t.call?2500:1400);
+        push(6,{},2800,true);
+        break;
+      case 7:
+        for(let k=0;k<4;k++) push(7,{p:t.k0+16*k+t.q},1750);
+        if(t.batch<63) push(7,{p:t.k0+64+t.q},2400);
+        break;
+      default:push(n);
+    }
+  }
+  playing=true;
+  $('play').textContent='Ⅱ 暂停';
+  $('play').setAttribute('aria-pressed','true');
+  function next() {
+    if(!queue.length) {pause();return;}
+    const {n,patch,delay,detail}=queue.shift();
+    focusData=detail;
+    step=n;
+    Object.assign(state,start,patch);
+    setHash();update();
+    timer=setTimeout(next,delay/Number($('speed').value));
+  }
+  next();
+}
+function hitTest(e,click=false) {
+  const b=ink.getBoundingClientRect(), x=(e.clientX-b.left)*W/b.width, y=(e.clientY-b.top)*H/b.height;
+  const found=hits.find(h=>x>=h.x&&x<h.x+h.w&&y>=h.y&&y<h.y+h.h);
+  ink.style.cursor=found?'pointer':'default';
+  if(click&&found) found.fn(x-found.x,y-found.y);
+}
+ink.onclick=e=>hitTest(e,true);
+ink.onpointermove=e=>hitTest(e);
+$('mode').onchange=e=>change({mode:e.target.value});
+$('prev').onclick=()=>navigate(step-1);
+$('next').onclick=()=>navigate((step+1)%steps.length);
+$('play').onclick=play;
+$('reset').onclick=()=>{step=0;change(defaults);$('scroll').scrollLeft=0;};
+$('focusData').onclick=()=>{pause();focusData=!focusData;update();};
+$('zoom').onclick=()=>{$('zoom').textContent=$('graph').classList.toggle('fit')?'放大图':'看全图';};
+$('whyBtn').onclick=()=>{
+  pause();
+  showDialog($('moreTitle').textContent,'<div class="detail">'+$('moreText').innerHTML+'</div>');
+};
+$('macroBtn').onclick=()=>glossary();
+$('guideBtn').onclick=guide;
+$('close').onclick=()=>dialog.close();
+document.addEventListener('click',e=>{
+  const el=e.target.closest('button');
+  if(!el) return;
+  if(el.dataset.line) source(+el.dataset.line);
+  if(el.dataset.macro) glossary(el.dataset.macro);
+  if(el.dataset.show==='macros') glossary();
+});
+document.addEventListener('keydown',e=>{
+  if(dialog.open||e.altKey||e.ctrlKey||e.metaKey||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  if(e.key==='ArrowLeft') navigate(step-1);
+  else if(e.key==='ArrowRight') navigate(step+1);
+  else if(e.key===' '&&!/BUTTON|SUMMARY|A/.test(e.target.tagName)) {e.preventDefault();play();}
+});
+window.addEventListener('hashchange',()=>{const n=fromHash();if(n!==step) navigate(n);});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause();});
+new ResizeObserver(render).observe($('graph'));
+update();
+</script>
+</body>
+</html>
