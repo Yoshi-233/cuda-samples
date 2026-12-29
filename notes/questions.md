@@ -1818,6 +1818,32 @@ n = 4 时 x 转成 1，点积为 0。n = 12 时 x 转成 1 + 2⁻¹⁰，点积�
 
 </details>
 
+## 销毁链接状态后还能启动吗
+
+对照[九步调用](../cpp/3_CUDA_Features/ptxjit/ptxjit.html#link)，先定位到 [cuLinkDestroy](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L210)。这时能否保存 `cuOut` 指向的内容、再次启动 `hKernel`、释放 `d_data`？把销毁提前到 [cuModuleLoadData](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L200) 之前又会发生什么？
+
+<details>
+<summary>核对三类资源的归属</summary>
+
+此时 `cuOut` 已经失效。要保存映像，须在链接完成后、销毁前复制 `outSize` 字节。若销毁早于加载，驱动将拿到已经失效的输入地址。
+
+模块已经装入当前上下文，`hKernel` 仍可启动。数组单独分配，不随链接状态释放。此时若释放 `d_data`，就不能把它继续传给将要执行的核函数。原例等拷回且校验完成才释放它。[查看对象的生命周期](knowledge.md#为什么销毁链接状态之后还能启动)
+
+</details>
+
+## 最后一个线程会不会越界
+
+把[线程和指令](../cpp/3_CUDA_Features/ptxjit/ptxjit.html#thread)切到末项。每块 256 个线程，共 64 个块。假设 `d_data = 0x10000000`，块 63 的线程 255 写入的值、目标地址和最后一个字节分别是什么？[args](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L276) 装的是哪个地址？
+
+<details>
+<summary>核对元素下标、字节偏移与传参</summary>
+
+`tid = 63 × 256 + 255 = 16383`，写入的值就是 16383。偏移 `16383 × 4 = 65532 = 0xFFFC`，写入 `0x1000FFFC` 到 `0x1000FFFF`。最后一个字节的偏移为 65535，恰好在 65536 字节的分配内。
+
+`args[0] = &d_data` 提供主机变量的地址。驱动从那里取出 `0x10000000` 这个设备指针值。每个线程自行加上字节偏移。[查看传参](knowledge.md#为什么两次都写-d_data-的地址)和[课堂例子](knowledge.md#线程-518-究竟写到哪里)。
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

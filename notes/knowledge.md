@@ -3212,7 +3212,7 @@ cmake --build "build/$sample" --target "$sample" --parallel
 | 100% | [cudaTensorCoreGemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L716) | 从线性层读到 warp 共同执行的矩阵乘加，再追到 PTX 与 SASS。其余精度先看差异。 |
 | 95% | [simpleCudaGraphs 流捕获](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L76) 与 [显式建图](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L97) | 把输入拷贝、两级归约、结果回读和主机回调连起来，何时记录、实例化和重复提交？ |
 | 95% | [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L112) | 此处导出的是页对齐的锁页主机内存，和 EGLStream 的 fd 有何区别？ |
-| 90% | [memMapIPCDrv](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L195) 和 [ptxjit](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L129) | 跨进程共享分配时各自怎么映射？驱动怎样链接 PTX？ |
+| 90% | [memMapIPCDrv](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L195) 和 [ptxjit](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L157) | 跨进程共享分配时各自怎么映射？驱动怎样链接 PTX？ |
 | 90% | [globalToShmemAsyncCopy](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L154) | 分别追踪下一块数据的搬运与当前块的计算。 |
 | 70%～80% | [jacobiCudaGraphs](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L407) 和 [warpAggregatedAtomicsCG](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L50) | 原图参数变化了怎样复用？同一个 warp 可以怎样减少原子更新？ |
 | 30%～50% 起步 | 动态并行先读 [cdpSimplePrint](../cpp/3_CUDA_Features/cdpSimplePrint/)，其余递归算法与专用硬件示例按需回看 | 先认出谁启动了子任务、依赖什么设备条件，暂时跳过重复算法的实现细节。 |
@@ -4724,3 +4724,78 @@ A、B 每条还需 32 字节填充。C、D 先后各占 128 × 128 × 4 = 64 KiB
 在[校验页](../cpp/3_CUDA_Features/newdelete/newdelete.html#check)选全空、缺少尾项和多出一项，三者都能通过原检查。独立的 [NVIDIA PR #509](https://github.com/NVIDIA/cuda-samples/pull/509) 让调用方传入期望有效数，排序后逐项检查空槽和数值。设备端实现不变，学习分支保留原始校验。
 
 在 T400 上用 CUDA 13.2 向设备结果数组写入 8 组人工数据，再分别调用原版和修复版的主机校验。原版误收上述 3 组，修复版接受 2 组合法排列并拒绝 6 组错误数据。两个版本的默认三组测试均通过，修复版还运行了 37 组额外的 GPU 配置。
+
+## ptxjit 从两行代码到一次显存写入
+
+[示例索引](README.md) · [链接状态和模块](../cpp/3_CUDA_Features/ptxjit/ptxjit.html#link) · [切换线程看指令](../cpp/3_CUDA_Features/ptxjit/ptxjit.html#thread) · [自测](questions.md#销毁链接状态后还能启动吗)
+
+建议投入 90%，一讲。核函数只做 `data[tid] = tid`，适合把主机程序、设备编译器和用户态驱动连起来。先读[这两行计算](../cpp/3_CUDA_Features/ptxjit/ptxjit_kernel.cu#L44)，再看[构建规则](../cpp/3_CUDA_Features/ptxjit/CMakeLists.txt#L57)、[主机入口](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L214)和 [ptxJIT](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L115)。下面区分本次测到的数值和便于手算的假设地址。
+
+### 哪一步才生成机器码
+
+| 时机 | 输入与调用 | 得到什么 |
+| --- | --- | --- |
+| 构建 | [主机 C++](../cpp/3_CUDA_Features/ptxjit/CMakeLists.txt#L20) 链接 [Driver API 与 Runtime API](../cpp/3_CUDA_Features/ptxjit/CMakeLists.txt#L32) | 负责读取 PTX 的可执行程序 `ptxjit` |
+| 构建 | [nvcc -ptx](../cpp/3_CUDA_Features/ptxjit/CMakeLists.txt#L59) 编译 `ptxjit_kernel.cu` | 单独的 `ptxjit_kernel64.ptx` 文本。构建依赖只保证文件先生成 |
+| 运行 | [读取 PTX](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L91)，[添加输入](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L175)并[完成链接](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L190) | 驱动 JIT 编译并链接出目标 GPU 的 cubin。输入已有 PTX，可以直接从这里开始 |
+| 运行 | [加载映像](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L200)，[按导出名查找](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L205) | 当前上下文里的模块和 `myKernel` 入口。之后才[提交执行](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L282) |
+| 另做分析 | 在链接状态销毁前复制出 cubin，用 `nvdisasm` 读取 | 可以阅读的 SASS 指令清单。原例执行不需要落盘或反汇编 |
+
+之前的 `vectorAdd_nvrtc` 在运行时从 CUDA C++ 源码开始编译。本例把产生 PTX 这一步留在构建期。若程序要启动同一个核函数一千次，可在上下文与模块有效期间重复使用入口。链接、装入模块和启动是三件独立的事。
+
+本次使用 CUDA 13.2.51 生成的 PTX 头部是 `.version 9.2`、`.target sm_75`、`.address_size 64`。三者分别描述 PTX 指令集版本、目标和地址宽度。[自定义构建命令](../cpp/3_CUDA_Features/ptxjit/CMakeLists.txt#L59)没有显式传入 `-arch`，复现时应看实际命令和文件头。[版本检查](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L242)比较的是驱动所支持的 CUDA 版本和编译所用的 Runtime 版本。这些数字不能相互代替。
+
+### 为什么销毁链接状态之后还能启动
+
+看[九步交互图](../cpp/3_CUDA_Features/ptxjit/ptxjit.html#link)，点到第 6 步。成功加载后，链接状态和已加载模块各有自己的生命周期。
+
+| 主机变量 | 谁提供内容 | 可以用到什么时候 |
+| --- | --- | --- |
+| `ptx_source` | [文件读取](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L99)后复制到 `std::string`。正文 592 字节，调用时传 593 字节，包含末尾的 `\0` | [cuLinkAddData](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L175) 返回后，驱动就不再要求调用者保留这份输入 |
+| `lState`、`cuOut` | [cuLinkCreate](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L157) 建立状态。[cuLinkComplete](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L190) 交回映像首地址和长度，本次为 3240 字节 | [cuLinkDestroy](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L210) 同时结束链接状态及其输出映像，不能再读 `cuOut`，也无需自行释放 |
+| `hModule`、`hKernel` | [cuModuleLoadData](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L200) 装入映像，[cuModuleGetFunction](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L205) 查到入口 | [cuModuleUnload](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L316) 卸载模块时，属于它的函数句柄一起失效 |
+| `d_data`、`h_data` | [cudaMalloc](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L261) 和 [malloc](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L254) 各分配 65536 字节 | [cudaFree](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L305) 和 [free](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L310) 分别释放 |
+
+可以借用动态库的 `dlopen → dlsym → dlclose` 理解模块的操作次序。`CUfunction` 要交给驱动提交，CPU 不能把它当作普通函数指针调用。详见 [CUDA Driver API 模块管理](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MODULE.html)。
+
+[日志参数](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L133)中的 `&walltime` 是可写的主机地址，两个日志数组也是主机缓冲区，容量 8192 和详细日志开关 1 按值放入选项数组。T400 上一次原例打印 `0.000000 ms`，同一份日志还打印 `ptxas Compile time = 1.869 ms`。这两条都出现在核函数启动之前，不能拿来计算 GPU 执行耗时。
+
+### 为什么两次都写 d_data 的地址
+
+1. [分配](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L261)时 `cudaMalloc(&d_data, memSize)` 把设备地址**写进**主机变量 `d_data`。
+2. [设置参数表](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L276)时 `args[0] = &d_data`，驱动从这个主机位置**读出**指针值。这里指针占 8 字节，设备数组本身占 65536 字节。
+3. [设备入口](../cpp/3_CUDA_Features/ptxjit/ptxjit_kernel.cu#L38)收到一个 `int *data`。每个线程拿到相同基址，按各自的下标写入。
+4. [默认流上的拷回](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L288)排在核函数后面。同步拷贝返回后主机才检查数据。[校验循环](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L295)在首个不相等的位置停下，全部通过时看进程退出码。
+
+本例利用 Runtime 和 Driver API 共享当前上下文。[findCudaDeviceDRV](../Common/helper_cuda_drvapi.h#L291) 返回设备句柄，主程序的 [dev](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L237) 没再传给其他接口。多 GPU 上要另外核对当前上下文所在设备。PTX 找不到时先看 [sdkFindFilePath](../Common/helper_string.h#L286) 实际返回的路径，JIT 失败时先看 [error_log](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L183)。能从本例追到的是用户态驱动调用和生成的设备代码。具体提交到哪条硬件队列、写了哪些寄存器，还需要相应平台的驱动资料。
+
+### 线程 518 究竟写到哪里
+
+[切换块号和线程号](../cpp/3_CUDA_Features/ptxjit/ptxjit.html#thread)。按从 0 开始的下标观察 block 2 里的线程 6。假设设备数组基址为 `0x10000000`。以下指令来自本次 T400 的实际反汇编，寄存器里的具体值由指令语义推得。
+
+| 操作 | PTX | 本次 sm_75 的 SASS 和推导 |
+| --- | --- | --- |
+| 取得参数 | `ld.param.u64`、`cvta.to.global.u64` | 求地址时直接引用 `c[0x0][0x160]` 中的参数 |
+| [算下标](../cpp/3_CUDA_Features/ptxjit/ptxjit_kernel.cu#L44) | 读 `%ctaid.x`、`%ntid.x`、`%tid.x`，用 `mad.lo.s32` 乘加 | `S2R` 取块号与块内线程号。`IMAD` 算得 `R5 = 2 × 256 + 6 = 518` |
+| 算字节地址 | `mul.wide.s32` 和 `add.s64` | `MOV R2, 0x4` 提供步长。`IMAD.WIDE` 一次算出基址加 `518 × 4 = 2072 = 0x818`，地址放入 R2、R3 |
+| [写值](../cpp/3_CUDA_Features/ptxjit/ptxjit_kernel.cu#L51) | `st.global.u32` | `STG.E.SYS [R2], R5` 将 518 写到 `0x10000818` 起的四个字节。拷回后 `h_data[518] = 518` |
+
+本次日志报告每线程 8 个寄存器，栈帧与溢出读写均为 0。PTX 中的 `%r4` 是虚拟寄存器，编译器可以把它的结果安排到 SASS 的 `R5`。编号不等于芯片上寄存器文件里的物理位置。这里的常量偏移、指令组合、日志输出和二进制大小都可能随构建条件改变。[PTX 指令集手册](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html)和[二进制工具手册](https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html)可用来继续查指令。
+
+### 如何复核生成物
+
+在仓库根目录、CUDA 和 CMake 已配置好的终端中运行下面的命令。本仓库[单独构建示例时要求显式传架构](../cmake/DetectCudaArch.cmake#L1)，此处 75 对应 T400。换设备时按实际架构调整，然后检查 PTX 文件头。进入构建目录是为了让程序能直接找到同目录的 PTX。
+
+```sh
+cmake -S cpp/3_CUDA_Features/ptxjit -B build/ptxjit -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/ptxjit --target ptxjit --verbose
+(
+    cd build/ptxjit || exit 1
+    head -n 20 ptxjit_kernel64.ptx
+    wc -c ptxjit_kernel64.ptx
+    ./ptxjit
+    printf 'exit code = %d\n' "$?"
+)
+```
+
+原例只在内存中使用 cubin。另做反汇编时，这次在独立临时副本的 [cuLinkComplete](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L190) 后、[cuLinkDestroy](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L210) 前将 `cuOut` 起始的 `outSize` 字节完整写入 `myKernel.cubin`，再运行 `nvdisasm myKernel.cubin`。只看主机可执行文件会漏掉本次运行时生成的设备映像。离线页已收录这次指令，复习时无需改动原例。

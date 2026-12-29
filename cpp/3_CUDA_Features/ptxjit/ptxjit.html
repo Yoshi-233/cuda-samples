@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ptxjit · 从编译到一次显存写入</title>
+<style>
+:root{--ink:#112d41;--soft:#4b6270;--dim:#d5e0e2;--green:#00685d;--mint:#def3eb;--paper:#f4f7f6;--amber:#963d08;--warm:#ffefdf;color-scheme:light;font:16px/1.62 system-ui,"Microsoft YaHei",sans-serif;color:var(--ink);background:var(--paper)}
+*{box-sizing:border-box}body,h1,h2,h3,p,pre{margin:0}body{font-variant-numeric:tabular-nums}main{max-width:1120px;margin:auto;padding:20px 28px 36px}
+header,nav,.bar,.buttons,.control,.pager{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header,.bar,.pager{justify-content:space-between}
+header{border-bottom:1px solid var(--dim);padding-bottom:10px;color:var(--soft);font-size:14px}
+header b{letter-spacing:.05em;color:var(--green)}h1{font-size:clamp(24px,3.6vw,35px);line-height:1.4;letter-spacing:-.03em;margin:15px 0 5px}h2{font-size:19px}h3{font-size:16px}
+p,small,footer,label{color:var(--soft)}a{color:var(--green)}strong,b{color:var(--ink)}
+code,pre,.mono,output,input[type=number]{font-family:"SFMono-Regular",Consolas,monospace}
+code,.mono,summary,h2{overflow-wrap:anywhere}nav{margin:15px 0}button,nav a{background:white;border-radius:7px;border:1px solid #bdcdd1;color:var(--ink);cursor:pointer;display:inline-block;font:600 15px/1.45 system-ui,sans-serif;text-decoration:none;padding:7px 12px}
+:focus-visible{outline:3px solid #3679ba;outline-offset:3px}button:disabled{cursor:default;opacity:.42}button:not(:disabled):hover,nav a:hover{border-color:var(--green)}
+nav a[aria-current=page],button[aria-pressed=true]{background:var(--green);color:#fff;border-color:var(--green)}
+.board,details{border:1px solid var(--dim);border-radius:12px;background:white;min-width:0;padding:16px 18px;margin:13px 0}
+summary{cursor:pointer;color:var(--green);font-weight:650}details{padding:11px 17px}details pre{margin:10px 0}pre{background:#152f40;border-radius:8px;padding:14px;color:#f1f9fd;line-height:1.7;overflow:auto;font-size:14px;tab-size:4}
+.two,.formula,.mem,.life,.steps{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.two>*{min-width:0}.control{gap:9px;margin:10px 0 0}.control span{font-size:14px;min-width:85px;color:var(--ink);font-weight:650}.control input[type=range]{min-width:45px;width:80px;flex:1;accent-color:var(--green)}
+input[type=number]{border:1px solid #a5b6bf;border-radius:5px;font-size:16px;padding:5px 4px;width:67px;color:var(--ink)}
+.formula{grid-template-columns:1.24fr 1.1fr 1.25fr;gap:1px;background:var(--dim);border:1px solid var(--dim);border-radius:8px;overflow:hidden;margin:15px 0 9px}
+.formula div{background:#edf4f4;padding:10px 12px}.formula div:last-child{background:var(--mint)}output{display:block;font-weight:700;font-size:clamp(14px,1.75vw,18px);overflow-wrap:anywhere}.formula small,.mem small{display:block}
+.mem{grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin:8px 0}
+.mem div{background:#f3f6f7;color:var(--soft);border:1px solid var(--dim);border-radius:5px;text-align:center;padding:6px 1px;font-size:14px}
+.mem .current{background:var(--green);color:#fff;border-color:var(--green)}.current small{color:#e6fff7}.mem b{display:block;color:inherit;font-size:16px}
+.steps{margin:12px 0;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.steps button{text-align:left;font-size:14px;padding:8px 11px}
+.isa{background:#142f41;color:#e9f9f6;border-radius:9px;overflow:hidden}.isa h3{padding:10px 14px;color:#a2eccd;background:#1d3b50;font-size:14px}.isa pre{background:none;white-space:pre-wrap;overflow-wrap:anywhere;padding:11px 14px;font-size:14px;min-height:6.2em}
+.annot{margin:12px 0 8px;background:var(--mint);padding:10px 13px;border-left:4px solid var(--green);border-radius:0 6px 6px 0;color:#174940;overflow-wrap:anywhere}
+.note{font-size:14px}.pager{margin-top:13px}.pager small{font-size:14px}footer{font-size:14px;border-top:1px solid var(--dim);margin-top:18px;padding-top:13px}
+#phases{grid-template-columns:repeat(3,minmax(0,1fr))}.life{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:11px 0}
+.life div{border:1px solid var(--dim);border-radius:8px;background:#f5f7f7;color:var(--soft);padding:10px}.life div[data-state=active]{color:var(--green);background:var(--mint);border-color:#91cbb5}.life div[data-state=gone]{color:var(--amber);background:var(--warm);border-color:#efcba7}
+.life b{font-family:monospace;color:inherit;display:block;font-size:16px}.life span{font-size:14px}
+#call{overflow-wrap:anywhere}#trace pre,#callCode{white-space:pre-wrap;overflow-wrap:anywhere}#callCode{margin:10px 0}.pill{background:var(--mint);color:var(--green);font-weight:600;border-radius:6px;padding:4px 8px;font-size:14px}
+@media(max-width:810px){.formula{grid-template-columns:1fr}.formula div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:3px}.two{grid-template-columns:1fr}.mem{grid-template-columns:repeat(5,minmax(0,1fr))}.isa pre{min-height:auto}.control{margin:5px 0}.life{grid-template-columns:repeat(2,minmax(0,1fr))}.steps,#phases{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){main{padding:14px 12px 24px}.board,details{padding:12px}button,nav a{font-size:14px;padding:6px 9px}.mem{grid-template-columns:repeat(3,minmax(0,1fr))}.steps button{padding:7px;font-size:13px;overflow-wrap:anywhere}.control span{min-width:77px}.life div{padding:7px}.two{gap:7px}pre{font-size:13px}#callCode{padding:11px;font-size:12px}nav{gap:5px}.bar{align-items:flex-start}.bar h2{width:100%}.formula div{padding:8px}.life b{font-size:14px}.note{font-size:13px}}
+</style>
+</head>
+<body>
+<main>
+<header><b>CUDA 03　/　ptxjit</b><span>T400 · sm_75　/　CUDA 13.2.51</span></header>
+<h1>从两行 CUDA 到一次显存写入</h1>
+<p>沿同一个 <code>myKernel</code> 看两件事。驱动如何装入它？一个线程如何找到自己的四个字节？</p>
+<nav aria-label="选择视图"><a href="#link">01　链接和加载</a><a href="#thread">02　线程和指令</a></nav>
+<section id="host" hidden>
+ <div class="board">
+  <div class="bar"><h2>什么时候能用这个句柄？</h2><button id="destroy">跳到 cuLinkDestroy</button></div>
+  <p class="note">点选调用，查看这一步成功返回后的状态。PTX 文件在构建时生成，主机程序启动后才读入。</p>
+  <div class="steps" id="phases"></div>
+  <div class="life" id="objects"></div>
+  <div aria-live="polite">
+   <div class="bar"><h3 id="call"></h3><span id="where" class="pill"></span></div>
+   <pre id="callCode"></pre>
+   <p class="annot" id="explain"></p><p class="note" id="after"></p>
+  </div>
+  <div class="pager"><button id="prevCall">← 上一步</button><small id="countCall"></small><button id="nextCall">下一步 →</button></div>
+ </div>
+ <details><summary>构建和读取　·　CMakeLists.txt 与 ptxjit.cpp</summary>
+ <p>编译主机程序并生成一份单独的 PTX 文件。文件长度不含末尾补的 <code>\0</code>。</p>
+ <pre data-file="CMakeLists.txt"> 20   add_executable(ptxjit ptxjit.cpp)
+ 32   target_link_libraries(ptxjit PUBLIC
+ 33       CUDA::cuda_driver
+ 34       CUDA::cudart
+ 35   )
+ 39   set(CUDA_PTX_FILE &quot;${CMAKE_CURRENT_BINARY_DIR}/ptxjit_kernel64.ptx&quot;)
+ 40   set(CUDA_KERNEL_SOURCE &quot;${CMAKE_CURRENT_SOURCE_DIR}/ptxjit_kernel.cu&quot;)
+ 57   add_custom_command(
+ 58       OUTPUT ${CUDA_PTX_FILE}
+ 59       COMMAND ${CMAKE_CUDA_COMPILER} ${INCLUDES} -Wno-deprecated-gpu-targets -o ${CUDA_PTX_FILE} -ptx ${CUDA_KERNEL_SOURCE}
+ 60       DEPENDS ${CUDA_KERNEL_SOURCE}
+ 61       COMMENT &quot;Building CUDA PTX: ${CUDA_PTX_FILE}&quot;
+ 62   )
+ 66   add_custom_target(generate_ptxjit_ptx ALL DEPENDS ${CUDA_PTX_FILE})
+ 70   add_dependencies(ptxjit generate_ptxjit_ptx)</pre><pre data-file="ptxjit.cpp"> 58   #if defined(_WIN64) || defined(__LP64__)
+ 59   #define PTX_FILE &quot;ptxjit_kernel64.ptx&quot;
+ 60   #else
+ 61   #define PTX_FILE &quot;ptxjit_kernel32.ptx&quot;
+ 62   #endif
+ 68   bool inline findModulePath(const char *module_file, std::string &amp;module_path, char **argv, std::string &amp;ptx_source)
+ 73       char *actual_path = sdkFindFilePath(module_file, argv[0]);
+ 76           module_path = actual_path;
+ 91           if (module_path.rfind(&quot;.ptx&quot;) != std::string::npos) {
+ 92               FILE *fp = fopen(module_path.c_str(), &quot;rb&quot;);
+ 95               fseek(fp, 0, SEEK_END);
+ 96               int   file_size = ftell(fp);
+ 97               char *buf       = new char[file_size + 1];
+ 98               fseek(fp, 0, SEEK_SET);
+ 99               fread(buf, sizeof(char), file_size, fp);
+100               fclose(fp);
+103               buf[file_size] = &#x27;\0&#x27;;
+104               ptx_source     = buf;
+105               delete[] buf;</pre></details>
+ <details><summary>驱动调用　·　ptxjit.cpp 的输入、输出和清理</summary>
+ <p>先看 <code>ptxJIT</code> 怎样把结果写回主机变量，再回到 <code>main</code>。下方数字是源码行号，省略了部分语句和注释。</p>
+ <pre data-file="ptxjit.cpp">115   void ptxJIT(int argc, char **argv, CUmodule *phModule, CUfunction *phKernel, CUlinkState *lState)
+120       CUjit_option options[6];
+121       void        *optionVals[6];
+122       float        walltime;
+123       char         error_log[8192], info_log[8192];
+124       unsigned int logSize = 8192;
+125       void        *cuOut;
+126       size_t       outSize;
+133       options[0]    = CU_JIT_WALL_TIME;
+134       optionVals[0] = (void *)&amp;walltime;
+138       options[1]    = CU_JIT_INFO_LOG_BUFFER;
+139       optionVals[1] = (void *)info_log;
+141       options[2]    = CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES;
+142       optionVals[2] = (void *)(long)logSize;
+144       options[3]    = CU_JIT_ERROR_LOG_BUFFER;
+145       optionVals[3] = (void *)error_log;
+147       options[4]    = CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES;
+148       optionVals[4] = (void *)(long)logSize;
+151       options[5]    = CU_JIT_LOG_VERBOSE;
+152       optionVals[5] = (void *)1;
+157       checkCudaErrors(cuLinkCreate(6, options, optionVals, lState));
+161       if (!findModulePath(PTX_FILE, module_path, argv, ptx_source)) {
+175       myErr = cuLinkAddData(
+176           *lState, CU_JIT_INPUT_PTX, (void *)ptx_source.c_str(), strlen(ptx_source.c_str()) + 1, 0, 0, 0, 0);
+180       if (myErr != CUDA_SUCCESS) {
+183           fprintf(stderr, &quot;PTX Linker Error:\n%s\n&quot;, error_log);
+190       checkCudaErrors(cuLinkComplete(*lState, &amp;cuOut, &amp;outSize));
+195       printf(&quot;CUDA Link Completed in %fms. Linker Output:\n%s\n&quot;, walltime, info_log);
+200       checkCudaErrors(cuModuleLoadData(phModule, cuOut));
+205       checkCudaErrors(cuModuleGetFunction(phKernel, *phModule, &quot;myKernel&quot;));
+210       checkCudaErrors(cuLinkDestroy(*lState));</pre><pre data-file="ptxjit.cpp">214   int main(int argc, char **argv)
+218       const unsigned int nThreads = 256;
+219       const unsigned int nBlocks  = 64;
+220       const size_t       memSize  = nThreads * nBlocks * sizeof(int);
+224       CUmodule    hModule = 0;
+225       CUfunction  hKernel = 0;
+226       CUlinkState lState;
+227       int        *d_data = 0;
+228       int        *h_data = 0;
+237       CUdevice dev = findCudaDeviceDRV(argc, (const char **)argv);
+241       cudaDriverGetVersion(&amp;driverVersion);
+254       if ((h_data = (int *)malloc(memSize)) == NULL) {
+261       checkCudaErrors(cudaMalloc(&amp;d_data, memSize));
+265       ptxJIT(argc, argv, &amp;hModule, &amp;hKernel, &amp;lState);
+269       dim3 block(nThreads, 1, 1);
+270       dim3 grid(nBlocks, 1, 1);
+276       void *args[1] = {&amp;d_data};
+282       checkCudaErrors(cuLaunchKernel(hKernel, grid.x, grid.y, grid.z, block.x, block.y, block.z, 0, NULL, args, NULL));
+288       checkCudaErrors(cudaMemcpy(h_data, d_data, memSize, cudaMemcpyDeviceToHost));
+295       for (unsigned int i = 0; dataGood &amp;&amp; i &lt; nBlocks * nThreads; i++) {
+296           if (h_data[i] != (int)i) {
+297               std::cerr &lt;&lt; &quot;Error at &quot; &lt;&lt; i &lt;&lt; std::endl;
+298               dataGood = false;
+305           checkCudaErrors(cudaFree(d_data));
+310           free(h_data);
+316           checkCudaErrors(cuModuleUnload(hModule));
+320       return dataGood ? EXIT_SUCCESS : EXIT_FAILURE;</pre></details>
+</section>
+<section id="trace" hidden>
+ <div class="board">
+  <div class="bar"><h2>选一个线程</h2><div class="buttons"><button data-pick="0,0">首项</button><button data-pick="2,6">课堂例子</button><button data-pick="63,255">末项</button></div></div>
+  <div class="two">
+   <div class="control"><span>blockIdx.x</span><input id="block" aria-label="块号滑块" type="range" min="0" max="63" value="2"><input id="bn" aria-label="块号数值" type="number" min="0" max="63" value="2"></div>
+   <div class="control"><span>threadIdx.x</span><input id="thread" aria-label="线程号滑块" type="range" min="0" max="255" value="6"><input id="tn" aria-label="块内线程号数值" type="number" min="0" max="255" value="6"></div>
+  </div>
+  <div class="formula">
+   <div><small>① 元素下标 tid</small><output id="tid"></output></div>
+   <div><small>② 字节偏移</small><output id="offset"></output></div>
+   <div><small>③ 假设基址为 0x10000000</small><output id="addr"></output></div>
+  </div>
+  <div class="mem" id="words" aria-label="写入后的连续 int 元素"></div>
+  <p class="note" id="result"></p>
+ </div>
+ <div class="board">
+  <div class="bar"><h2>同一段计算，两种指令表示</h2><span class="pill" id="sourceLine"></span></div>
+  <div id="ops" class="steps"></div>
+  <div class="two">
+   <div class="isa"><h3>PTX　·　虚拟指令</h3><pre id="ptx"></pre></div>
+   <div class="isa"><h3>SASS　·　T400 反汇编</h3><pre id="sass"></pre></div>
+  </div>
+  <div aria-live="polite"><p class="annot" id="math"></p><p class="note" id="why"></p></div>
+  <div class="pager"><button id="prevOp">← 上一步</button><small id="countOp"></small><button id="nextOp">下一步 →</button></div>
+ </div>
+ <details><summary>核函数与传参　·　ptxjit_kernel.cu 和 ptxjit.cpp</summary>
+ <pre data-file="ptxjit_kernel.cu"> 38   extern &quot;C&quot; __global__ void myKernel(int *data)
+ 39   {
+ 44       int tid   = blockIdx.x * blockDim.x + threadIdx.x;
+ 51       data[tid] = tid;
+ 52   }</pre><pre data-file="ptxjit.cpp">261       checkCudaErrors(cudaMalloc(&amp;d_data, memSize));
+265       ptxJIT(argc, argv, &amp;hModule, &amp;hKernel, &amp;lState);
+269       dim3 block(nThreads, 1, 1);
+270       dim3 grid(nBlocks, 1, 1);
+276       void *args[1] = {&amp;d_data};
+282       checkCudaErrors(cuLaunchKernel(hKernel, grid.x, grid.y, grid.z, block.x, block.y, block.z, 0, NULL, args, NULL));
+288       checkCudaErrors(cudaMemcpy(h_data, d_data, memSize, cudaMemcpyDeviceToHost));</pre></details>
+ <details><summary>查看 PTX 与 SASS 的原始指令顺序</summary>
+ <p>上方按数据流对齐，这里按各自的指令顺序列出。SASS 的 <code>MOV R2, 0x4</code> 比计算字节地址更早，另有一条设置 R1 的指令。省略了退出后的填充指令。</p>
+ <div class="two"><div><h3>ptxjit_kernel64.ptx</h3><pre id="fullptx"></pre></div><div><h3>myKernel.cubin · nvdisasm</h3><pre id="fullsass"></pre></div></div>
+ </details>
+</section>
+<footer>指令摘自 T400 上的编译和反汇编结果。主机校验了全部 16384 项，临时副本另打印了 0、6、518、16383 四个下标的值。交互区按指令语义推算寄存器和地址，离线打开即可使用。换驱动或架构时请重新核对实际指令。</footer>
+<noscript>请在浏览器中启用 JavaScript 查看交互部分。</noscript>
+</main>
+
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const all=s=>[...document.querySelectorAll(s)];
+const txt=(id,s)=>{$(id).textContent=s};
+const calls=[
+  {
+    "name": "cuLinkCreate",
+    "action": "打开链接状态",
+    "where": "ptxjit.cpp · L157",
+    "code": "157   checkCudaErrors(cuLinkCreate(6, options, optionVals, lState));",
+    "body": "输入 6 对选项，驱动把句柄写进 lState。上一步 cudaMalloc 已经取得数据缓冲区，随后驱动在同一上下文工作。",
+    "tip": "这时还没有提交 PTX，显存里的数组与编译用的缓冲区相互独立。"
+  },
+  {
+    "name": "cuLinkAddData",
+    "action": "提交 PTX",
+    "where": "ptxjit.cpp · L175–176",
+    "code": "175   myErr = cuLinkAddData(\n176   *lState, CU_JIT_INPUT_PTX, (void *)ptx_source.c_str(), strlen(ptx_source.c_str()) + 1, 0, 0, 0, 0);",
+    "body": "这次编译得到 592 字节的 PTX 正文。输入以空字符结束，传给驱动的大小为 593 字节。",
+    "tip": "参数末尾的四个零表示省略输入名称及本输入的额外选项。驱动不保留对输入缓冲区的引用。"
+  },
+  {
+    "name": "cuLinkComplete",
+    "action": "取得 cubin",
+    "where": "ptxjit.cpp · L190",
+    "code": "190   checkCudaErrors(cuLinkComplete(*lState, &cuOut, &outSize));",
+    "body": "驱动通过 &cuOut 写回映像的地址，通过 &outSize 写回字节数。本次 T400 临时副本读到 3240 字节。",
+    "tip": "映像归链接状态所有。需要保存供 nvdisasm 使用时，此处就可以复制 outSize 字节。"
+  },
+  {
+    "name": "cuModuleLoadData",
+    "action": "装入模块",
+    "where": "ptxjit.cpp · L200",
+    "code": "200   checkCudaErrors(cuModuleLoadData(phModule, cuOut));",
+    "body": "驱动从 cuOut 读取二进制映像，把模块句柄写进 hModule。加载成功后，模块可以独立使用。",
+    "tip": "类似 dlopen。此处直接传内存映像，不需要在磁盘上生成 .cubin 文件。"
+  },
+  {
+    "name": "cuModuleGetFunction",
+    "action": "按名称取入口",
+    "where": "ptxjit.cpp · L205",
+    "code": "205   checkCudaErrors(cuModuleGetFunction(phKernel, *phModule, \"myKernel\"));",
+    "body": "在已经加载的模块中查找 myKernel，得到函数句柄 hKernel。核函数使用 extern \"C\" 保留这个入口名。",
+    "tip": "类似 dlsym。CPU 需要把这个句柄交给 cuLaunchKernel。"
+  },
+  {
+    "name": "cuLinkDestroy",
+    "action": "销毁链接状态",
+    "where": "ptxjit.cpp · L210",
+    "code": "210   checkCudaErrors(cuLinkDestroy(*lState));",
+    "body": "lState 和 cuOut 到这里失效。hModule 与 hKernel 仍然有效，因此回到 main 后可以直接启动 myKernel。",
+    "tip": "如果把销毁提前到加载模块之前，cuModuleLoadData 就会收到已失效的映像地址。"
+  },
+  {
+    "name": "cuLaunchKernel",
+    "action": "提交 GPU 工作",
+    "where": "ptxjit.cpp · L276–282",
+    "code": "276   void *args[1] = {&d_data};\n282   checkCudaErrors(cuLaunchKernel(hKernel, grid.x, grid.y, grid.z, block.x, block.y, block.z, 0, NULL, args, NULL));",
+    "body": "args[0] 让驱动找到保存设备地址的主机变量。64 个块各启动 256 个线程，网格中每个线程都会写自己的一个 int。",
+    "tip": "核函数提交到默认流，动态共享内存为 0 字节。切换到“线程和指令”可追踪一次写入。"
+  },
+  {
+    "name": "cudaMemcpy",
+    "action": "拷回结果",
+    "where": "ptxjit.cpp · L288",
+    "code": "288   checkCudaErrors(cudaMemcpy(h_data, d_data, memSize, cudaMemcpyDeviceToHost));",
+    "body": "在本例的默认流上，拷贝排在核函数后面。此调用返回后，CPU 才检查 65536 字节中的 16384 个整数。",
+    "tip": "主机按下标从 0 到 16383 逐项校验。数据不匹配时打印第一处失败位置。"
+  },
+  {
+    "name": "cuModuleUnload",
+    "action": "卸载模块",
+    "where": "ptxjit.cpp · L316",
+    "code": "316   checkCudaErrors(cuModuleUnload(hModule));",
+    "body": "校验结束，两个数据数组已分别释放。卸载模块后，从中取得的 hKernel 也失效。",
+    "tip": "清理模块不会代替 cudaFree 或 free。显存、主机内存、链接状态与模块都有自己的生命周期。"
+  }
+];
+const ptx=[
+  "ld.param.u64 %rd1, [myKernel_param_0];",
+  "cvta.to.global.u64 %rd2, %rd1;",
+  "mov.u32 %r1, %ctaid.x;",
+  "mov.u32 %r2, %ntid.x;",
+  "mov.u32 %r3, %tid.x;",
+  "mad.lo.s32 %r4, %r1, %r2, %r3;",
+  "mul.wide.s32 %rd3, %r4, 4;",
+  "add.s64 %rd4, %rd2, %rd3;",
+  "st.global.u32 [%rd4], %r4;",
+  "ret;"
+];
+const sass=[
+  "MOV R1, c[0x0][0x28] ;",
+  "S2R R5, SR_CTAID.X ;",
+  "MOV R2, 0x4 ;",
+  "S2R R0, SR_TID.X ;",
+  "IMAD R5, R5, c[0x0][0x0], R0 ;",
+  "IMAD.WIDE R2, R5, R2, c[0x0][0x160] ;",
+  "STG.E.SYS [R2], R5 ;",
+  "EXIT ;"
+];
+txt("fullptx",".version 9.2\n.target sm_75\n.address_size 64\n\n   // .globl   myKernel\n\n.visible .entry myKernel(\n   .param .u64 myKernel_param_0\n)\n{\n   .reg .b32   %r<5>;\n   .reg .b64   %rd<5>;\n\n\n   ld.param.u64   %rd1, [myKernel_param_0];\n   cvta.to.global.u64   %rd2, %rd1;\n   mov.u32  %r1, %ctaid.x;\n   mov.u32  %r2, %ntid.x;\n   mov.u32  %r3, %tid.x;\n   mad.lo.s32  %r4, %r1, %r2, %r3;\n   mul.wide.s32   %rd3, %r4, 4;\n   add.s64  %rd4, %rd2, %rd3;\n   st.global.u32  [%rd4], %r4;\n   ret;\n\n}");
+txt("fullsass",sass.join("\n"));
+function tab(){
+  const thread=location.hash==="#thread";
+  $("host").hidden=thread;
+  $("trace").hidden=!thread;
+  for(const a of all("nav a")){
+    if(a.hash===(thread?"#thread":"#link"))a.setAttribute("aria-current","page");
+    else a.removeAttribute("aria-current");
+  }
+  drawThread();
+}
+function controls(group,labels,suffix,draw){
+  let i=0;
+  const buttons=labels.map((label,j)=>{
+    const button=document.createElement("button");
+    button.textContent=(j+1)+"　"+label;
+    button.addEventListener("click",()=>select(j));
+    $(group).append(button);
+    return button;
+  });
+  function select(j){
+    i=Math.max(0,Math.min(labels.length-1,j));
+    buttons.forEach((b,k)=>b.setAttribute("aria-pressed",String(k===i)));
+    $("prev"+suffix).disabled=i===0;
+    $("next"+suffix).disabled=i===labels.length-1;
+    txt("count"+suffix,(i+1)+" / "+labels.length);
+    draw(i);
+  }
+  $("prev"+suffix).onclick=()=>select(i-1);
+  $("next"+suffix).onclick=()=>select(i+1);
+  select(0);
+  return select;
+}
+const resources=[
+  ["lState",0,5,"可继续链接","已销毁"],
+  ["cuOut",2,5,"可读映像","映像已失效"],
+  ["hModule",3,8,"模块已加载","已卸载"],
+  ["hKernel",4,8,"可提交启动","入口已失效"]
+];
+const chooseCall=controls("phases",calls.map(c=>c.name),"Call",i=>{
+  const c=calls[i];
+  txt("call",c.name+"　"+c.action);
+  txt("where",c.where);
+  txt("callCode",c.code);
+  txt("explain",c.body);
+  txt("after",c.tip);
+  $("objects").replaceChildren();
+  for(const [key,start,end,active,gone] of resources){
+    const div=document.createElement("div"),title=document.createElement("b"),status=document.createElement("span");
+    title.textContent=key;
+    div.dataset.state=i<start?"none":i>=end?"gone":"active";
+    status.textContent=i<start?"未取得":i>=end?gone:key==="lState"&&i>=2?"持有映像":active;
+    div.append(title,status);
+    $("objects").append(div);
+  }
+});
+$("destroy").onclick=()=>chooseCall(5);
+let op=0;
+function drawThread(){
+  const b=+$("block").value,t=+$("thread").value,i=b*256+t,offset=i*4;
+  const hex=n=>"0x"+n.toString(16).toUpperCase();
+  const address=hex(0x10000000+offset);
+  const count=matchMedia("(max-width:560px)").matches?3:matchMedia("(max-width:810px)").matches?5:7;
+  const base=Math.min(16384-count,Math.max(0,i-(count>>1)));
+  txt("tid",b+" × 256 + "+t+" = "+i);
+  txt("offset",i+" × 4 = "+offset+" B");
+  txt("addr",address);
+  $("words").replaceChildren();
+  for(let k=base;k<base+count;k++){
+    const cell=document.createElement("div"),x=document.createElement("small"),v=document.createElement("b");
+    if(k===i)cell.className="current";
+    x.textContent="["+k+"]"; v.textContent=k;
+    cell.append(x,v); $("words").append(cell);
+  }
+  for(const button of all("[data-pick]"))button.setAttribute("aria-pressed",String(button.dataset.pick===b+","+t));
+  txt("result","写入后，上排是数组下标，下排是 int 值。选中线程写 data["+i+"]，占用从基址起第 "+offset+"～"+(offset+3)+" 字节（从 0 开始）。");
+  const rows=[
+    ["38",[0,1],[],
+      "args[0] = &d_data。驱动从主机变量复制 8 字节的设备指针值。假设基址为 0x10000000，所有线程都拿到这个值。",
+      "ptxjit.cpp 的 cuLaunchKernel 接受参数地址表。这版机器码在求地址时直接引用参数所在的常量区，没有另用一条指令读这个参数。"],
+    ["44",[2,3,4,5],[1,3,4],
+      "R5 先取得块号 "+b+"，R0 取得块内编号 "+t+"。IMAD 读出块大小 256，算得 R5 = "+b+" × 256 + "+t+" = "+i+"。",
+      "这里 PTX 的 %r4 和 SASS 的 R5 表达相同结果。寄存器编号由编译器分配，同一个 R5 在不同线程里有各自的值。"],
+    ["51",[6,7],[2,5],
+      "R2 先装入 4。IMAD.WIDE 计算 "+i+" × 4 + 0x10000000 = "+address+"，结果放入 R2、R3 这一对寄存器。",
+      "PTX 的乘法和加法合成了一条宽乘加。c[0x0][0x160] 在这份机器码中提供 data 的基址。该偏移不能当作其他内核的固定地址。"],
+    ["51",[8,9],[6,7],
+      "STG 把 R5 里的 "+i+" 写进 "+address+"，一次写入 4 字节。拷回 CPU 后，h_data["+i+"] 应等于 "+i+"。",
+      "方括号标出地址操作数。R2、R3 给出写到哪里，R5 给出写什么。最后一个线程写完后仍在 65536 字节的分配范围内。"]
+  ];
+  const [line,pi,si,math,why]=rows[op];
+  txt("sourceLine","ptxjit_kernel.cu · L"+line);
+  txt("ptx",pi.map(k=>ptx[k]).join("\n"));
+  txt("sass",si.length?si.map(k=>sass[k]).join("\n"):"此步没有单独的参数加载指令。\n第 3 步的 IMAD.WIDE 直接读参数。");
+  txt("math",math);txt("why",why);
+}
+controls("ops",["读参数","算下标","算地址","写入"],"Op",i=>{op=i;drawThread()});
+for(const [range,number] of [["block","bn"],["thread","tn"]]){
+  const slider=$(range),box=$(number);
+  slider.oninput=()=>{box.value=slider.value;drawThread()};
+  box.oninput=()=>{
+    if(box.value!==""){slider.value=String(Math.round(+box.value));drawThread()}
+  };
+  box.onchange=()=>{box.value=slider.value;drawThread()};
+}
+for(const b of all("[data-pick]")){
+  b.onclick=()=>{
+    [$("block").value,$("thread").value]=b.dataset.pick.split(",");
+    $("bn").value=$("block").value;$("tn").value=$("thread").value;
+    drawThread();
+  };
+}
+addEventListener("hashchange",tab);
+addEventListener("resize",drawThread);
+tab();
+</script>
+</body>
+</html>
