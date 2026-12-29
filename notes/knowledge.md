@@ -4854,3 +4854,55 @@ T400 临时副本读取花朵图同一个点，乘 255 后 L0 的 RGB 约 (168.0
 另一个差异来自参考图的输入。固定 [srand(15234)](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L458) 并不保证各平台的 C 库生成同样的序列。将参考图每格与三次单图渲染匹配，16 格都能逐字节找到对应内容，但有 9 格与本机初始表选择的图片不同，合计影响 147456 个像素。
 
 [上游 PR #510](https://github.com/NVIDIA/cuda-samples/pull/510) 在独立分支中为文件测试使用固定排列，按[通道值之差](../Common/helper_image.h#L598)和[不合格分量占比](../Common/helper_image.h#L622)判断。本机修复版与参考文件逐字节相同，全黑文件有 771611 个通道误差达到阈值，判为失败。学习分支保留官方原始实现。窗口交接过程按源码说明，实测和交互布局对照均未打开 OpenGL 窗口。
+
+## cudaCompressibleMemory 的分配与有效带宽
+
+[分配与回收](../cpp/3_CUDA_Features/cudaCompressibleMemory/cudaCompressibleMemory.html#vmm) · [线程与带宽](../cpp/3_CUDA_Features/cudaCompressibleMemory/cudaCompressibleMemory.html#stride) · [自测](questions.md#释放句柄后还能访问吗)
+
+### 什么决定显存能否压缩
+
+本例保留 `float4 *` 指针和完整的数组长度，计算仍按 `z[i] = a × x[i] + y[i]` 逐分量进行。硬件可以对适合的数据透明压缩。大量重复值、稀疏数据等有机会减少 DRAM 传输、L2 读取和容量占用。实际收益需要拿业务数据测量。[NVIDIA 对可压缩内存的说明](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/virtual-memory-management.html#compressible-memory)
+
+| 要查什么 | 读哪行 | 得到的结论 |
+| --- | --- | --- |
+| 设备支持吗 | [VMM](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L171) 和 [通用压缩](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L182) | 两轮都用 VMM。任一检查不通过，原例两轮都跳过。 |
+| 这次请求了什么 | [setProp](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L38) | `location` 选定当前 GPU。传 true 才把 `compressionType` 设为 `GENERIC`。这里的 `PINNED` 配合设备位置使用，和 `cudaMallocHost` 分配的锁页主机内存要分开看。 |
+| 申请结果如何 | [创建](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L92)后[回查句柄](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L101) | 设备支持也可能因资源限制拿不到压缩属性。实际代码应先确认查询成功，再读返回的属性。 |
+| 传输了多少字节 | [事件计时](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L129)和[带宽公式](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L147) | 公式给出有效带宽。要看实际 DRAM 流量还需硬件计数器。仅看分配属性和一次计时都推不出压缩比。 |
+
+### 从一段地址到一次读写
+
+[main](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L151) 把 `&x` 交给 [allocateCompressible](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L67)。本例 `n = 10485760`，每个 `float4` 有四个单精度分量，共 16 字节。每个数组申请 167772160 字节，即 160 MiB。按 T400 普通分配测得的[最小粒度](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L77) 2 MiB，[向上取整](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L82)后仍是 80 个单位。若申请 161 MiB，要映射 81 个单位即 162 MiB。换设备或属性应重新查询。
+
+| 步骤 | 本例中的状态 |
+| --- | --- |
+| [cuMemAddressReserve](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L86) | 预留连续虚拟地址，把起点写进 `dptr`。还没有物理存储。 |
+| [cuMemCreate](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L92) | 物理分配由 `allocationHandle` 标识。此时 `dptr` 还没关联它。 |
+| [cuMemMap](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L112) | 建立映射。句柄和映射各自持有引用。新映射仍需授权。 |
+| [cuMemRelease](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L118) | 放掉手中这一份句柄引用。映射还在，物理存储仍有效。 |
+| [cuMemSetAccess](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L128) | 允许指定 GPU 读写，参数 1 表示一条访问描述符。通过 [`*adr`](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L134) 把设备地址写回主机变量 `x`。 |
+| [等待 stop](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L134) 后进入 [freeCompressible](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L140) | 调用者确认本次计算已经完成。按匹配的属性重新计算映射长度。 |
+| [cuMemUnmap 与 cuMemAddressFree](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L158) | 先解除映射。这里没有其余映射或句柄，物理分配可回收。再归还预留地址。若解除映射失败，`||` 会短路。 |
+
+把 [VMM 资源的生命周期](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__VA.html) 和本例的三个名字对应起来。`dptr` 用于操作映射，`allocationHandle` 引用物理分配，`adr` 指向调用者存放设备地址的变量。地址已预留、已有映射、已获读写权限是三个不同的状态。
+
+### 两轮里的布尔参数
+
+[第一轮](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L200)分别为输入请求压缩。输出由 `saxpy` 直接写，所以样例按计算能力选择输出属性与输入初始化方式。下表只列通过两个设备检查的情况。
+
+| 分支 | 第一轮 x、y | 第一轮 z | [第二轮](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L238) x、y、z | 两轮如何初始化输入 |
+| --- | --- | --- | --- | --- |
+| [SM 8.0 或 8.6](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L205) | 请求压缩 | 普通 | 普通 | [CPU 填值，再 cudaMemcpy](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L99) |
+| [其余设备](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L214) | 请求压缩 | 请求压缩 | 普通 | [GPU 运行 init](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L116) |
+
+[第二次调用](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L245)沿用 `compressibleZbuf`。到 [launchSaxpy](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L93) 里它只决定初始化方法。即便传 true，第二轮的三个数组也已经按普通属性分配好了。另一个细节出现在第一轮回收时，SM 8.0 和 8.6 分支的 z [分配时传 false](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L209)，[释放时传 true](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L233)。若重查粒度得到的对齐长度与原映射不同，清理就有风险。保留实际映射长度可省去重算。这里没有在相应设备上复现释放失败。
+
+### 线程 6 和最后一轮
+
+T400 运行原例时，VMM 为 1、通用压缩为 0，返回 [EXIT_WAIVED](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L185)。另用临时入口为三个数组都申请普通显存，访问权限均为 0x3，调用 `launchSaxpy(1, x, y, z, n, 1, true)`。下面的配置和计时只来自这次普通分配对照。
+
+1. [saxpy 启动配置](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L121)为 6 个块，每块 1024 个线程。全局编号 6 属于块 0 的线程 6。[跨步循环](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L53)依次访问 `6 → 6150 → 12294 → 18438 → … → 10481670`。每轮跨 6144 项，即同一数组内跨 98304 字节。
+2. 第一轮 [`x[6]` 和 `y[6]`](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L56) 相对各自起点都偏移 96 字节。对四个分量各算 `1 × 1 + 1 = 2`，把 `(2,2,2,2)` 写进 [z 的第 6 号元素](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L60)。每一项只有一个线程写。临时入口回读全部 10485760 项，结果一致。原例只计时。
+3. `10485760 = 1706 × 6144 + 4096`。编号 0～4095 的线程各处理 1707 项，其余线程处理 1706 项。线程 4095 最后访问 10485759。线程 4096 最后访问 10479616，再加 6144 正好等于 n，循环条件不成立。
+
+[计时区间](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L129)只包含一次 SAXPY，分配和初始化在区间外。读 x、读 y、写 z 对应每项 `16 + 16 + 16 = 48` 字节，合计 503316480 字节，即 480 MiB。毫秒换秒乘 1000，字节换十进制 TB 除以 10¹²，合起来就是 `503316480 / 6.771 / 10⁹ ≈ 0.0743 TB/s`。原例按三位小数打印 0.074 TB/s。单次结果适合复核单位，未测可压缩显存的性能。

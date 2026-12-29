@@ -28,7 +28,13 @@
 #ifndef COMP_MALLOC_H
 #define COMP_MALLOC_H
 
+// 这两个函数由 compMalloc.cpp 实现。saxpy.cu 使用 Runtime 的 cudaError_t 接口风格，
+// 内部通过 Driver API 管理地址和物理分配。size 都以字节计，两次传入同一份数组的原始请求长度。
+// allocateCompressible 接收设备指针变量的地址，例如 (void **)&x。成功时 x 可供 GPU 使用。
+// UseCompressibleMemory 决定是否请求 GENERIC 属性。两种取值都走 VMM，只有 true 时回查压缩属性。
 cudaError_t allocateCompressible(void **adr, size_t size, bool UseCompressibleMemory);
+// 回收时传入 x 本身。调用者先等待相关 GPU 操作完成，并保持与分配时匹配的设备和属性，
+// 根据这些条件重新计算对齐长度，再解除映射、释放地址。函数不会把调用者持有的旧指针自动置空。
 cudaError_t freeCompressible(void *ptr, size_t size, bool UseCompressibleMemory);
 
 #endif

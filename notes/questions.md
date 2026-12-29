@@ -1868,6 +1868,28 @@ n = 4 时 x 转成 1，点积为 0。n = 12 时 x 转成 1 + 2⁻¹⁰，点积�
 
 </details>
 
+## 释放句柄后还能访问吗
+
+在[分配与回收](../cpp/3_CUDA_Features/cudaCompressibleMemory/cudaCompressibleMemory.html#vmm)中跳到 [cuMemRelease](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L118)。此时物理分配还在吗？GPU 能马上用 `dptr` 读写吗？若改为申请 161 MiB，按 2 MiB 粒度应解除多大的映射？
+
+<details>
+<summary>核对句柄、映射和权限</summary>
+
+映射仍引用物理分配。GPU 还缺 [cuMemSetAccess](../cpp/3_CUDA_Features/cudaCompressibleMemory/compMalloc.cpp#L128) 这一步授权。申请 161 MiB 要向上对齐到 81 个单位，解除映射时传入 162 MiB 对应的字节数。此例已经释放句柄，解除唯一映射后物理分配可回收，再归还虚拟地址。[逐步对照](knowledge.md#从一段地址到一次读写)
+
+</details>
+
+## 为什么线程 4095 比线程 4096 多算一次
+
+打开[线程与带宽](../cpp/3_CUDA_Features/cudaCompressibleMemory/cudaCompressibleMemory.html#stride)，分别选两个线程并点击最后一轮。下标从 0 开始，哪一个线程恰好写到最后一项？每项有四个分量，为何[有效带宽](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L147)的分子只乘 3？
+
+<details>
+<summary>核对跨步循环和每项字节数</summary>
+
+`10485760 = 1706 × 6144 + 4096`。余下的 4096 项由编号 0～4095 的线程处理。线程 4095 最后写 `z[10485759]`。线程 4096 最后写 `z[10479616]`，再加 6144 正好等于 n，被 `i < n` 拦住。四个分量已经算在 `sizeof(float4)` 里。读两份输入、写一份输出，每项共计 3 × 16 字节。[线程与带宽推导](knowledge.md#线程-6-和最后一轮)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

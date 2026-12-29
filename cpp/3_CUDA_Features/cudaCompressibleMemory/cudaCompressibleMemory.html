@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cudaCompressibleMemory · 一段地址从申请到回收</title>
+<style>
+:root{--ink:#152e40;--muted:#475f70;--line:#d6e1e4;--teal:#00675e;--pale:#e0f5ed;--navy:#112f42;--orange:#a04910;--milk:#fff0d6;--paper:#f3f6f6;--font:system-ui,"Microsoft YaHei",sans-serif;--mono:ui-monospace,Consolas,monospace;color-scheme:light;font:16px/1.6 var(--font);background:var(--paper);color:var(--ink)}
+*{box-sizing:border-box}body,p,h1,h2,h3,figure,pre{margin:0}body{font-variant-numeric:tabular-nums}
+main{max-width:1170px;margin:auto;padding:20px 28px 42px}header,.row,nav,.actions,.slide,.key{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+header,.row{justify-content:space-between}header{color:var(--muted);border-bottom:1px solid var(--line);padding-bottom:12px;font-size:14px}
+header b,.green{color:var(--teal)}header b{letter-spacing:.04em}body{overflow-wrap:anywhere}h1{font-size:clamp(24px,3vw,34px);line-height:1.4;letter-spacing:-.035em;margin:14px 0 5px}h2{font-size:19px}h3{font-size:16px}
+p,small,footer,figcaption{color:var(--muted)}strong{color:var(--ink)}small,figcaption,footer,.hint{font-size:14px}p{margin:4px 0}code,output,pre,.number{font-family:var(--mono)}code,output,h3,summary{overflow-wrap:anywhere}a{color:var(--teal)}
+nav{margin:16px 0}button,nav a{appearance:none;display:inline-block;border-radius:7px;border:1px solid #bdcdd1;color:var(--ink);background:white;font:600 15px/1.45 var(--font);padding:7px 11px;text-decoration:none;cursor:pointer}
+button:hover,nav a:hover{border-color:var(--teal)}button[aria-pressed=true],nav a[aria-current=page]{background:var(--teal);border-color:var(--teal);color:white}
+:focus-visible{outline:3px solid #107fc2;outline-offset:3px}
+.panel,details{min-width:0;border-radius:13px;border:1px solid var(--line);background:white;margin:13px 0;padding:16px 18px}
+details{padding:11px 16px}summary{cursor:pointer;font-weight:600;color:var(--teal)}details p{margin:9px 0}
+pre{white-space:pre;overflow-x:auto;line-height:1.65;font-size:14px;background:var(--navy);color:#f4fcff;border-radius:8px;padding:14px;margin:10px 0;tab-size:4}
+.states,.steps,.triplet{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.states,.steps{grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+.steps button{font-size:14px;text-align:left;padding:9px;overflow-wrap:anywhere}
+.states div,.triplet div{padding:12px;background:#f2f6f7;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
+.states div.on,.triplet div:last-child{background:var(--pale);color:var(--teal);border-color:#abdbca}
+.states small,.states b,.triplet b{display:block}.states small{margin-bottom:3px}.states b{font-size:15px}
+.note{border-left:4px solid var(--teal);background:var(--pale);color:#114839;border-radius:0 8px 8px 0;padding:10px 13px;margin:12px 0}
+.pill{background:var(--pale);color:var(--teal);padding:4px 8px;border-radius:6px;font-size:14px;font-weight:650}
+button:disabled{opacity:.45;cursor:default}.slide{flex-wrap:nowrap;gap:10px;margin:11px 0;font-size:15px}
+input[type=range]{min-width:42px;width:100%;flex:1;accent-color:var(--teal)}
+output{font-size:17px;color:var(--teal);font-weight:700;text-align:right}
+.triplet{grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.triplet b{font:700 17px var(--mono);margin:6px 0}
+#call{white-space:pre-wrap;overflow-wrap:anywhere}#formula{white-space:pre-wrap;overflow-wrap:anywhere}
+.meter{display:flex;height:14px;border-radius:5px;background:var(--orange);overflow:hidden}.meter span{background:var(--teal)}
+#run{display:flex;align-items:center;flex-wrap:wrap;gap:6px}#run span{border:1px solid var(--line);padding:6px 9px;border-radius:6px;background:var(--paper);font:600 15px var(--mono)}
+#run span.current{color:white;background:var(--teal);border-color:var(--teal)}.tiny{font-size:14px}
+footer{margin-top:16px;padding-top:10px;border-top:1px solid var(--line)}
+@media(max-width:850px){.steps,.states{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:16px}.panel{padding:14px}}
+@media(max-width:580px){main{padding:14px 10px 28px}header{gap:4px}.panel,details{padding:12px}button,nav a,.steps button{font-size:14px;padding:7px 9px}nav{gap:5px}.steps button{font-size:13px}.states div{padding:9px}.states b{font-size:14px}.triplet{grid-template-columns:minmax(0,1fr)}.triplet div{padding:9px 12px}pre{font-size:13px}.row{gap:7px}h2{font-size:18px}.hint,.tiny,footer{font-size:13px}header span{font-size:13px}.slide{font-size:14px}output{font-size:15px}.actions{gap:5px}}
+.gridCases{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px;margin:12px 0}
+.gridCases>div{border:1px solid var(--line);padding:10px 13px;border-radius:8px}#device{margin:12px 0}
+</style>
+</head>
+<body>
+<main>
+<header><b>CUDA 03　/　<wbr>cudaCompressibleMemory</b><span>T400 · CUDA 13.2.51 · 普通显存对照</span></header>
+<h1>一段虚拟地址，什么时候能交给 GPU？</h1>
+<p>分配时跟踪地址、句柄和权限。计算时，跟着线程 6 看它每一轮读写的位置。</p>
+<nav aria-label="视图"><a href="#vmm">01　分配与回收</a><a href="#stride">02　线程与带宽</a></nav>
+<section id="memory">
+<div class="panel">
+ <div class="row"><h2>单个数组的生命周期</h2><button id="jump">跳到 cuMemRelease</button></div>
+ <p class="hint">选择步骤，观察每一步成功后的状态。假设只有一份句柄引用和一条映射。</p>
+ <div class="steps" id="stepButtons"></div>
+ <div class="states" id="statuses" aria-live="polite"></div>
+ <div aria-live="polite">
+  <div class="row"><h3 id="stepTitle"></h3><span class="pill" id="line"></span></div>
+   <pre id="call"></pre><p id="meaning" class="note"></p><p id="tip"></p>
+ </div>
+ <div class="row"><button id="prev">← 上一步</button><small id="count"></small><button id="next">下一步 →</button></div>
+</div>
+<div class="panel">
+ <div class="row"><h2>向上对齐多少字节？</h2><div class="actions"><button id="exact">160 MiB</button><button id="pad">161 MiB</button></div></div>
+ <label class="slide">申请量<input aria-label="申请量 MiB" type="range" min="1" max="256" step="1" value="160" id="size"><output id="requested" for="size"></output></label>
+ <div class="meter" aria-hidden="true"><span id="used"></span></div>
+ <div class="row"><small id="units"></small><small style="color:var(--orange)" id="extra"></small></div>
+ <p id="padded"></p>
+ <p class="hint">这里按 T400 普通分配实测粒度 2 MiB 演算。换 GPU 或申请属性时应重新查询。对齐练习独立于下页固定尺寸的 SAXPY。</p>
+</div>
+<div class="panel">
+ <h2>两轮申请中，哪些数组请求压缩？</h2>
+ <p>选一条设备分支，对照 main 传入的参数。表中“请求”表示给分配函数传 true，实际属性还要回查。</p>
+ <div class="actions" id="device"><button data-branch="t400">T400 实测</button><button data-branch="copy">SM 8.0 / 8.6</button><button data-branch="kernel">其余通过检查的 GPU</button></div>
+ <div id="cases" aria-live="polite">
+  <div class="gridCases"><div class="box"><b id="trial1"></b><p id="args1"></p></div><div class="box"><b id="trial2"></b><p id="args2"></p></div></div>
+  <p class="note" id="initMode"></p>
+ </div>
+ <p class="hint">对应 saxpy.cu 第 200～245 行。可切换到“线程与带宽”，展开底部源码对照。</p>
+</div>
+<details><summary>怎样确认这块分配有压缩属性？　·　saxpy.cu 和 compMalloc.cpp</summary>
+ <p>先查设备是否支持。若支持，设置 compressionType 请求 GENERIC。创建完成后再根据实际句柄回查。得到属性也无法直接得出压缩率。</p>
+ <h3>saxpy.cu　·　查询两项设备能力</h3><pre data-file="saxpy.cu">162       findCudaDevice(argc, (const char **)argv);
+163       CUdevice currentDevice;
+164       checkCudaErrors(cuCtxGetDevice(&amp;currentDevice));
+169       int vmm_supported = -1;
+170       checkCudaErrors(
+171           cuDeviceGetAttribute(&amp;vmm_supported, CU_DEVICE_ATTRIBUTE_VIRTUAL_ADDRESS_MANAGEMENT_SUPPORTED, currentDevice));
+172       if (vmm_supported == 0) {
+173           printf(&quot;Device %d doesn&#x27;t support Virtual Memory Management, waiving the execution.\n&quot;, currentDevice);
+174           exit(EXIT_WAIVED);
+175       }
+180       int isCompressionAvailable;
+181       checkCudaErrors(cuDeviceGetAttribute(
+182           &amp;isCompressionAvailable, CU_DEVICE_ATTRIBUTE_GENERIC_COMPRESSION_SUPPORTED, currentDevice));
+183       if (isCompressionAvailable == 0) {
+184           printf(&quot;Device %d doesn&#x27;t support Generic memory compression, waiving the execution.\n&quot;, currentDevice);
+185           exit(EXIT_WAIVED);
+186       }</pre>
+ <h3>compMalloc.cpp　·　设置属性与回查句柄</h3><pre data-file="compMalloc.cpp"> 38   cudaError_t setProp(CUmemAllocationProp *prop, bool UseCompressibleMemory)
+ 39   {
+ 40       CUdevice currentDevice;
+ 44       if (cuCtxGetDevice(&amp;currentDevice) != CUDA_SUCCESS)
+ 45           return cudaErrorMemoryAllocation;
+ 50       memset(prop, 0, sizeof(CUmemAllocationProp));
+ 51       prop-&gt;type          = CU_MEM_ALLOCATION_TYPE_PINNED;
+ 52       prop-&gt;location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+ 53       prop-&gt;location.id   = currentDevice;
+ 58       if (UseCompressibleMemory)
+ 59           prop-&gt;allocFlags.compressionType = CU_MEM_ALLOCATION_COMP_GENERIC;
+ 61       return cudaSuccess;
+ 62   }
+ 99       if (UseCompressibleMemory) {
+100           CUmemAllocationProp allocationProp = {};
+101           cuMemGetAllocationPropertiesFromHandle(&amp;allocationProp, allocationHandle);
+104           if (allocationProp.allocFlags.compressionType != CU_MEM_ALLOCATION_COMP_GENERIC) {
+105               printf(&quot;Could not allocate compressible memory... so waiving execution\n&quot;);
+106               exit(EXIT_WAIVED);
+107           }
+108       }</pre>
+</details>
+<details><summary>源码对照　·　compMalloc.cpp</summary><pre data-file="compMalloc.cpp"> 67   cudaError_t allocateCompressible(void **adr, size_t size, bool UseCompressibleMemory)
+ 68   {
+ 69       CUmemAllocationProp prop = {};
+ 70       cudaError_t         err  = setProp(&amp;prop, UseCompressibleMemory);
+ 71       if (err != cudaSuccess)
+ 72           return err;
+ 76       size_t granularity = 0;
+ 77       if (cuMemGetAllocationGranularity(&amp;granularity, &amp;prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM) != CUDA_SUCCESS)
+ 78           return cudaErrorMemoryAllocation;
+ 82       size = ((size - 1) / granularity + 1) * granularity;
+ 83       CUdeviceptr dptr;
+ 86       if (cuMemAddressReserve(&amp;dptr, size, 0, 0, 0) != CUDA_SUCCESS)
+ 87           return cudaErrorMemoryAllocation;
+ 91       CUmemGenericAllocationHandle allocationHandle;
+ 92       if (cuMemCreate(&amp;allocationHandle, size, &amp;prop, 0) != CUDA_SUCCESS)
+ 93           return cudaErrorMemoryAllocation;
+112       if (cuMemMap(dptr, size, 0, allocationHandle, 0) != CUDA_SUCCESS)
+113           return cudaErrorMemoryAllocation;
+118       if (cuMemRelease(allocationHandle) != CUDA_SUCCESS)
+119           return cudaErrorMemoryAllocation;
+123       CUmemAccessDesc accessDescriptor;
+124       accessDescriptor.location.id   = prop.location.id;
+125       accessDescriptor.location.type = prop.location.type;
+126       accessDescriptor.flags         = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+128       if (cuMemSetAccess(dptr, size, &amp;accessDescriptor, 1) != CUDA_SUCCESS)
+129           return cudaErrorMemoryAllocation;
+134       *adr = (void *)dptr;
+135       return cudaSuccess;
+136   }</pre><pre data-file="compMalloc.cpp">140   cudaError_t freeCompressible(void *ptr, size_t size, bool UseCompressibleMemory)
+141   {
+142       CUmemAllocationProp prop = {};
+143       cudaError_t         err  = setProp(&amp;prop, UseCompressibleMemory);
+144       if (err != cudaSuccess)
+145           return err;
+149       size_t granularity = 0;
+150       if (cuMemGetAllocationGranularity(&amp;granularity, &amp;prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM) != CUDA_SUCCESS)
+151           return cudaErrorMemoryAllocation;
+152       size = ((size - 1) / granularity + 1) * granularity;
+154       if (ptr == NULL)
+155           return cudaSuccess;
+158       if (cuMemUnmap((CUdeviceptr)ptr, size) != CUDA_SUCCESS || cuMemAddressFree((CUdeviceptr)ptr, size) != CUDA_SUCCESS)
+159           return cudaErrorInvalidValue;
+160       return cudaSuccess;
+161   }</pre></details>
+</section>
+<section id="compute" hidden>
+<div class="panel">
+ <div class="row"><h2>6 个块如何遍历 10485760 个 float4</h2><span class="pill">每块 1024 个线程</span></div>
+ <p>每个线程先处理与自己全局编号相同的项，下一轮加上整个网格的线程数。试试 4095 和 4096 的区别。</p>
+ <div id="presets" class="actions"><button data-id="6">线程 6</button><button data-id="4095">线程 4095</button><button data-id="4096">线程 4096</button><button data-id="6143">最后一个线程</button></div>
+ <label class="slide">全局编号<input aria-label="全局线程编号" id="tid" type="range" min="0" max="6143" step="1" value="6"><output id="idOut" for="tid"></output></label>
+ <div class="row"><b id="coords"></b><small id="work"></small></div>
+ <div id="run" aria-label="本线程历次访问的下标"></div>
+ <label class="slide">循环序号<input aria-label="从零开始的轮次" type="range" min="0" max="1706" value="0" id="round"><output for="round" id="roundOut"></output></label>
+ <div class="row"><button id="first">回到第 0 轮</button><b id="index"></b><button id="last">最后一轮</button></div>
+ <div class="triplet" id="vectors" aria-live="polite"></div>
+ <p id="desc" class="note"></p>
+</div>
+<div class="panel">
+ <div class="row"><h2>只算一次 SAXPY 的有效带宽</h2><button id="recorded">恢复 6.771 ms</button></div>
+ <p>每项读 x 和 y，写 z，每次各 16 字节。三个数组共访问 480 MiB。事件区间不包含分配和初始化。</p>
+ <label class="slide">事件时间<input aria-label="核函数时间，毫秒" id="time" type="range" min="0.1" max="20" step="0.001" value="6.771"><output for="time" id="timeOut"></output></label>
+ <pre id="formula"></pre><p id="statusTime"></p>
+</div>
+<details><summary>源码对照　·　saxpy.cu 的内核、事件和两轮参数</summary><pre data-file="saxpy.cu"> 47   __global__ void saxpy(const float a, const float4 *x, const float4 *y, float4 *z, const size_t n)
+ 48   {
+ 53       for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i &lt; n; i += gridDim.x * blockDim.x) {
+ 56           const float4 x4 = x[i];
+ 57           const float4 y4 = y[i];
+ 60           z[i]            = make_float4(a * x4.x + y4.x, a * x4.y + y4.y, a * x4.z + y4.z, a * x4.w + y4.w);
+ 61       }
+ 62   }
+ 66   __global__ void init(float4 *x, float4 *y, const float val, const size_t n)
+ 67   {
+ 68       const float4 val4 = make_float4(val, val, val, val);
+ 69       for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i &lt; n; i += gridDim.x * blockDim.x) {
+ 70           x[i] = y[i] = val4;
+ 71       }
+ 72   }</pre><pre data-file="saxpy.cu"> 76   void launchSaxpy(const float  a,
+ 77                    float4      *x,
+ 78                    float4      *y,
+ 79                    float4      *z,
+ 80                    const size_t n,
+ 81                    const float  init_val,
+ 82                    const bool   compressibleZbuf)
+ 83   {
+ 84       cudaEvent_t start, stop;
+ 85       float       ms;
+ 86       int         blockSize;
+ 87       int         minGridSize;
+ 88       dim3        threads, blocks;
+ 93       if (!compressibleZbuf) {
+ 94           // We are on config where compressible buffer can only be initialized through cudaMemcpy
+ 95           // hence, x &amp; y buffers are allocated as compressible and initialized via cudaMemcpy
+ 96           // whereas z buffer is allocated as non-compressible.
+ 99           float4 *h_x = (float4 *)malloc(sizeof(float4) * n);
+100           float4 *h_y = (float4 *)malloc(sizeof(float4) * n);
+101           for (int i = 0; i &lt; n; i++) {
+102               h_x[i].x = h_x[i].y = h_x[i].z = h_x[i].w = init_val;
+103               h_y[i].x = h_y[i].y = h_y[i].z = h_y[i].w = init_val;
+104           }
+105           checkCudaErrors(cudaMemcpy(x, h_x, sizeof(float4) * n, cudaMemcpyHostToDevice));
+106           checkCudaErrors(cudaMemcpy(y, h_y, sizeof(float4) * n, cudaMemcpyHostToDevice));
+107           free(h_x);
+108           free(h_y);
+109       }
+110       else {
+113           checkCudaErrors(cudaOccupancyMaxPotentialBlockSize(&amp;minGridSize, &amp;blockSize, (void *)init));
+114           threads = dim3(blockSize, 1, 1);
+115           blocks  = dim3(minGridSize, 1, 1);
+116           init&lt;&lt;&lt;blocks, threads&gt;&gt;&gt;(x, y, init_val, n);
+117       }
+121       checkCudaErrors(cudaOccupancyMaxPotentialBlockSize(&amp;minGridSize, &amp;blockSize, (void *)saxpy));
+122       threads = dim3(blockSize, 1, 1);
+123       blocks  = dim3(minGridSize, 1, 1);
+127       checkCudaErrors(cudaEventCreate(&amp;start));
+128       checkCudaErrors(cudaEventCreate(&amp;stop));
+129       checkCudaErrors(cudaEventRecord(start));
+130       saxpy&lt;&lt;&lt;blocks, threads&gt;&gt;&gt;(a, x, y, z, n);
+131       checkCudaErrors(cudaEventRecord(stop));
+134       checkCudaErrors(cudaEventSynchronize(stop));
+135       checkCudaErrors(cudaEventElapsedTime(&amp;ms, start, stop));
+142       const size_t size = n * sizeof(float4);
+143       printf(&quot;Running saxpy with %d blocks x %d threads = %.3f ms %.3f TB/s\n&quot;,
+144              blocks.x,
+145              threads.x,
+146              ms,
+147              (size * 3) / ms / 1e9);
+148   }</pre><pre data-file="saxpy.cu">151   int main(int argc, char **argv)
+154       const size_t n = 10485760;
+191       int major, minor;
+192       checkCudaErrors(cuDeviceGetAttribute(&amp;major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, currentDevice));
+193       checkCudaErrors(cuDeviceGetAttribute(&amp;minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, currentDevice));
+194       float4      *x, *y, *z;
+195       const size_t size = n * sizeof(float4);
+200       checkCudaErrors(allocateCompressible((void **)&amp;x, size, true));
+201       checkCudaErrors(allocateCompressible((void **)&amp;y, size, true));
+202       bool compressibleZbuf = 0;
+205       if ((major == 8 &amp;&amp; minor == 0) || (major == 8 &amp;&amp; minor == 6)) {
+206           // On SM 8.0 and 8.6 GPUs compressible buffer can only be initialized
+207           // through cudaMemcpy.
+208           printf(&quot;allocating non-compressible Z buffer\n&quot;);
+209           checkCudaErrors(allocateCompressible((void **)&amp;z, size, false));
+210           compressibleZbuf = 0;
+211       }
+212       else {
+214           checkCudaErrors(allocateCompressible((void **)&amp;z, size, true));
+215           compressibleZbuf = 1;
+216       }
+220       printf(&quot;Running saxpy on %zu bytes of Compressible memory\n&quot;, size);
+222       const float a        = 1.0f;
+223       const float init_val = 1.0f;
+225       launchSaxpy(a, x, y, z, n, init_val, compressibleZbuf);
+228       checkCudaErrors(freeCompressible(x, size, true));
+229       checkCudaErrors(freeCompressible(y, size, true));
+233       checkCudaErrors(freeCompressible(z, size, true));
+235       printf(&quot;Running saxpy on %zu bytes of Non-Compressible memory\n&quot;, size);
+236       // Allocating non-compressible memory
+238       checkCudaErrors(allocateCompressible((void **)&amp;x, size, false));
+239       checkCudaErrors(allocateCompressible((void **)&amp;y, size, false));
+240       checkCudaErrors(allocateCompressible((void **)&amp;z, size, false));
+245       launchSaxpy(a, x, y, z, n, init_val, compressibleZbuf);
+247       checkCudaErrors(freeCompressible(x, size, false));
+248       checkCudaErrors(freeCompressible(y, size, false));
+249       checkCudaErrors(freeCompressible(z, size, false));</pre></details>
+</section>
+<footer>原例在 T400 上检查到通用显存压缩不可用，以 EXIT_WAIVED 退出。临时入口另外运行了相同的普通分配和计算函数，全部输出通过。此页离线演示，不会调用 GPU，也不预测压缩加速比。</footer>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+function showView() {
+  const stride = location.hash === "#stride";
+  $("memory").hidden = stride;
+  $("compute").hidden = !stride;
+  document.querySelectorAll("nav a").forEach(link => {
+    if (link.hash === (stride ? "#stride" : "#vmm")) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+}
+addEventListener("hashchange", showView);
+showView();
+
+const steps = [
+  {
+    label:"设置属性", title:"先确定内存的位置与属性", line:"第 51～59 行", code:" 51       prop->type          = CU_MEM_ALLOCATION_TYPE_PINNED;\n 52       prop->location.type = CU_MEM_LOCATION_TYPE_DEVICE;\n 53       prop->location.id   = currentDevice;\n 58       if (UseCompressibleMemory)\n 59           prop->allocFlags.compressionType = CU_MEM_ALLOCATION_COMP_GENERIC;",
+    meaning:"location 指向当前 GPU。UseCompressibleMemory 为 true 时才请求 GENERIC。本页普通显存的对照实验传入 false。",
+    tip:"先用这组属性查询最小分配粒度，再把申请长度向上对齐。下方可以尝试 160 MiB 和 161 MiB。"
+  },
+  {
+    label:"预留地址", title:"dptr 有值，GPU 还不能读写", line:"第 86 行", code:" 86       if (cuMemAddressReserve(&dptr, size, 0, 0, 0) != CUDA_SUCCESS)",
+    meaning:"只预留一段连续的虚拟地址。它还没有对应的物理存储。",
+    tip:"size 以字节计。后三个 0 表示默认对齐、无首选地址和保留标志置零。"
+  },
+  {
+    label:"创建分配", title:"拿到物理分配的句柄", line:"第 92 行", code:" 92       if (cuMemCreate(&allocationHandle, size, &prop, 0) != CUDA_SUCCESS)",
+    meaning:"allocationHandle 标识新建的物理分配。它和上一步的虚拟地址 dptr 还没有关联。",
+    tip:"请求压缩时，创建成功后还要用 cuMemGetAllocationPropertiesFromHandle 核对实际分配的属性。"
+  },
+  {
+    label:"建立映射", title:"把地址范围关联到物理分配", line:"第 112 行", code:"112       if (cuMemMap(dptr, size, 0, allocationHandle, 0) != CUDA_SUCCESS)",
+    meaning:"dptr 开始的 size 字节映射到分配的起点。现在句柄和映射都引用它。",
+    tip:"新映射尚未授予设备访问权限。此时就启动核函数访问这段内存会出错。"
+  },
+  {
+    label:"释放句柄", title:"少了一份引用，映射仍然有效", line:"第 118 行", code:"118       if (cuMemRelease(allocationHandle) != CUDA_SUCCESS)",
+    meaning:"当前代码不再持有 allocationHandle。cuMemMap 建立的映射仍引用原来的物理分配，因此存储得以保留。",
+    tip:"对照前后两步。此时仍不能读写，原因是尚未授权。下一步只需 dptr、长度和访问描述符。"
+  },
+  {
+    label:"授权读写", title:"把可读写的设备地址交还给调用者", line:"第 124～134 行", code:"124       accessDescriptor.location.id   = prop.location.id;\n125       accessDescriptor.location.type = prop.location.type;\n126       accessDescriptor.flags         = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;\n128       if (cuMemSetAccess(dptr, size, &accessDescriptor, 1) != CUDA_SUCCESS)\n134       *adr = (void *)dptr;",
+    meaning:"允许描述符指定的 GPU 读写这段地址。最后的 1 表示只有一条访问描述符。",
+    tip:"*adr 写回的是设备地址。对 x、y、z 各完成一次这样的分配，就可以初始化并执行 SAXPY。回收前要先等 GPU 用完数组。"
+  },
+  {
+    label:"解除映射", title:"解除映射，地址范围仍然保留", line:"第 158 行左侧", code:"158       if (cuMemUnmap((CUdeviceptr)ptr, size) != CUDA_SUCCESS || cuMemAddressFree((CUdeviceptr)ptr, size) != CUDA_SUCCESS)",
+    meaning:"原例在同一行用 || 串起两次调用。先执行左侧 cuMemUnmap。本例没有其他句柄引用或映射，物理存储可以回收。",
+    tip:"这一步展示的是两次调用之间的状态。虚拟地址仍被预留，已经不能通过旧指针读写。"
+  },
+  {
+    label:"归还地址", title:"归还预留的虚拟地址范围", line:"第 158 行右侧", code:"158       if (cuMemUnmap((CUdeviceptr)ptr, size) != CUDA_SUCCESS || cuMemAddressFree((CUdeviceptr)ptr, size) != CUDA_SUCCESS)",
+    meaning:"cuMemUnmap 成功后，|| 的左侧为假，继续执行右侧的 cuMemAddressFree。至此本次申请的资源全部释放。",
+    tip:"若左侧解除映射失败，右侧会被短路。实际项目还应检查每一步的返回值，避免继续使用失效的指针。"
+  }
+];
+let stepIndex = 0;
+steps.forEach((step, i) => {
+  const button = document.createElement("button");
+  button.textContent = `${i + 1}　${step.label}`;
+  button.onclick = () => selectStep(i);
+  $("stepButtons").append(button);
+});
+function selectStep(i) {
+  stepIndex = i;
+  const step = steps[i];
+  [...$("stepButtons").children].forEach((button,k) => button.setAttribute("aria-pressed", k === i));
+  const states = [
+    ["虚拟地址", i >= 1 && i <= 6, i === 0 ? "尚未预留" : i === 7 ? "已归还" : "已预留"],
+    ["物理分配", i >= 2 && i <= 5, i < 2 ? "尚未创建" : i >= 6 ? "可回收" : "已分配"],
+    ["句柄引用", i === 2 || i === 3, i < 2 ? "尚未取得" : i >= 4 ? "已释放" : "持有 1 份"],
+    ["映射与权限", i >= 3 && i <= 5, i < 3 ? "未映射" : i >= 6 ? "已解除" : i === 5 ? "GPU 可读写" : "已映射，未授权"]
+  ];
+  $("statuses").innerHTML = states.map(([name,on,value]) =>
+    `<div class="${on ? "on" : ""}"><small>${name}</small><b>${value}</b></div>`).join("");
+  $("stepTitle").textContent = step.title;
+  $("line").textContent = "compMalloc.cpp · " + step.line;
+  $("call").textContent = step.code;
+  $("meaning").textContent = step.meaning;
+  $("tip").textContent = step.tip;
+  $("count").textContent = `第 ${i+1} / ${steps.length} 步`;
+  $("prev").disabled = i === 0;
+  $("next").disabled = i === steps.length - 1;
+}
+$("prev").onclick = () => selectStep(stepIndex - 1);
+$("next").onclick = () => selectStep(stepIndex + 1);
+$("jump").onclick = () => selectStep(4);
+selectStep(0);
+
+function alignSize() {
+  const requested = Number($("size").value);
+  const units = Math.ceil(requested / 2);
+  const actual = units * 2;
+  $("requested").textContent = requested + " MiB";
+  $("used").style.width = requested * 100 / actual + "%";
+  $("units").textContent = `${units} 个单位 × 2 MiB = ${actual} MiB`;
+  $("extra").textContent = `补齐 ${actual - requested} MiB`;
+  $("padded").textContent = `申请 ${requested * 1048576} 字节。映射和解除映射都传 ${actual * 1048576} 字节。`;
+}
+$("size").oninput = alignSize;
+$("exact").onclick = () => { $("size").value = 160; alignSize(); };
+$("pad").onclick = () => { $("size").value = 161; alignSize(); };
+alignSize();
+
+function drawAllocation(branch) {
+  const gated = branch === "t400", copy = branch === "copy";
+  [...$("device").children].forEach(b => b.setAttribute("aria-pressed", b.dataset.branch === branch));
+  $("trial1").textContent = gated ? "原例 · 两轮均跳过" : "第一轮 · 测试压缩属性";
+  $("trial2").textContent = gated ? "另行验证 · 普通显存" : "第二轮 · 普通显存对照";
+  $("args1").textContent = gated ? "VMM = 1，通用压缩 = 0。程序在第一次分配前返回 2。" :
+    (copy ? "x、y 请求压缩，z 用普通显存。" : "x、y、z 分别请求压缩，逐一检查。");
+  $("args2").textContent = "x、y、z 均传 false，全部用普通显存。";
+  $("initMode").textContent = gated ? "临时入口用普通分配，再传 true 给 launchSaxpy 选择 GPU 初始化。分配属性保持不变。" :
+    (copy ? "两轮都用 CPU 填充 x、y，再由 cudaMemcpy 拷入。两轮的输出都写入普通显存 z。" :
+     "两轮都传 true 给 launchSaxpy，由 init 在 GPU 上填充 x、y。第二轮的 z 依然是普通显存。");
+}
+$("device").onclick = event => {
+  if (event.target.dataset.branch) drawAllocation(event.target.dataset.branch);
+};
+drawAllocation("t400");
+
+const n = 10485760, threads = 1024, stride = 6 * threads, itemBytes = 16;
+function drawThread() {
+  const tid = Number($("tid").value);
+  const lastRound = Math.floor((n - 1 - tid) / stride);
+  $("round").max = lastRound;
+  const r = Number($("round").value);
+  const i = tid + r * stride;
+  $("idOut").textContent = tid;
+  $("roundOut").textContent = r;
+  $("coords").textContent = `blockIdx.x = ${Math.floor(tid / threads)}，threadIdx.x = ${tid % threads}`;
+  $("work").textContent = `执行 ${lastRound + 1} 次 · 循环序号 0～${lastRound}`;
+  [...$("presets").children].forEach(b => b.setAttribute("aria-pressed", Number(b.dataset.id) === tid));
+  const rounds = [...new Set([0, 1, 2, 3, r, lastRound])].sort((a,b) => a-b);
+  $("run").innerHTML = rounds.map((k,j) => {
+    const link = j === 0 ? "" : k === rounds[j-1] + 1 ? " → " : " … ";
+    return `${link}<span class="${k === r ? "current" : ""}" title="第 ${k} 轮">${tid+k*stride}</span>`;
+  }).join("");
+  $("index").textContent = `i = ${tid} + ${r} × ${stride} = ${i}`;
+  $("vectors").innerHTML = [["读 x",1],["读 y",1],["写 z",2]].map(([name,v]) =>
+    `<div>${name}[${i}]<b>(${v}, ${v}, ${v}, ${v})</b><small>字节偏移 ${i * itemBytes}</small></div>`).join("");
+  const next = i + stride;
+  $("desc").textContent = "四个分量分别计算 1 × 1 + 1 = 2。每轮跨 6144 项，每个数组内跨 98304 字节。" +
+    (r === lastRound ? `再加一次得到 ${next} ≥ ${n}，退出循环。` : `下一轮访问下标 ${next}。`);
+  $("first").disabled = r === 0;
+  $("last").disabled = r === lastRound;
+}
+$("presets").onclick = event => {
+  if (event.target.dataset.id === undefined) return;
+  $("tid").value = event.target.dataset.id;
+  drawThread();
+};
+$("tid").oninput = $("round").oninput = drawThread;
+$("first").onclick = () => { $("round").value = 0; drawThread(); };
+$("last").onclick = () => { $("round").value = $("round").max; drawThread(); };
+drawThread();
+
+function showTime() {
+  const ms = Number($("time").value), bytes = n * itemBytes * 3;
+  $("timeOut").textContent = ms.toFixed(3) + " ms";
+  $("formula").textContent = `${n} × ${itemBytes} × 3 = ${bytes} 字节\n${bytes} ÷ ${ms.toFixed(3)} ÷ 10⁹ ≈ ${(bytes/ms/1e9).toFixed(4)} TB/s`;
+  $("statusTime").textContent = (ms === 6.771 ? "这是 T400 普通显存的一次记录。" : "当前时间为假设值，只用于练习换算。") +
+    "有效带宽按程序读写量计算，实际 DRAM 流量还会受缓存和压缩等因素影响。";
+}
+$("time").oninput = showTime;
+$("recorded").onclick = () => { $("time").value = 6.771; showTime(); };
+showTime();
+</script>
+</body>
+</html>
