@@ -1794,6 +1794,30 @@ n = 4 时 x 转成 1，点积为 0。n = 12 时 x 转成 1 + 2⁻¹⁰，点积�
 
 </details>
 
+## 线程 6 会取回自己压入的值吗
+
+切换[两种线程顺序](../cpp/3_CUDA_Features/newdelete/newdelete.html#stack)。假设 8 个线程里，4、0、6、2 按这个顺序完成 push，线程 4 和 1 先后完成最初两次 pop。线程 6 写了哪个栈下标，谁会把它写进 d_result？如果刚完成原子加就允许 pop，会出什么问题？
+
+<details>
+<summary>核对取号和数据归属</summary>
+
+第三次 push 由线程 6 执行，旧栈顶为 1，写入 s_data[2] = 6 >> 1 = 3。整个栈为 [2, 0, 3, 1]。线程 4 取到旧栈顶 3，把 1 写到 d_result[4]。线程 1 取到旧栈顶 2，把 3 写到 d_result[1]。线程号、栈下标与元素值分别由不同的表达式决定。
+
+[原子加](../cpp/3_CUDA_Features/newdelete/container.hpp#L110) 先改变栈顶，[数据写入](../cpp/3_CUDA_Features/newdelete/container.hpp#L112)随后才发生。需要[第二次块同步](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L162)保证全部压栈者都写完。第一次同步保护对象构造。[完整推演](knowledge.md#两次-placement-new-和两次同步)
+
+</details>
+
+## 空槽数量对不对
+
+在[结果校验页](../cpp/3_CUDA_Features/newdelete/newdelete.html#check)选“缺少尾项”。8 个线程中有 4 个偶数线程负责压入。排序后得到 `[-1, -1, -1, -1, -1, 0, 1, 2]`，为什么原版返回 true？第一个应该报错的下标是多少？
+
+<details>
+<summary>核对原版与完整校验</summary>
+
+[原来的条件](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L273)只把最后三项和 0、1、2 比较。完整校验应知道 4 个有效值对应 4 个空槽，所以下标 4 应该是 0，实际却是 −1。若全为 −1，原版一次有效值比较都没有执行。[校验推演与独立修复](knowledge.md#为什么全是负一也会通过)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

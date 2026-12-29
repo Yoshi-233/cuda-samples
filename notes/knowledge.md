@@ -4677,3 +4677,50 @@ A、B 每条还需 32 字节填充。C、D 先后各占 128 × 128 × 4 = 64 KiB
 | 5 | 0 | 0 | 1、145 | [18][5]、[147][5] |
 | 13 | 0 | 1 | 3、147 | [18][13]、[147][13] |
 | 69 | 8 | 0 | 1、145 | [18][5]、[147][5] |
+
+## newdelete 的对象和存储
+
+[主机入口](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L344) · [基类和两个构造函数](../cpp/3_CUDA_Features/newdelete/container.hpp#L36) · [对象的生命周期](../cpp/3_CUDA_Features/newdelete/newdelete.html#lifetime) · [线程 6 的数据](../cpp/3_CUDA_Features/newdelete/newdelete.html#stack) · [测试能发现哪些错误](../cpp/3_CUDA_Features/newdelete/newdelete.html#check) · [自测](questions.md#线程-6-会取回自己压入的值吗)
+
+一讲，建议投入 40%。第一组把对象放在设备堆上，跨几次核函数启动使用。第二、三组把对象放在共享内存里，同一个 block 的线程协作使用。阅读时先找对象本身的地址，再找元素数组，最后看谁负责回收。
+
+### 为什么需要二级指针
+
+[主机设置设备堆](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L356)时请求 128 MiB。这个限额供设备端动态分配使用，与后面的主机端 cudaMalloc 分开计算。主机向 [vectorCreate](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L59) 传入 d_container 的值，核函数用 `*g_container = new Vector<int>(max_size)` 把实际对象的地址写进设备上的指针槽。后续核函数接收相同的槽地址，就能读到同一个对象指针。
+
+| 存储 | 在哪里产生 | 在哪里释放 |
+| --- | --- | --- |
+| 设备上的指针槽，64 位环境通常 8 字节 | 主机 [cudaMalloc](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L363) | 主机 [cudaFree(d_container)](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L378) |
+| Vector 对象 | 设备线程 [`new Vector<int>`](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L68) | 设备线程 [delete *g_container](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L119) |
+| 16384 个 int，64 KiB | 构造函数 [`new T[max_size]`](../cpp/3_CUDA_Features/newdelete/container.hpp#L77) | [派生类析构函数](../cpp/3_CUDA_Features/newdelete/container.hpp#L96)里的 delete[] |
+| d_result，第一组共 16384 个 int | [testContainer](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L283) 里单独申请 | CPU 拷回并检查后 [cudaFree(d_result)](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L299) |
+
+销毁对象时先通过[虚析构](../cpp/3_CUDA_Features/newdelete/container.hpp#L45)释放元素数组，再释放对象本身。此时指针槽还在，槽里的地址已经失效。由于 d_result 单独分配，删除容器不会妨碍随后拷回结果。带虚函数的对象在 GPU 端构造并在那里调用虚函数，不能把 CPU 构造好的多态对象整块复制过去直接调用。[CUDA 的虚函数限制](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#virtual-functions)
+
+### 两次 placement new 和两次同步
+
+[placementNew](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L130) 预留 s_buffer 放对象，s_data 放 1024 个 int，s_vector 保存对象指针。线程 0 在 s_buffer 上构造对象，[第二个构造函数](../cpp/3_CUDA_Features/newdelete/container.hpp#L83) 又在给定的 s_data 上放置元素。这里没有向设备堆申请这两块存储。块结束后共享内存失效，不会自动调用 placement new 对象的析构函数。原例的析构函数会执行 delete[]，不能照搬到借用共享存储的路径。
+
+- [第一次块同步](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L150) 等线程 0 构造对象，防止其他线程提前读取指针或栈顶。
+- [第二次块同步](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L162) 等所有偶数线程把数据写完。每次 [push](../cpp/3_CUDA_Features/newdelete/container.hpp#L104) 的原子加先推进栈顶，普通数组写入在后面。要是另一个线程在这两步之间 pop，就可能拿到还没有写好的位置。
+- 第一组的生产者跨越多个 block，依靠[同一流里先后提交的核函数](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L290)隔开两个阶段。单个 block 的屏障无法替其他 block 保证写入完成。
+
+[交互图](../cpp/3_CUDA_Features/newdelete/newdelete.html#stack)用 8 个线程模拟第二组。顺序 A 中，线程 4、0、6、2 依次取得写入位置，栈内从低到高是 [2, 0, 3, 1]。线程 6 压入的 3 在 s_data[2]。同步后，线程 4 先读出 1，线程 1 再用旧栈顶 2 取出 3，写到 d_result[1]。切换到顺序 B，同一个 3 会被线程 7 取走。两种顺序是教学推演。
+
+[原例的 pop](../cpp/3_CUDA_Features/newdelete/container.hpp#L118) 在普通读取 m_top 后进行原子减，另一个线程可能也看到了同一个非负值。真正取得的旧值还要检查，多个尝试甚至会让栈顶小于 −1。普通读取与其他线程的原子写混用还存在竞态。加上 push 没有容量检查，不能将这个示例容器直接当成通用并发栈。
+
+[第三组](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L191)沿用相同的构造和同步流程。线程 6 压入的结构体为 `{3, 0, 0.005859375f, 0.0f}`，出栈时只回写 a 字段。因此三组默认测试全通过也不能证明其余字段都正确。
+
+### 为什么全是负一也会通过
+
+[原 checkResult](../cpp/3_CUDA_Features/newdelete/newdelete.cu#L247) 排序后跳过开头的 −1，遇到第一项有效值才开始和 0、1、2、… 比较。若全部是 −1，test 一直为 false，短路条件让比较一次也不执行。若仅返回 0、1、2，检查也不知道还缺少 3。完整检查需要预先知道有效项数。
+
+| 测试 | 总槽数 | 有效项 | 应有的 −1 |
+| --- | --- | --- | --- |
+| 设备堆 | 128 × 128 | 128 个 block 各一次，0～127 | 16256 |
+| 共享内存 int | 1024 | 偶数线程各一次，0～511 | 512 |
+| 共享内存结构体 | 1024 | 只核对 a，0～511 | 512 |
+
+在[校验页](../cpp/3_CUDA_Features/newdelete/newdelete.html#check)选全空、缺少尾项和多出一项，三者都能通过原检查。独立的 [NVIDIA PR #509](https://github.com/NVIDIA/cuda-samples/pull/509) 让调用方传入期望有效数，排序后逐项检查空槽和数值。设备端实现不变，学习分支保留原始校验。
+
+在 T400 上用 CUDA 13.2 向设备结果数组写入 8 组人工数据，再分别调用原版和修复版的主机校验。原版误收上述 3 组，修复版接受 2 组合法排列并拒绝 6 组错误数据。两个版本的默认三组测试均通过，修复版还运行了 37 组额外的 GPU 配置。

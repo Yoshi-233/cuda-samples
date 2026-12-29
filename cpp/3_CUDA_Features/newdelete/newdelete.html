@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>newdelete · 一个对象由谁管理？</title>
+<style>
+:root{color-scheme:light;--ink:#162f43;--dim:#4e6473;--line:#cfdde3;--navy:#173549;--teal:#007465;--soft:#e0f3ed;--warm:#a64113;--tan:#fff0df;font:16px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:#f4f7f7}
+*{box-sizing:border-box}body,h1,h2,h3,p{margin:0}body{font-variant-numeric:tabular-nums}
+main{max-width:1120px;margin:auto;padding:24px 30px 48px}
+header,nav,.row,.buttons,.status{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+header,.row,.status{justify-content:space-between}
+header{font-size:14px;border-bottom:1px solid var(--line);padding-bottom:12px}
+header b{color:var(--teal);letter-spacing:.07em}
+header span,p,small,footer{color:var(--dim)}
+h1{font-size:clamp(23px,3vw,33px);margin:18px 0 6px;line-height:1.35}
+h2{font-size:19px}h3{font-size:16px}
+code,pre{font-family:ui-monospace,"Cascadia Code",Consolas,monospace}
+code{overflow-wrap:anywhere}
+button,nav a{font:600 15px/1.5 system-ui,sans-serif;display:inline-block;color:var(--ink);border:1px solid var(--line);background:white;border-radius:7px;text-decoration:none;padding:6px 12px;cursor:pointer}
+nav{margin-top:16px}nav a{background:#e3ebed;border-color:transparent}
+nav a[aria-current=page]{color:#fff;background:var(--teal)}
+button:hover:not(:disabled),nav a:hover{border-color:var(--teal)}
+button[aria-pressed=true]{color:white;background:var(--navy);border-color:var(--navy)}
+button:disabled{opacity:.47;cursor:default}
+:focus-visible{outline:3px solid #3395d6;outline-offset:3px}
+.row,.choices{margin:17px 0 12px}
+.status{color:white;border-radius:10px;background:var(--navy);padding:13px 16px;margin:14px 0}
+.status b{font-size:18px}.status code{color:#c8ebe3}
+.rail{display:flex;gap:5px;margin:12px 0;flex-wrap:wrap}
+.rail button{flex:1;padding:5px 6px;min-width:40px}
+.grid,.pair{display:grid;gap:12px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.pair{grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0}
+article{background:white;border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0}
+.grid article{border-top:4px solid var(--line)}.grid article.live{border-top-color:var(--teal)}
+.grid article h2{font-size:17px}.grid article code{display:block;font-size:14px;color:var(--dim);margin:2px 0 12px}
+.tag{display:inline-block;background:#e6edef;border-radius:6px;color:var(--dim);font-size:14px;font-weight:650;padding:3px 8px}
+.live .tag,.ok{background:var(--soft);color:var(--teal)}.gone .tag,.fail{color:var(--warm);background:var(--tan)}
+.note{padding:13px 16px;background:#e4efed;border-left:4px solid #559487;margin:14px 0}
+.note p{color:#25433a;margin-top:4px}
+small,footer{font-size:14px}
+details{border-top:1px solid var(--line);padding:10px 0}
+summary{cursor:pointer;font-weight:650}
+pre{max-width:100%;background:var(--navy);color:white;padding:12px 14px;border-radius:8px;overflow:auto;font-size:14px;line-height:1.6}
+footer{margin-top:14px}#traceOrder{font-size:15px}
+.cells{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px;margin:5px 0 12px}
+.cells div{text-align:center;min-width:0}
+.cells small{display:block;font-size:13px}
+.cells strong{display:block;background:#e7eef1;font-size:20px;line-height:2.1;border:1px solid transparent;border-radius:6px;color:var(--navy)}
+.cells .empty{color:#8295a0;background:#f3f6f7}
+.cells .key{background:var(--teal);color:white}
+.cells .hot{box-shadow:0 0 0 2px #ca561a}
+.cells .bad{background:var(--tan);color:var(--warm);border-color:#be622e}
+#trace .row{margin:3px 0}#trace article+article{margin-top:10px}
+#trace .cells{margin:4px 0}
+#steps button[data-step="5"]{box-shadow:inset 0 -4px 0 #37c7a2}
+#validation .pair h2{margin-bottom:5px}
+#validation .pair p{margin-top:7px}
+#validation .choices button{font-size:14px}
+@media(max-width:800px){.grid{grid-template-columns:1fr}.grid article code{margin-bottom:6px}.rail{display:grid;grid-template-columns:repeat(7,1fr)}.rail button{min-width:0}.rail#lifeSteps{grid-template-columns:repeat(3,1fr)}main{padding:18px}.pair{grid-template-columns:1fr}}
+@media(max-width:520px){main{padding:12px}button,nav a{font-size:14px;padding:6px 9px}nav a{flex:1;text-align:center;padding:6px 2px}nav{gap:4px}article{padding:12px}
+  .cells{gap:4px}.cells strong{font-size:17px}.cells small{font-size:12px}.status{padding:11px 13px}.status b{font-size:16px}
+  #lifeSteps button{font-size:13px;padding:5px 2px}.grid,.buttons{gap:6px}header{gap:3px}header span{font-size:13px}}
+</style>
+</head>
+<body>
+<main>
+<header><b>CUDA　/　03　/　newdelete</b><span>newdelete.cu　·　container.hpp</span></header>
+<nav aria-label="切换演示"><a href="#lifetime">对象与存储</a><a href="#stack">并行压栈</a><a href="#check">结果校验</a></nav>
+<section id="life">
+  <h1>一个 Vector，哪块内存由谁释放？</h1>
+  <p>在设备堆和共享内存之间切换。选择执行阶段，观察指针变量、对象本身和元素数组的生命周期。</p>
+  <div class="row"><div class="buttons"><button data-path="heap">设备堆 · 跨核函数</button><button data-path="shared">共享内存 · 单个 block</button></div>
+    <div class="buttons"><button id="back">上一步</button><button id="forward">下一步</button></div></div>
+  <div class="rail" id="lifeSteps" role="group" aria-label="执行阶段"></div>
+  <div aria-live="polite">
+    <div class="status" id="lifeStatus"></div>
+    <div class="grid" id="resources"></div>
+    <div class="note" id="lifeNote"></div>
+  </div>
+  <details><summary>对照源码　·　主机分配指针槽，设备创建和释放对象</summary>
+    <p>先读 newdelete.cu，再看 container.hpp 里的构造、虚析构和数组释放。行号可在 VS Code 用 Ctrl+G 定位。</p>
+    <pre data-file="newdelete.cu">362       Container&lt;int&gt; **d_container;
+363       checkCudaErrors(cudaMalloc(&amp;d_container, sizeof(Container&lt;int&gt; **)));
+371       vectorCreate&lt;&lt;&lt;1, 1&gt;&gt;&gt;(d_container, 128 * 128);
+ 68       *g_container = new Vector&lt;int&gt;(max_size);
+290       containerFill&lt;&lt;&lt;blocks, threads&gt;&gt;&gt;(d_container);
+291       containerConsume&lt;&lt;&lt;blocks, threads&gt;&gt;&gt;(d_container, d_result);
+292       containerDelete&lt;&lt;&lt;1, 1&gt;&gt;&gt;(d_container);
+119   __global__ void containerDelete(Container&lt;int&gt; **g_container) { delete *g_container; }
+378       checkCudaErrors(cudaFree(d_container));</pre><pre data-file="container.hpp"> 45       __device__ virtual ~Container() { ; }
+ 72       __device__ Vector(int max_size)
+ 73           : m_top(-1)
+ 74       {
+ 77           m_data = new T[max_size];
+ 78       }
+ 96       __device__ ~Vector()
+ 97       {
+ 98           if (m_data)
+ 99               delete[] m_data;
+100       }</pre>
+  </details>
+  <details><summary>对照源码　·　为什么 placement new 不再申请设备堆</summary>
+    <p>newdelete.cu 中两片存储的名字分别是 s_buffer、s_data。下面一段是 container.hpp 中接收外部缓冲区的构造函数。</p>
+    <pre data-file="newdelete.cu">136       __shared__ unsigned char __align__(8) s_buffer[sizeof(Vector&lt;int&gt;)];
+137       __shared__ int           __align__(8) s_data[1024];
+138       __shared__ Vector&lt;int&gt; *s_vector;
+143       if (threadIdx.x == 0) {
+146           s_vector = new (s_buffer) Vector&lt;int&gt;(1024, s_data);
+147       }
+150       cg::sync(cta);</pre><pre data-file="container.hpp"> 83       __device__ Vector(int max_size, T *preallocated_buffer)
+ 84           : m_top(-1)
+ 85       {
+ 88           m_data = new (preallocated_buffer) T[max_size];
+ 89       }</pre>
+  </details>
+</section>
+<section id="trace" hidden>
+  <h1>线程 6 压入的 3，最后被谁取走？</h1>
+  <p>把第二组缩小到 8 个线程。偶数线程各压入一项，整块同步后所有线程各尝试弹出一项。绿色追踪数值 3，橙色边框标出本步的读写。</p>
+  <div class="row">
+    <div class="buttons"><button data-order="0">顺序 A</button><button data-order="1">顺序 B</button></div>
+    <div class="buttons"><button id="rewind">从头看</button><button id="prev">上一步</button><button id="next">下一步</button><button id="jump">跟到 3 出栈</button></div>
+  </div>
+  <p id="traceOrder"></p>
+  <div class="rail" id="steps" role="group" aria-label="按顺序查看入栈、同步和出栈"></div>
+  <div aria-live="polite">
+    <div class="status" id="action"></div>
+    <article><div class="row"><h2>共享栈 s_data</h2><span class="tag" id="top"></span></div><div class="cells" id="stackCells"></div><small>下标代表栈位置。弹出后格子变灰，表示逻辑上已移出，实际代码没有清零。</small></article>
+    <article><h2>显存 d_result</h2><div class="cells" id="outCells"></div><small>这里的下标是执行 pop 的线程号。空白横线表示尚未执行，−1 表示未取到元素。</small></article>
+    <div class="note" id="traceNote"></div>
+  </div>
+  <details><summary>对照源码　·　atomicAdd 和两次块同步各保住了什么</summary>
+    <p>先看 container.hpp 的取号与读写，再对照 newdelete.cu 的分阶段执行。演示按一种可能的操作顺序展开，假设空栈之后的尝试都会读到空栈。</p>
+    <pre data-file="container.hpp">104       __device__ virtual void push(T e)
+105       {
+106           if (m_data) {
+110               int idx         = atomicAdd(&amp;(this-&gt;m_top), 1);
+112               m_data[idx + 1] = e;
+113           }
+114       }
+118       __device__ virtual bool pop(T &amp;e)
+119       {
+123           if (m_data &amp;&amp; m_top &gt;= 0) {
+127               int idx = atomicAdd(&amp;(this-&gt;m_top), -1);
+128               if (idx &gt;= 0) {
+130                   e = m_data[idx];
+131                   return true;
+132               }
+133           }
+134           return false;
+135       }</pre><pre data-file="newdelete.cu">150       cg::sync(cta);
+154       if ((threadIdx.x &amp; 1) == 0) {
+155           s_vector-&gt;push(threadIdx.x &gt;&gt; 1);
+156       }
+162       cg::sync(cta);
+164       int v;
+168       if (s_vector-&gt;pop(v)) {
+169           d_result[threadIdx.x] = v;
+170       }
+171       else {
+172           d_result[threadIdx.x] = -1;
+173       }</pre>
+  </details>
+</section>
+<section id="validation" hidden>
+  <h1>如果一个元素都没弹出，测试会通过吗？</h1>
+  <p>总共 8 个结果槽，预期 4 个有效值 0～3。选择一组输入，对照原例和修复版在排序后的判断。</p>
+  <div class="buttons choices" id="cases" role="group" aria-label="校验用例"></div>
+  <div aria-live="polite">
+    <article>
+      <h3>拷回的 8 个结果</h3><div class="cells" id="before"></div>
+      <h3>排序后，橙色表示和预期不同</h3><div class="cells" id="after"></div>
+      <h3>预期 4 个 −1 和 4 个连续值</h3><div class="cells" id="wanted"></div>
+    </article>
+    <div class="pair" id="judgement"></div><div class="note" id="reason"></div>
+  </div>
+  <details><summary>对照源码　·　原 checkResult 什么情况下会漏报</summary><p>newdelete.cu 保留原算法。这里的完整校验按应有的元素数量检查每个位置。</p><pre data-file="newdelete.cu">247   bool checkResult(int *d_result, int N)
+254       checkCudaErrors(cudaMemcpy(&amp;h_result[0], d_result, N * sizeof(int), cudaMemcpyDeviceToHost));
+255       std::sort(h_result.begin(), h_result.end());
+259       bool success = true;
+260       bool test    = false;
+262       int value = 0;
+264       for (int i = 0; i &lt; N; ++i) {
+266           if (h_result[i] != -1) {
+267               test = true;
+268           }
+273           if (test &amp;&amp; (value++) != h_result[i]) {
+274               success = false;
+275           }
+276       }
+278       return success;</pre></details>
+</section>
+<footer>下标从 0 开始。步骤来自源码推演，压栈和弹栈顺序是便于观察的例子，不代表 GPU 调度顺序。原例第二组使用 1024 个线程。</footer>
+</main>
+<script>
+
+"use strict";
+const el = id => document.getElementById(id);
+const select=(key,n)=>document.querySelectorAll(`[data-${key}]`).forEach(b=>b.setAttribute("aria-pressed",b.dataset[key]===String(n)));
+const buttons=(key,labels)=>labels.map((s,i)=>`<button data-${key}="${i}">${s}</button>`).join("");
+const activate=(key,handler)=>document.querySelectorAll(`[data-${key}]`).forEach(b=>b.onclick=()=>handler(b.dataset[key]));
+// 每行依次给出阶段、相关源码、三种资源的状态和说明。
+const phases={
+  heap:[
+    ["分配槽","cudaMalloc(&amp;d_container, …)",["已分配，内容待写","尚未创建","尚未分配"],"主机变量 d_container 指向设备中的一个指针槽。","主机把这个槽的地址传给后续核函数。64 位环境下仅需一个指针的空间。"],
+    ["创建","vectorCreate&lt;&lt;&lt;1, 1&gt;&gt;&gt;",["指向 Vector 对象","已构造 · m_top = −1","已分配 · 16384 个 int"],"唯一的设备线程执行两次分配。","外层 new 分配 Vector 对象。构造函数用 new[] 申请 64 KiB，地址保存在 m_data。最后把对象地址写到 *g_container。"],
+    ["压栈","containerFill&lt;&lt;&lt;128, 128&gt;&gt;&gt;",["指向 Vector 对象","压入结束 · m_top = 127","128 个有效值"],"一个对象供 128 个 block 使用。","每个 block 只有线程 0 执行 push。栈里有 0～127 各一次，排列顺序由实际抢到位置的先后决定。"],
+    ["弹栈","containerConsume&lt;&lt;&lt;128, 128&gt;&gt;&gt;",["指向 Vector 对象","仍在堆上 · 逻辑空栈","存储仍在 · 元素已弹出"],"下一次核函数启动仍能找到这个对象。","按设计预期，16384 个线程各 pop 一次，128 个成功，16256 个失败。结果已经写入另一块独立的 d_result。"],
+    ["销毁对象","delete *g_container",["槽仍在 · 地址已失效","已执行 delete","已执行 delete[]"],"先释放元素数组，再释放对象。","通过虚析构进入 ~Vector，先执行 delete[] m_data。delete 完成后指针槽还没有释放，不要再通过旧地址访问对象。"],
+    ["释放槽","cudaFree(d_container)",["已释放","已释放","已释放"],"最后由 CPU 释放指针槽。","testContainer 已经拷回、校验并释放单独的 d_result。回到 main 时，容器相关的三份设备存储只剩这个槽需要 cudaFree。"]
+  ],
+  shared:[
+    ["预留空间","__shared__ …",["留出指针空间","原始字节，待构造","留出 1024 个 int"],"存储按 block 提供。","s_vector、s_buffer 和 s_data 已有存储。线程 0 还没有设置对象指针，其他线程不能使用它。"],
+    ["就地构造","new (s_buffer) Vector&lt;int&gt;(1024, s_data)",["由线程 0 写入","就地构造 · m_top = −1","就地构造 · 并未填满"],"两次 placement new 各自使用传入的地址。","s_buffer 用于容器本身，s_data 用于元素数组。下一步要等所有线程看见初始化结果。"],
+    ["同步与压栈","cg::sync(cta) → push",["指向本块的对象","压入结束 · m_top = 511","512 个有效值"],"第一次同步保护对象初始化。","偶数线程各压入自己的编号除以 2，合计 512 个元素。压栈时，原子加和数组写入是两步。"],
+    ["同步与弹栈","cg::sync(cta) → pop",["指向本块的对象","逻辑空栈","存储仍在 · 元素已弹出"],"第二次同步保护刚写进数组的数据。","等所有 push 完成，再让 1024 个线程各 pop 一次。预期 512 个成功，其余线程把 −1 写到 d_result。"],
+    ["块结束","placementNew 返回",["随块失效","随块失效","随块失效"],"结果留在 d_result，块内的三份共享存储均失效。","共享存储失效不会调用 C++ 析构函数。本例不应调用会 delete[] m_data 的析构函数，复杂类型若持有其他资源则需要单独管理。"]
+  ]
+};
+const resources={
+  heap:[["设备指针槽","*g_container"],["设备堆对象","Vector<int>"],["设备堆数组","m_data → int[16384]"]],
+  shared:[["共享指针","s_vector"],["共享对象","s_buffer"],["共享数组","s_data[1024]"]]
+};
+let path="heap",step=1;
+function renderLife(){
+  const list=phases[path], [name,code,labels,title,body]=list[step];
+  select("path",path);
+  if(el("lifeSteps").children.length!==list.length){
+    el("lifeSteps").innerHTML=buttons("life",list.map(x=>x[0]));
+    activate("life",x=>{step=Number(x);renderLife()});
+  }
+  select("life",step);
+  el("back").disabled=step===0;
+  el("forward").disabled=step===list.length-1;
+  el("lifeStatus").innerHTML=`<b>${step+1} / ${list.length}　${name}</b><code>${code}</code>`;
+  el("resources").innerHTML=resources[path].map(([label,ptr],j)=>{
+    const cls=step>=4 && (path==="shared" || step===5 || j>0)?"gone":path==="heap" && !step && j>0?"":"live";
+    return `<article class="${cls}"><h2>${label}</h2><code>${ptr.replace("<","&lt;")}</code><span class="tag">${labels[j]}</span></article>`
+  }).join("");
+  el("lifeNote").innerHTML=`<b>${title}</b><p>${body}</p>`;
+}
+activate("path",v=>{path=v;step=Math.min(step,phases[path].length-1);renderLife()});
+el("back").onclick=()=>{--step;renderLife()};
+el("forward").onclick=()=>{++step;renderLife()};
+const cells=(id,items,style=()=>"")=>{
+  el(id).innerHTML=items.map((x,i)=>`<div><small>${i}</small><strong class="${style(x,i)} ${x===null?'empty':''}">${x===null?'—':x}</strong></div>`).join("");
+};
+const orders=[
+  {push:[4,0,6,2],pop:[4,1,7,0,2,5,3,6]},
+  {push:[6,2,0,4],pop:[3,6,0,7,4,5,1,2]}
+];
+let order=0, tick=7;
+function watch(){return 6+3-orders[order].push.indexOf(6)}
+function renderStack(){
+  select("order",order);select("step",tick);
+  const {push,pop}=orders[order],stack=[],out=Array(8).fill(null);
+  let label="第一次块同步后",desc="m_top = −1",hot=-1,writer=-1;
+  for(let k=0;k<Math.min(4,tick);k++){
+    const t=push[k],old=stack.length-1;
+    hot=stack.length; stack.push(t/2);
+    label=`线程 ${t} 压入 ${t/2}`;desc=`旧栈顶 ${old}，写 s_data[${hot}] = ${t/2}`;
+  }
+  if(tick>=5){
+    hot=-1;label="第二次块同步";desc="所有 push 已经写完，允许 pop";
+    for(let k=0;k<tick-5;k++){
+      writer=pop[k];hot=stack.length-1;
+      out[writer]=hot>=0?stack.pop():-1;
+      label=`线程 ${writer} ${hot<0?"遇到空栈":"取出 "+out[writer]}`;
+      desc=`${hot<0?"pop 返回 false":"读 s_data["+hot+"]"}，写 d_result[${writer}] = ${out[writer]}`;
+    }
+  }
+  el("traceOrder").textContent=`本例线程顺序　push　${push.join(" → ")}　｜　pop　${pop.join(" → ")}`;
+  el("prev").disabled=tick===0;el("next").disabled=tick===13;
+  el("action").innerHTML=`<b>${tick} / 13　${label}</b><code>${desc}</code>`;
+  el("top").textContent="m_top = "+(stack.length-1);
+  cells("stackCells",stack.concat(Array(8-stack.length).fill(null)),(v,i)=>(v===3?"key ":"")+(i===hot?"hot":""));
+  cells("outCells",out,(v,i)=>(v===3?"key ":"")+(i===writer?"hot":""));
+  const from=stack.indexOf(3),to=out.indexOf(3);
+  const note=from>=0?`3 还在 s_data[${from}] 中。`:to>=0?`线程 6 压入的 3 被线程 ${to} 取走，写入 d_result[${to}]。`:"线程 6 还没写入 3。";
+  el("traceNote").innerHTML=`<b>${note}</b><p>${tick===13?"四个有效值已经弹完。不同的取号顺序会改变它们在显存中的位置，排序后仍应得到四个 −1 和 0～3。":"push 用原子加返回的旧栈顶加 1 作为写入位置，pop 直接读旧栈顶。第 5 步的块同步确保消费者能读到完整数据。"}</p>`;
+}
+el("steps").innerHTML=buttons("step",Array.from({length:14},(_,i)=>i===5?"同步":i));
+activate("step",v=>{tick=Number(v);renderStack()});
+activate("order",v=>{order=Number(v);tick=watch();renderStack()});
+el("prev").onclick=()=>{tick--;renderStack()};
+el("next").onclick=()=>{tick++;renderStack()};
+el("rewind").onclick=()=>{tick=0;renderStack()};
+el("jump").onclick=()=>{tick=watch();renderStack()};
+
+// 使用与临时 GPU 校验程序相同的八组人工输入。
+const cases=[
+  ["正确乱序",[3,-1,1,-1,2,-1,0,-1]],
+  ["全是 −1",[-1,-1,-1,-1,-1,-1,-1,-1]],
+  ["缺少尾项",[-1,-1,-1,-1,-1,0,1,2]],
+  ["重复一项",[-1,-1,-1,-1,0,1,2,2]],
+  ["多出一项",[-1,-1,-1,0,1,2,3,4]],
+  ["非法标记",[-2,-1,-1,-1,0,1,2,3]],
+  ["中间缺项",[-1,-1,-1,-1,0,1,2,4]],
+  ["正确有序",[-1,-1,-1,-1,0,1,2,3]]
+];
+function renderCheck(n){
+  select("case",n);
+  const data=cases[n][1], sorted=[...data].sort((a,b)=>a-b), expected=cases[7][1];
+  let test=false, value=0, original=true;
+  for(const v of sorted){
+    if(v!==-1)test=true;
+    if(test && value++!==v)original=false;
+  }
+  const mismatch=sorted.findIndex((v,i)=>expected[i]!==v),valid=mismatch===-1;
+  cells("before",data);cells("after",sorted,(v,i)=>v===expected[i]?"":"bad");cells("wanted",expected);
+  const card=(label,pass,text)=>`<article><h2>${label}</h2><span class="tag ${pass?"ok":"fail"}">${pass?"通过":"拒绝"}</span><p>${text}</p></article>`;
+  el("judgement").innerHTML=card("原例检查连续性",original,
+     test?`从第一个非 −1 的值起比较了 ${value} 项。${original?"序列从 0 开始连续递增。":"数值和预期递增序列不符。"}`:
+     "test 始终为 false，实际比较了 0 项，success 保留初始值 true。")
+     +card("修复版检查数量和内容",valid,
+     valid?"每个位置都与预期相同。":`第一处不同在下标 ${mismatch}，期望 ${expected[mismatch]}，实际 ${sorted[mismatch]}。`);
+  el("reason").innerHTML=`<b>${valid!==original?"原例漏报了这个错误。":valid?"这组数据符合预期。":"两种检查都发现了问题。"}</b><p>原例第一组每块压入一项，有效值数量应等于 block 数。共享内存的两组由偶数线程压入，1024 个线程应有 512 项。</p>`;
+}
+el("cases").innerHTML=buttons("case",cases.map(c=>c[0]));
+activate("case",v=>renderCheck(Number(v)));
+function show(){
+  const map={"#lifetime":"life","#stack":"trace","#check":"validation"};
+  const hash=Object.hasOwn(map,location.hash)?location.hash:"#lifetime";
+  for(const [k,id] of Object.entries(map))el(id).hidden=k!==hash;
+  document.querySelectorAll("nav a").forEach(a=>a.setAttribute("aria-current",a.hash===hash?"page":"false"));
+}
+window.addEventListener("hashchange",show);
+renderLife();renderStack();renderCheck(1);show();
+</script>
+</body>
+</html>
