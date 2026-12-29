@@ -3217,7 +3217,7 @@ cmake --build "build/$sample" --target "$sample" --parallel
 | 70%～80% | [jacobiCudaGraphs](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L407) 和 [warpAggregatedAtomicsCG](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L50) | 原图参数变化了怎样复用？同一个 warp 可以怎样减少原子更新？ |
 | 30%～50% 起步 | 动态并行先读 [cdpSimplePrint](../cpp/3_CUDA_Features/cdpSimplePrint/)，其余递归算法与专用硬件示例按需回看 | 先认出谁启动了子任务、依赖什么设备条件，暂时跳过重复算法的实现细节。 |
 
-[CUDA Graphs](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html) 适合多次提交相似的工作流，尤其是大量短核函数的启动开销已经可见时。图本身不会改写归约算法。T400 的计算能力为 7.5，部分示例有更高硬件门槛，例如 [BF16 示例](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L684) 要求 SM 8.0。可先读思路。本章的第一组实测见下方流捕获笔记。
+[CUDA Graphs](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html) 适合多次提交相似的工作流，尤其是大量短核函数的启动开销已经可见时。图本身不会改写归约算法。T400 的计算能力为 7.5，部分示例有更高硬件门槛，例如 [BF16 示例](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L845) 要求 SM 8.0。可先读思路。本章的第一组实测见下方流捕获笔记。
 
 ## 同一张图为什么能算出不同的和
 
@@ -4437,3 +4437,66 @@ B 的全局列号 147 和共享行号 147 在大块 33 中碰巧相等。前者�
 让多个输出复用同一批输入，沿 K 保留局部和，按适合显存访问的方式写回，这些思路在高性能内核里很常见。具体 8 个 warp、128 × 128 的大块、每行填 16 个 half 都要结合硬件和工作负载选。其他内核可以换分工、流水线和底层指令。这个样例固定 4096 方阵，分块版按完整大块读写，且先算 β / α。移到任意尺寸或 α = 0 的业务必须重新处理边界和数值条件。
 
 在本机 T400 的[既有对照记录](#初值精度和速度)中，简版与分块版各预热一次、交替六次，中位数约 526.39 和 529.03 ms。两者同样用 WMMA，这组数据没有显示分块版更快。它也没有测 cuBLAS 或 CUTLASS。真实项目应固定设备、维度、布局、精度和融合范围，先核对结果，再比较多次耗时、工作区和实际应用延迟。只有定位到值得优化的瓶颈，再开相应层次的源码。
+
+## BF16 搬运与混合精度
+
+[main](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L833) · [0 号异步复制](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L453) · [1 号普通复制](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L245) · [2 号简版](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L727) · [离线交互图](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.html) · [换批与同步自测](questions.md#同一个点积下标由谁搬运)
+
+建议投入 75%，一讲。已经看过 FP16 的 128 × 128 输出分块，优先看本例的输入类型、每批宽度和复制完成条件。以下数字按源码推算。T400 的计算能力是 7.5，本例在[主机检查](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L845)要求至少 8.0，三个版本都受此限制。本次未编译或运行 CUDA。
+
+### 同样两个字节能表示什么
+
+| 格式 | 符号、指数、显式小数位 | 1 附近向上的间距 | 存入 1.001 | 存入 70000 |
+| --- | --- | --- | --- | --- |
+| FP16 | 1、5、10 | 1/1024 | 1.0009765625 | 正无穷 |
+| BF16 | 1、8、7 | 1/128 | 1 | 70144 |
+| FP32 | 1、8、23 | 1/8388608 | 约 1.001000047 | 70000 |
+
+上表按舍入到最近可表示值、正中时取偶数计算，不启用饱和转换。训练里的激活值、梯度可能跨越多个数量级，BF16 能保留更大的动态范围。例如 70000 在 FP16 中溢出，同样宽度的 BF16 仍有有限值。对非常接近 1 的两个量，FP16 则能分辨更小的差别。参见 [CUDA 浮点类型](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html)。
+
+在[本例的片段声明](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L641)里，A、B 是 BF16，乘加结果用 FP32 累加，C 和 D 也是 FP32。这种组合可减小长点积继续累加时的舍入误差。若两个输入在转成 BF16 时已经相同，后续再转回 float 也无法区分它们。[初始化](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L222)只生成 0、1、2，三者都可精确表示，无法用这组输入比较两种格式的舍入差异。[WMMA 支持的类型和形状](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#warp-matrix-functions)
+
+### 为什么换成十六个 lane 搬一条
+
+这里一条指 A 的一行或 B 的一列中，本批沿 p 连续的部分。两个版本每个 lane 都搬 16 字节，正好 8 个输入。变化来自 [CHUNK_K](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L147) 和[由它算出的宏](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L154)。在[交互图](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.html)里只改 CHUNK_K，矩阵和数据类型保持不变，就能看出原因。
+
+| 对照项 | CHUNK_K = 8，BF16 默认 | CHUNK_K = 4，限制到 64 KiB |
+| --- | --- | --- |
+| 一条的有效元素数 | 128 | 64 |
+| 搬一条需要多少 lane | 16 | 8 |
+| 一个 warp 每轮搬几条 | 2 | 4 |
+| 搬完 32 条的轮数 | 16 | 8 |
+| 填充后行跨度 | 144 个 BF16 | 80 个 BF16 |
+| 同时缓存 A 与 B | 72 KiB | 40 KiB |
+| C 或 D 单独使用 | 64 KiB | 64 KiB |
+| [每块最终申请](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L908) | 72 KiB | 64 KiB |
+
+A 和 B 同时驻留，大小相加。C 先装进累加器，D 等乘加全部结束才写回，两者在不同时间复用同一段存储，故取各阶段的最大值。默认布局下行首相隔 144 × 2 ÷ 4 = 72 个 32 位字，相对 bank 每行加 8。[填充目的](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L177)与前一例相同。
+
+### 提交后为什么可以推进指针
+
+下标从 0 开始，固定观察 D[146][147]。方阵边长从 4096 变成 8192，每行的大块数从 32 变成 64。[大块位置](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L502)从 33 变成 65，块坐标仍是 (1, 1)，左上角为 [128][128]，局部坐标仍为 [18][19]。
+
+1. [搬 C](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L514) 时，线程 36 是 warp 1 的 lane 4。i = 2 时它把四个 float 从全局 1196176～1196179 搬到共享 2320～2323。最后一项接下来交给计算区域所属的 warp 0，位于 `c[1][1]` 的 [2][3]。
+2. [算 A 和 B 的地址](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L606) 时，laneId / 16 选两条中的一条，(laneId % 16) × 8 选条内起点。p = 5、i = 9 时，线程 0 搬 A[146][0～7]，线程 144 搬 B[0～7][147]。目标在显存中的 BF16 偏移分别为 1196037、1204229，在共享内存中为 2597、21173。
+3. [发起和提交](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L621) 时源和目的地址已经传给复制操作。改局部指针变量不影响已提交的地址。[显存指针加 16384 个 BF16](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L626)，共享行号加 2。于是 i = 10 时两线程分别去 A 的第 148 行和 B 的第 149 列，搬的仍是 p = 0～7。移动指针不能当作复制完成的标志。
+4. [两层等待](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L632) 中，`pipeline_consumer_wait_prior<0>` 等当前线程此前提交的复制，接着 `__syncthreads()` 让全块会合。warp 0 才能读 warp 4 搬来的 B。读完这批后，[另一次块同步](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L676)保护旧数据免遭提前覆盖。这里只有一份 A、B 缓冲，下一批复制要等这一批算完。可对照 [CUDA 异步复制文档](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/async-copies.html)。
+5. [计算](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L669) 时，warp 0 的 `a[1]` 和 `b[1]` 分别提供 [2][5] 和 [5][3]，乘积加进 `c[1][1]` 的 [2][3]。同一输出共经历 64 批 × 8 步，每步加入 16 项。最后乘回 α，按原来的共享位置交给[线程 36 写回 D](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L708)。
+
+### 换步和换批的区别
+
+在[交互图](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.html)里保持 CHUNK_K = 8，依次选 5、69、133。每行跟踪 D[146][147] 的一个乘积，线程号从本块的 0 开始。
+
+| p | tile_k | k_step | 段内下标 | 搬 A、B 的线程 | 两个共享位置 |
+| --- | --- | --- | --- | --- | --- |
+| 5 | 0 | 0 | 5 | 0、144 | [18][5]、[147][5] |
+| 69 | 0 | 4 | 5 | 8、152 | [18][69]、[147][69] |
+| 133 | 8 | 0 | 5 | 0、144 | [18][5]、[147][5] |
+
+从 5 到 69，两个数已经在同一批缓存里，乘加只需换片段。从 5 到 133，显存下标各加 128，共享位置会复用。[外层 tile_k](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L593) 每次加 8 个 K 片段，[内层 k_step](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L640) 每次加 1。两个循环都不会重新清零 `c`。
+
+### 简版 B 的小块起点
+
+对照 [2 号的坐标](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L769)、[列主序载入](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L776)和 [CPU 参考](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L823)。当 warpN = 9、i = 0，应从 B[0][144] 读入，原例从 B[144][0] 读入。对应 D[146][147] 的 p = 5，块内坐标是 [5][3]，应读 B[5][147]，实际地址却指向 B[149][3]。二者都在矩阵范围内。检查这类错误，可以固定 A 某行只有 p = 5 为 1，其余为 0，令 C 为 0，让这两个 B 元素分别为 1 和 2，预期与当前地址对应的结果就分别是 α 和 2α。
+
+这处偏差限于简版，显式选择 2 号或进入[回退分支](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L985)时要留意。上游已有 [问题 #505](https://github.com/NVIDIA/cuda-samples/issues/505) 和 [修复 PR #506](https://github.com/NVIDIA/cuda-samples/pull/506/files)。学习分支保留原算法。以上是地址推导，没有用 GPU 执行简版。

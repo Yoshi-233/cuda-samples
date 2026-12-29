@@ -1693,6 +1693,30 @@ B 的第 147 列在大块内为第 19 列，19 % 4 = 3。warp 4 的 lane 25（�
 
 </details>
 
+## 同一个点积下标由谁搬运
+
+在 [BF16 交互图](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.html)里固定 D[146][147] 和 p = 69。先按默认 CHUNK_K = 8 算出搬运线程、复制循环 i、乘加循环 k_step。再改为 4，数据类型和矩阵大小都不变，以上三个量如何变化？
+
+<details>
+<summary>核对两种配置</summary>
+
+默认每条要 16 个 lane，条内编号为 8 的组包含 p = 64～71。第 18 行和第 19 列都在 i = 9，线程为 8 和 128 + 16 + 8 = 152。tile_k = 0，k_step = 4。
+
+改成 4 后，每批只有 64 项，p = 69 是第二批中下标为 5 的项。每条 8 个 lane，一轮 4 条。第 18 行和第 19 列在 i = 4，线程为 2 × 8 = 16 和 128 + 3 × 8 = 152。tile_k = 4，k_step = 0。两种配置下的显存目标都仍是 A[146][69] 和 B[69][147]。[宏和共享内存预算](knowledge.md#为什么换成十六个-lane-搬一条)
+
+</details>
+
+## 提交复制后能立刻读吗
+
+看 [producer_commit 和指针更新](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L622)。线程 144 在搬运第 147 列的 B，为什么它可以马上转到第 149 列，而 warp 0 还不能立即读取 B？如果把每批乘加后的块同步去掉会怎样？
+
+<details>
+<summary>区分提交、完成和允许覆盖</summary>
+
+复制请求已经拿到了本轮的地址。下一条语句改的是局部指针，尚未改写目标内存。线程要[等待复制并在块内会合](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L632)，跨 warp 的读才有保证。若去掉[每批计算后的屏障](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L676)，快线程可能用 p = 133 的值覆盖慢线程尚在读取的 p = 5。两者的共享位置完全相同。[查看两批的地址对照](knowledge.md#换步和换批的区别)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

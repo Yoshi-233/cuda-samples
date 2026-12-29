@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BF16 · 谁把两个数搬给 warp 0？</title>
+<style>
+:root{color-scheme:light;--ink:#182d40;--muted:#516677;--line:#d7e0e4;--navy:#173549;--paper:#f4f7f7;
+  --teal:#007465;--mint:#e0f3ed;--ember:#a94916;--peach:#fff0df;
+  font:16px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--paper)}
+*{box-sizing:border-box}
+body{margin:0;font-variant-numeric:tabular-nums}
+main{max-width:1140px;margin:auto;padding:28px 30px 48px}
+header,.controls,.line,.picker,.buttons,.routeHead,.meta,.phase{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.controls,.routeHead,.line{justify-content:space-between}
+header{font-size:14px;color:var(--muted);border-bottom:1px solid var(--line);padding-bottom:12px}
+header b{letter-spacing:.08em;color:var(--teal)}
+h1,h2,p{margin:0}
+h1{line-height:1.35;font-size:clamp(23px,3vw,34px);margin:19px 0 4px;letter-spacing:-.025em}
+h2{font-size:19px}
+p,small,summary,footer{color:var(--muted)}
+small,footer{font-size:14px}
+code,pre,.lanes,.num{font-family:ui-monospace,"Cascadia Code",Consolas,monospace}
+button,input{font:inherit;color:var(--ink);border:1px solid #b6c5ca;background:white;border-radius:7px;padding:6px 12px;line-height:1.45}
+button{cursor:pointer;font-weight:600;font-size:14px}
+button:hover:not(:disabled){border-color:var(--teal);box-shadow:0 0 0 1px var(--teal)}
+button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true]{background:var(--navy);border-color:var(--navy);color:white}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #3395d6;outline-offset:3px}
+.controls{margin:20px 0 10px}
+.picker,.buttons{gap:7px}
+label,.key{font-weight:650}
+input[type=number]{width:95px;font-size:16px}
+.phase{padding:14px 18px;background:var(--navy);color:white;border-radius:10px;gap:12px 26px;justify-content:space-between}
+.phase b{color:#accfcc;font-weight:500;margin-right:6px;font-size:14px}
+.phase strong{font-size:18px}
+#partition{margin:8px 0 18px;font-size:15px}
+#roundInfo{font-size:15px;color:var(--teal)}
+#round{font-size:19px;font-weight:bold}
+.rail{display:flex;gap:5px;margin:10px 0 16px}
+.rail button{flex:1;min-width:0;padding:5px 0;position:relative}
+.rail button.target{box-shadow:inset 0 -4px 0 #37c7a2}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+article{background:white;border:1px solid var(--line);border-top:4px solid var(--color);border-radius:11px;padding:15px 18px;min-width:0}
+.a{--color:var(--teal);--tint:var(--mint)}
+.b{--color:var(--ember);--tint:var(--peach)}
+article h2,article strong{color:var(--color)}
+.who{font-weight:700;color:var(--color);background:var(--tint);border-radius:6px;padding:3px 9px}
+.lanes{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:3px;font-size:13px;margin:8px 0}
+.lanes span{background:#edf1f3;color:var(--muted);text-align:center;border-radius:4px;padding:3px 0}
+.lanes .group{background:var(--tint);color:var(--color)}
+.lanes .active{background:var(--color);color:white;font-weight:bold}
+.path{display:grid;grid-template-columns:max-content 1fr;gap:5px 12px;align-items:baseline;margin:10px 0}
+.path b{color:var(--muted);font-size:14px}
+.path code{overflow-wrap:anywhere}
+.cells{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin:6px 0}
+.cells span{border:1px solid var(--line);border-radius:5px;text-align:center;font-size:14px;padding:4px 0}
+.cells .active{background:var(--color);border-color:var(--color);color:white;font-weight:bold}
+.current{font-size:15px;border-top:1px solid var(--line);padding-top:9px;margin-top:10px}
+#synthesis{padding:14px 18px;border-left:4px solid #559487;margin:16px 0;background:#e5efec}
+#synthesis h2{margin-bottom:3px;font-size:17px}
+#synthesis p{color:#244439}
+details{border-top:1px solid var(--line);padding:10px 0}
+summary{cursor:pointer;color:var(--ink);font-weight:600}
+pre{background:var(--navy);color:white;padding:12px 14px;border-radius:8px;overflow:auto;font-size:14px;line-height:1.65;tab-size:4}
+footer{margin-top:12px}
+@media(max-width:920px){.cards{grid-template-columns:1fr}.phase{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}
+  .lanes{font-size:14px}main{padding:18px}}
+@media(max-width:540px){main{padding:12px}article{padding:12px}.phase{padding:12px;font-size:14px}.phase b{display:block}
+  .phase strong{font-size:16px}.picker{gap:5px}button{padding:6px 8px}.controls{align-items:flex-start}
+  .rail{display:grid;grid-template-columns:repeat(8,1fr)}.lanes,.cells{gap:2px}.lanes{font-size:12px}.cells span{font-size:12px}
+  input[type=number]{width:77px;padding:5px}.path code{font-size:14px}header{gap:3px}#synthesis{padding:12px}}
+</style>
+<main>
+<header><b>CUDA　/　03　/　BF16</b><span>bf16TensorCoreGemm.cu　·　0 号异步复制</span></header>
+<h1>谁把两个数搬给 warp 0？</h1>
+<p>固定大块 65 的 D[146][147]。换一个点积下标 p，跟着 A 的第 146 行与 B 的第 147 列走一遍。下标从 0 开始。</p>
+<div class="controls">
+  <div class="picker">
+    <label for="p">p</label><input id="p" type="number" min="0" max="8191" step="1" value="5" aria-label="点积下标 p，0 至 8191">
+    <button data-p="5">5</button><button data-p="69">69</button><button data-p="133">133</button><button data-p="8191">8191</button>
+  </div>
+  <div class="buttons"><span class="key">CHUNK_K</span><button data-k="8">8 · 默认</button><button data-k="4">4 · 限制 64 KiB</button></div>
+</div>
+<div class="phase" id="phase" aria-live="polite"></div>
+<p id="partition"></p>
+<div class="line">
+  <div><span id="round"></span>　<span id="roundInfo"></span></div>
+  <div class="buttons"><button id="prev">上一轮</button><button id="next">下一轮</button><button id="home">回到目标轮</button></div>
+</div>
+<div class="rail" id="rail" role="group" aria-label="选择搬运轮次 i，底部横线表示目标轮"></div>
+<div class="cards">
+  <article class="a" id="a" aria-label="A 的搬运"></article>
+  <article class="b" id="b" aria-label="B 的搬运"></article>
+</div>
+<section id="synthesis" aria-live="polite"></section>
+<details>
+  <summary>对照源码　·　复制的地址和等待顺序</summary>
+  <p>在 bf16TensorCoreGemm.cu 中按 Ctrl+G 跳到行号。下面摘取原代码，行号对应本次加注释后的版本。</p>
+  <pre> 584   constexpr int chunksPerLane     = ((WARP_SIZE / 2) / CHUNK_COPY_LINES_PER_WARP) * 2;
+ 585   constexpr int loadStrideBfloat8 = 3; // load 8 bfloats, left-shift by 3.
+ 586   const int     laneLoadElem      = (laneId % CHUNK_COPY_LINE_LANES) &lt;&lt; loadStrideBfloat8;
+ 587   const int     stridePerLaneCopy = (laneId / CHUNK_COPY_LINE_LANES);
+ 593   for (int tile_k = 0; tile_k &lt; K_TILES; tile_k += CHUNK_K) {
+ 598       size_t shmem_idx =
+ 599           (M * (warpId % (WARPS_PER_BLOCK / 2)) * 2) + ((warpId / (WARPS_PER_BLOCK / 2)) * shmem_idx_b_off);
+ 606       const __nv_bfloat16 *lane_ptr = warp_ptr + tile_k * K + stridePerLaneCopy * K_GLOBAL + laneLoadElem;
+ 609       shmem_idx += stridePerLaneCopy;
+ 617       for (int i = 0; i &lt; chunksPerLane; i++) {
+ 619           pipe.producer_acquire();
+ 621           cuda::memcpy_async(&amp;shmem[shmem_idx][laneLoadElem], lane_ptr, shape4, pipe);
+ 622           pipe.producer_commit();
+ 626           lane_ptr = lane_ptr + K_GLOBAL * CHUNK_COPY_LINES_PER_WARP;
+ 627           shmem_idx += CHUNK_COPY_LINES_PER_WARP;
+ 628       }
+ 632       cuda::pipeline_consumer_wait_prior&lt;0&gt;(pipe);
+ 633       __syncthreads();</pre>
+  <p>commit 提交后可以改局部指针。wait_prior&lt;0&gt; 等已提交的复制，块屏障让各个 warp 都能读到其他 warp 搬来的数据。算完本批，再用块屏障保护读操作，下一批才能覆盖。</p>
+</details>
+<details>
+  <summary>对照源码　·　共享内存怎样交给矩阵乘加</summary>
+  <pre> 640       for (int k_step = 0; k_step &lt; CHUNK_K; k_step++) {
+ 645           for (int i = 0; i &lt; WARP_COL_TILES; i++) {
+ 648               size_t               shmem_idx_a = (warpId / BLOCK_ROW_WARPS) * M * BLOCK_ROW_WARPS + (i * M);
+ 649               const __nv_bfloat16 *tile_ptr    = &amp;shmem[shmem_idx_a][k_step * K];
+ 651               wmma::load_matrix_sync(a[i], tile_ptr, K * CHUNK_K + SKEW_BF16);
+ 654               for (int j = 0; j &lt; WARP_ROW_TILES; j++) {
+ 657                   if (i == 0) {
+ 660                       size_t shmem_idx_b = shmem_idx_b_off + (WARP_ROW_TILES * N) * (warpId % 2) + (j * N);
+ 661                       const __nv_bfloat16 *tile_ptr = &amp;shmem[shmem_idx_b][k_step * K];
+ 663                       wmma::load_matrix_sync(b[j], tile_ptr, K * CHUNK_K + SKEW_BF16);
+ 664                   }
+ 669                   wmma::mma_sync(c[i][j], a[i], b[j], c[i][j]);
+ 670               }
+ 671           }
+ 672       }
+ 675       pipe.consumer_release();
+ 676       __syncthreads();</pre>
+  <p>搬运循环中的 i 选择哪一轮复制。乘加循环里的 i 选择 A 的哪一个 16 行片段，两处 i 含义不同。warp 0 在 i = 0 时装入 b[1]，在 i = 1 时将它与 a[1] 配对。</p>
+</details>
+<footer>按源码地址公式推演。每次复制 16 字节，色块中的数字是下标。图中没有测量 GPU 的时间、调度顺序或寄存器布局。</footer>
+</main>
+
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const state = {p:5, chunk:8, round:9};
+const seq = (n,f) => Array.from({length:n},(_,i)=>f(i)).join("");
+// 每个 warp 负责 32 条，一条是 A 的一行或 B 的一列中本批有效的元素。
+function parameters() {
+  const {p,chunk}=state;
+  const width=chunk*16, stride=width+16, lanes=width/8, lines=32/lanes;
+  const q=p%width, first=p-q, step=Math.floor(q/16), pos=Math.floor(q/8);
+  // 18 和 19 在 2 条或 4 条一组时总处在同一轮。
+  return {width,stride,lanes,lines,q,first,step,pos,target:Math.floor(18/lines),rounds:32/lines};
+}
+function route(isB,c) {
+  const {round:i,p}=state, {stride,lanes,lines,pos,q,first}=c;
+  const warp=isB?4:0, matrix=isB?"B":"A", direction=isB?"列":"行";
+  const group=(isB?19:18)%lines, lane=group*lanes+pos, tid=warp*32+lane;
+  const local=i*lines+group, global=128+local, shared=(isB?128:0)+local;
+  const start=first+8*pos, target=global*8192+p, dst=shared*stride+q;
+  const coord=t=>isB?`B[${t}][${global}]`:`A[${global}][${t}]`;
+  const active=round=>round===c.target?"目标项":"本轮项";
+  const cells=seq(32,n=>{
+    const row=128+i*lines+Math.floor(n/lanes), left=first+(n%lanes)*8;
+    const label=`lane ${n} · 第 ${row} ${direction} · p = ${left}～${left+7}`;
+    return `<span class="${n===lane?'active':Math.floor(n/lanes)===group?'group':''}" title="${label}">${n}</span>`;
+  });
+  el(matrix.toLowerCase()).innerHTML=`
+    <div class="routeHead"><h2>${matrix}　·　warp ${warp}</h2><span class="who">线程 ${tid}　/　lane ${lane}</span></div>
+    <small>32 个 lane，同色的 ${lanes} 个合搬一${direction}，深色标出所选 lane。</small>
+    <div class="lanes">${cells}</div>
+    <div class="path"><b>第几${direction}</b><code>128 + ${i} × ${lines} + ${group} = ${global}</code>
+      <b>显存</b><code>${coord(start+"～"+(start+7))}</code>
+      <b>共享</b><code>shmem[${shared}][${pos*8}～${pos*8+7}]</code></div>
+    <small>这次复制的 8 个 BF16 对应的 p</small>
+    <div class="cells">${seq(8,n=>`<span class="${n===p%8?'active':''}">${start+n}</span>`)}</div>
+    <div class="current"><strong>${active(i)}　${coord(p)} → shmem[${shared}][${q}]</strong><br>
+      显存　${global} × 8192 + ${p} = ${target}<br>共享　${shared} × ${stride} + ${q} = ${dst}</div>`;
+}
+function render() {
+  const {p,round:i,chunk}=state, c=parameters();
+  const {width,stride,lanes,lines,step,first,q,rounds,target}=c;
+  document.querySelectorAll("[data-p]").forEach(b=>b.setAttribute("aria-pressed",Number(b.dataset.p)===p));
+  document.querySelectorAll("[data-k]").forEach(b=>b.setAttribute("aria-pressed",Number(b.dataset.k)===chunk));
+  el("phase").innerHTML=[
+    ["本批 p",first+"～"+(first+width-1)],["tile_k",first/16],["k_step",step],
+    ["段内下标",q%16],["每块共享内存",Math.max(64,stride/2)+" KiB"]
+  ].map(([key,val])=>`<span><b>${key}</b><strong>${val}</strong></span>`).join("");
+  el("partition").textContent=`每条 ${width} 个 BF16 ÷ 每个 lane 8 个 = ${lanes} 个 lane。一个 warp 每轮搬 ${lines} 条，共 ${rounds} 轮。共享行跨度为 ${width} + 16 = ${stride}。`;
+  el("round").textContent=`搬运轮次 i = ${i}`;
+  el("roundInfo").textContent=i===target?"本轮搬到目标行和列":`目标在 i = ${target}`;
+  el("prev").disabled=i===0; el("next").disabled=i===rounds-1; el("home").disabled=i===target;
+  if (el("rail").children.length!==rounds)
+    el("rail").innerHTML=seq(rounds,n=>`<button data-i="${n}" aria-label="i 等于 ${n}${n===target?'，目标轮':''}" class="${n===target?'target':''}">${n}</button>`);
+  for (const b of el("rail").children) b.setAttribute("aria-pressed",Number(b.dataset.i)===i);
+  route(false,c); route(true,c);
+  const globalStart=first+step*16;
+  const text=i===target?
+    `<h2>算到 p = ${p}　·　warp 0 更新 c[1][1]</h2><p>等复制完成并全块同步后，第 ${step} 步覆盖 p = ${globalStart}～${globalStart+15}。a[1] 的 [2][${q%16}] 与 b[1] 的 [${q%16}][3] 相乘，贡献给片段内的 [2][3]。所有批次算完，线程 36 将这一项写回 D[146][147]。</p>`:
+    `<h2>这一轮搬的是其他行和列</h2><p>同一线程每换一轮，显存跨 ${lines*8192} 个 BF16，共享内存跨 ${lines*stride} 个 BF16。p 仍是 ${p}。回到 i = ${target} 可看到这两个线程如何为 D[146][147] 准备数据。</p>`;
+  el("synthesis").innerHTML=text;
+}
+function resetTarget(){state.round=parameters().target;render()}
+function selectP(p){state.p=p;el("p").value=p;resetTarget()}
+el("p").oninput=e=>{
+  if (e.target.validity.valid && Number.isInteger(e.target.valueAsNumber)) {state.p=e.target.valueAsNumber;resetTarget()}
+};
+el("p").onchange=e=>selectP(Math.max(0,Math.min(8191,Math.round(Number(e.target.value)||0))));
+document.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>selectP(Number(b.dataset.p)));
+document.querySelectorAll("[data-k]").forEach(b=>b.onclick=()=>{state.chunk=Number(b.dataset.k);resetTarget()});
+el("rail").onclick=e=>{if(e.target.matches("button")){state.round=Number(e.target.dataset.i);render()}};
+el("prev").onclick=()=>{state.round--;render()};
+el("next").onclick=()=>{state.round++;render()};
+el("home").onclick=resetTarget;
+resetTarget();
+</script>
+</html>
