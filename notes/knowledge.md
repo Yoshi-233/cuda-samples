@@ -4558,3 +4558,66 @@ A 和 B 同时驻留，大小相加。C 先装进累加器，D 等乘加全部�
 | [每块共享内存](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L1114) | max(68, 32) = 68 KiB | max(36, 32) = 36 KiB |
 
 C 每行始终有 64 个 double，1 号搬 C 用固定的 `tile32`。A、B 的连续长度由 CHUNK_K 决定，所以另建 `tileChunkCopy`。试把图切到 8 再从 A 切到 B，两次只有各自半个 warp 参与所选条的复制。
+
+## IMMA 的整数乘加与量化
+
+[主机入口](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L611) · [分块版](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L241) · [简版](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L502) · [线程与地址](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.html#copy) · [量化与整数除法](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.html#math) · [自测](questions.md#换一个点积下标和换一轮复制有什么区别)
+
+一讲，建议投入 80%。A、B 以 UINT8 存放，C、D 与累加器使用 INT32。默认矩阵边长为 4096，系数 α = β = 1，所以 D = AB + C。T400 报告计算能力 7.5，满足[程序的 7.2 检查](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L622)。本次只核对代码、推算和交互图，未编译、运行 CUDA 或测量吞吐量。
+
+### 输入的小整数从哪里来
+
+[原例](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L219)直接生成 0、1、2。实际推理中，线性层可把一行激活与一列权重分别量化后，再做整数乘加。以下三项是另选的课堂输入。先把 C 置零，两个缩放因子都取 0.1。
+
+| 数据 | 原浮点值 | 零点取 0 | 零点取 128 |
+| --- | --- | --- | --- |
+| A 的一行 | [0.2, 0.5, 0.8] | [2, 5, 8] | [130, 133, 136] |
+| B 的一列 | [0.3, 0.6, 0.2] | [3, 6, 2] | [131, 134, 130] |
+| 直接点积 | 0.52 | 52 | 52532 |
+
+零点 z 表示实数 0 的整数编码。一般先把 x 除以 scale，舍入后加 z，再限制到目标整数范围。对单个缩放因子和零点固定的每一侧，恢复点积时用 `scaleA × scaleB × Σ (qA − zA)(qB − zB)`。可以把零点补偿展开到其他步骤。原例没有这些补偿或缩放，只计算整数 GEMM。可对照 ONNX 的 [QuantizeLinear](https://onnx.ai/onnx/operators/onnx__QuantizeLinear.html) 和 [MatMulInteger](https://onnx.ai/onnx/operators/onnx__MatMulInteger.html)。
+
+把[交互图](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.html#math)切到 128，先减掉两边的零点，整数点积又是 2 × 3 + 5 × 6 + 8 × 2 = 52。恢复原单位得 52 × 0.1 × 0.1 = 0.52。这里刻意取了可被步长表示的值。若输入为 0.23、步长仍为 0.1，恢复值只有 0.2。增加累加器位宽也找不回量化时丢掉的小数。
+
+### 为什么要用 INT32 累加
+
+[加载 A、B 的片段](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L414)指定 uint8_t，[保存部分和的片段](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L319)指定 int。255 × 255 = 65025，已经超过无符号 8 位整数能容纳的范围。若 4096 项都取最大值，点积为 266342400，可以用 INT32 保存。实际输入只有 0～2，连同 C，默认结果最大为 4096 × 4 + 2 = 16386。改变 K、系数或 C 的取值后需要重算上界。
+
+4096² 个元素的 A、B 各占 16 MiB，C、D 各占 64 MiB，共 160 MiB。估算模型存储时也可先看类型。十亿个参数仅计权重本体，FP32、FP16、INT8 和紧密打包的 INT4 分别约 4、2、1 和 0.5 GB，未计量化参数、激活和工作区。CUDA 的 [int4 向量](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html)含四个 32 位 int，共 16 **字节**，量化 INT4 的 4 指单个数占 4 **位**。
+
+### 同一个 int4 怎样搬两类矩阵
+
+[分块配置](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L158)默认 CHUNK_K = 8。单次 warp 复制的总量为 32 × 16 = 512 字节。每条指一行 A 或一列 B 在当前批次中沿点积下标 p 连续的那一段。
+
+| 配置 | 每条有效数据 | 每条用几个 lane | 一轮搬几条 | 搬完 32 条 | A、B 同时缓存 | 每块申请 |
+| --- | --- | --- | --- | --- | --- | --- |
+| CHUNK_K = 8 | 128 字节 | 8 | 4 | 8 轮 | 40 KiB | 64 KiB |
+| CHUNK_K = 16 | 256 字节 | 16 | 2 | 16 轮 | 72 KiB | 72 KiB |
+
+A、B 每条还需 32 字节填充。C、D 先后各占 128 × 128 × 4 = 64 KiB，与 A、B 复用同一片空间，[按阶段取最大值](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L693)。输入时每个 int4 可装 16 个 UINT8，输出时只能装 4 个 INT32。
+
+固定 D[146][147]，下标从 0 开始。大块位置为 1 × 32 + 1 = 33，首元素为 [128][128]，局部位置是 [18][19]。在[交互图](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.html#copy)保持默认配置，依次选 p = 5、21、133。
+
+| p | tile_k 与 k_step | 线程号 A、B | 共享行与列 A、B | 发生了什么 |
+| --- | --- | --- | --- | --- |
+| 5 | 0、0 | 16、152 | [18][5]、[147][5] | 两个搬运者在 i = 4 取 p = 0～15 |
+| 21 | 0、1 | 17、153 | [18][21]、[147][21] | 同一批，换成组内下一个 lane 和下一张 K 片段 |
+| 133 | 8、0 | 16、152 | [18][5]、[147][5] | 显存偏移加 128，复用第一批的共享位置 |
+
+1. [线程 36](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L307) 是 warp 1 的 lane 4。搬 C 时 i = 2，把显存 int 下标 598160～598163 送到共享下标 2320～2323。最后一项在计算阶段属于 warp 0 的 `c[1][1]`，片段内位置 [2][3]。
+2. [线程 16 和 152](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L395) 分别是 warp 0 的 lane 16、warp 4 的 lane 24。18 = 4 × 4 + 2，19 = 4 × 4 + 3，所以轮次相同、组号相邻。p = 5 时，A 从显存字节偏移 598021 到共享偏移 2885，B 从 602117 到 23525。
+3. [推进指针](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L401) 时，显存每轮跨 4096 × 4 = 16384 字节。原代码先转回 uint8_t*。若直接给 int4* 加 16384，实际会跨 262144 字节。共享行号只加 4，实际跨 4 × 160 = 640 字节。线程 16 接着去搬 A 第 150 行，线程 152 去搬 B 第 151 列，p 不变。
+4. [等搬入完成](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L406) 后，warp 0 用 `a[1]` 的 [2][5] 和 `b[1]` 的 [5][3] 参与[矩阵乘加](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L442)。一批 8 步，一步加入 16 项，共 32 批。下一批覆盖前先[等所有 warp 读完](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L449)。最后线程 36 从共享下标 2323 取出结果，[写回 D](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L483) 的 int 下标 598163。
+
+### 先做整数除法会丢掉什么
+
+令 S = 52、C = 3，单独检查 GEMM 系数。这里的 α、β 与量化时的 scale 分别起作用。对照[分块版先除](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L275)、[最后乘回](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L464)和[简版直接合并](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L571)。
+
+| α、β | 分块版 α × (S + trunc(β / α) × C) | 简版与 CPU 的 α × S + β × C |
+| --- | --- | --- |
+| 1、1，原例默认 | 55 | 55 |
+| 2、1 | 104 | 107 |
+| 2、4 | 116 | 116 |
+| 0、1 | 整数除零，结果无定义 | 3 |
+
+对非零 α，整数除法向零截断。若 β 不能被 α 整除，分块版可能丢掉一部分 C。当前默认输入不触发这处差异。简版另有方阵假设，[A 的行跨度](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L515)直接取了 m_ld，[B 的起点和边界检查](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L544)也要结合实际地址阅读。当前 4096 方阵里，B 的地址是 `b + i + (warpN × 16) × ldb`，与列主序一致。改成矩形时须按 K 检查逻辑行、按 N 检查逻辑列。
