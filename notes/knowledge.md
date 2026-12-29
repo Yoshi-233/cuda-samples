@@ -4621,3 +4621,59 @@ A、B 每条还需 32 字节填充。C、D 先后各占 128 × 128 × 4 = 64 KiB
 | 0、1 | 整数除零，结果无定义 | 3 |
 
 对非零 α，整数除法向零截断。若 β 不能被 α 整除，分块版可能丢掉一部分 C。当前默认输入不触发这处差异。简版另有方阵假设，[A 的行跨度](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L515)直接取了 m_ld，[B 的起点和边界检查](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L544)也要结合实际地址阅读。当前 4096 方阵里，B 的地址是 `b + i + (warpN × 16) × ldb`，与列主序一致。改成矩形时须按 K 检查逻辑行、按 N 检查逻辑列。
+
+## TF32 的输入精度与矩阵乘加
+
+[主机端选核函数](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L947) · [简版](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L731) · [异步复制](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L458) · [普通复制](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L240) · [输入舍入图](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.html#precision) · [搬运与乘加图](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.html#copy) · [自测](questions.md#四个-float-怎样凑成八项乘加)
+
+一讲，建议投入 75%。这例最值得读的是显存中的 float、参与乘法的 TF32 和累加用的 FP32 分别出现在什么地方。T400 的计算能力 7.5 低于[这个示例的 8.0 门槛](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L867)。下面按源码推算，未在 GPU 上测量性能。
+
+### 前四个 GEMM 也用 Tensor Core 吗
+
+都用，包括各自的 simple 版本。下面的源码链接直接定位到每个简版中的 `wmma::mma_sync`。维度按 WMMA 接口的 M × N × K 写，一次调用由同一个 warp 的 32 个线程一起执行。编译后的机器指令条数和形式取决于目标架构。
+
+| 简版的乘加位置 | A、B 的存储 | 乘数精度 | 累加器 | M × N × K |
+| --- | --- | --- | --- | --- |
+| [cudaTensorCoreGemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L716) | half | FP16 | FP32 | 16 × 16 × 16 |
+| [bf16TensorCoreGemm](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L780) | `__nv_bfloat16` | BF16 | FP32 | 16 × 16 × 16 |
+| [dmmaTensorCoreGemm](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L984) | double | FP64 | FP64 | 8 × 8 × 4 |
+| [immaTensorCoreGemm](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L557) | uint8_t | UINT8 | INT32 | 16 × 16 × 16 |
+| [tf32TensorCoreGemm](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L801) | float | TF32 | FP32 | 16 × 16 × 8 |
+
+第 0 章 [matrixMul 的内层循环](../cpp/0_Introduction/matrixMul/matrixMul.cu#L130)让每个线程用标量浮点乘加更新一个 Csub。这里的简版让整个 warp 共同更新一个 16 × 16 片段。两个版本都能写成矩阵乘法，判断采用哪种计算方式要看实际乘加语句。对照 [NVIDIA 的 WMMA 说明](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#warp-matrix-functions)。
+
+| 在 TF32 简版里看到的名称 | 职责 |
+| --- | --- |
+| [fragment](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L752) 和 [fill_fragment](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L758) | 声明分布在 warp 各线程的片段，把累加器置零。 |
+| [load_matrix_sync](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L779) | 按指针、布局和跨度装入 A、B。 |
+| [__float_to_tf32](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L789) | 每个线程转换自己持有的输入成员。函数接收和返回 float，返回值具有 TF32 精度。 |
+| [mma_sync](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L801) | 由 Tensor Core 做矩阵乘加。第四个参数提供旧累加值，第一个接收新的结果。 |
+| [store_matrix_sync](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L820) | 合并系数后，按行主序和真实行跨度写回 FP32 结果。 |
+
+### 输入舍入后还剩多少精度
+
+本例的 A、B、C、D [都按 float 分配](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L900)。A 和 B 各占 128 MiB，C 和 D 各占 256 MiB，共 768 MiB。以 [Ampere 架构](https://docs.nvidia.com/cuda/ampere-tuning-guide/index.html)为例，TF32 有 8 位指数和 10 位显式尾数，FP32 有 8 位指数和 23 位显式尾数。这里保留原有的显存布局，只在乘加前降低 A、B 片段的数值精度。
+
+在[交互图](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.html#precision)里取 n = 4，让 x = 1 + 4 × 2⁻¹⁴ = 1.000244140625。用 [x, 1, 0, …] 与 [1, −1, 0, …] 做点积，原输入算出 2⁻¹²。x 靠近 1，转换后得到 1，两项正好抵消。再取 n = 12，观察 x 向右端点舍入。两次都使用 FP32 累加，输入转换引入的差值依然存在。
+
+[原例](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L222)只生成 0、1、2，三个值都能用 TF32 精确表示。简版最后合并 α、β，分块版[先把 C 乘以 β / α](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L488)再累加，最后[乘回 α](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L693)。舍入顺序仍可能影响结果。默认关闭 CPU_DEBUG，即便打开，[绝对误差超过 0.1 才打印](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L1026)，上面的微小差值也不会触发输出。
+
+实际使用 FP32 矩阵的线性层可在误差允许时评估 TF32。[cuBLAS 的 CUBLAS_COMPUTE_32F_FAST_TF32](https://docs.nvidia.com/cuda/cublas/index.html#cublasgemmex)允许库选择这种计算方式。要用实际输入检查误差和耗时，仅看 float 指针或显存占用无法确定乘数精度。
+
+### 从线程 1 和 145 到线程 36
+
+[0 号异步版](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L458)和[1 号普通版](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L240)都按 128 × 128 分块。D 宽 8192，每行 64 个大块，所以 D[146][147] 落在位置 65，左上角 [128][128]，局部 [18][19]。下标从 0 开始。
+
+1. [搬入 C](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L527) 时，线程 36 是 warp 1 的 lane 4。在 i = 2 时复制 C[146][144～147]，最后一项从显存下标 1196179 放到共享下标 2323。warp 0 将这项装进 c[1][1] 的逻辑位置 [2][3]。
+2. [计算 A、B 的地址](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L580) 时，默认 CHUNK_K = 8，每批 64 个 float，每条用 16 个 lane，一轮搬两条。局部行 18 = 9 × 2 + 0，局部列 19 = 9 × 2 + 1。线程 1 和 145 在 i = 9 搬到目标行和列。0 号在 [float 指针](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L598)上先加 4，1 号在 [int4 指针](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L363)上加 1，偏移量同为 16 字节。
+3. [提交复制](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L612)后，先等此前提交的复制完成，再[等待全块会合](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L624)。线程 1 搬 A[146][5]，显存下标 598021 到共享下标 1301。线程 145 搬 B[5][147]，显存下标 602117 到共享下标 10589。下标以 float 为单位。
+4. [warp 0 计算](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L672)时，a[1] 的 [2][5] 和 b[1] 的 [5][3] 贡献给 c[1][1] 的 [2][3]。每次更新 256 个输出，每个输出加 8 项。外层总计 64 批 × 8 步 × 8 项 = 4096 项。全块[读完才能换批](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L679)。
+5. 由 warp 0 [写回共享内存](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L697)，等所有矩形写完，线程 36 [搬回显存](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L711)的 D[146][147]。搬入 C、写回 D 时共享行跨度为 128，缓存 A、B 时为 64 + 8 = 72。
+
+在[搬运图](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.html#copy)中保持默认配置，依次切换下面三项。若改为 CHUNK_K = 4，每条只要 8 个 lane，每轮搬 4 条，共享行跨度变为 40，每块共享内存需求从 72 KiB 降到 64 KiB。
+
+| p | tile_k | k_step | 搬运线程 A、B | 共享下标 A、B |
+| --- | --- | --- | --- | --- |
+| 5 | 0 | 0 | 1、145 | [18][5]、[147][5] |
+| 13 | 0 | 1 | 3、147 | [18][13]、[147][13] |
+| 69 | 8 | 0 | 1、145 | [18][5]、[147][5] |

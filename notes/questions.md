@@ -1770,10 +1770,35 @@ p 从 5 变成 21，行列不变，还在 i = 4。一个 lane 管 16 个 UINT8�
 
 </details>
 
+## 四个 float 怎样凑成八项乘加
+
+打开 [TF32 搬运图](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.html#copy)，保持 CHUNK_K = 8。一个 lane 一轮搬 4 个 float，为什么一次 WMMA 能对一个输出加入 8 项？固定 D[146][147]，从 p = 5 换到 p = 13，再换到 p = 69，哪些线程会重复使用同一对共享地址？
+
+<details>
+<summary>核对搬运者、计算者和同步位置</summary>
+
+在 i = 9 的复制中，A 第 146 行由 warp 0 的 lane 0、1 分别搬 p = 0～3、4～7。B 第 147 列由 warp 4 的 lane 16、17 搬同样的两段。四次复制备齐了这个输出所需的前 8 对数。等全块同步后，warp 0 从共享内存装入片段，协作完成第一步矩阵乘加。
+
+p = 5 由线程 1、145 搬入。p = 13 由线程 3、147 搬入，还在同一批，计算换到 k_step = 1。p = 69 回到线程 1、145，复用第一次的共享位置 [18][5] 和 [147][5]，两侧的显存下标各加 64。覆盖前要[等所有 warp 读完](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L679)。[从 C 的复制跟到 D 的写回](knowledge.md#从线程-1-和-145-到线程-36)
+
+</details>
+
+## FP32 累加能恢复输入舍入的差值吗
+
+在[输入舍入图](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.html#precision)里依次选择 n = 4 和 n = 12。令 x = 1 + n × 2⁻¹⁴，点积为 x × 1 + 1 × (−1)。转换后的点积是多少？为什么原例很难发现这件事？
+
+<details>
+<summary>核对两个端点和校验阈值</summary>
+
+n = 4 时 x 转成 1，点积为 0。n = 12 时 x 转成 1 + 2⁻¹⁰，点积为 2⁻¹⁰。与原结果相比绝对误差都为 2⁻¹²。乘法之前输入已经舍入，FP32 累加只能使用转换后的值。原例生成的 0、1、2 都可以精确表示，且 CPU_DEBUG 默认关闭。即使打开，单看这两次的误差也低于 0.1 的打印阈值。[精度变化与应用条件](knowledge.md#输入舍入后还剩多少精度)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
 | --- | --- |
+| 前四个 GEMM 和 simple 版也用 Tensor Core 吗？看到 `wmma::` 就能确定正在做矩阵乘加吗？ | [五个简版的乘加位置与 WMMA 分工](knowledge.md#前四个-gemm-也用-tensor-core-吗) · [对照 TF32 的转换与乘加](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L789) |
 | 流捕获和手动建图怎样选？五次提交变一次怎么算？和 TensorFlow 1.x 有什么相似之处？ | [选型、开销与执行层次](knowledge.md#哪些场合用流捕获或显式建图) |
 | 没有 clear 会不会让三个节点相互等待？ | [多出直接依赖和成环的区别](knowledge.md#跳过-clear-会产生循环依赖吗) |
 | push_back 和 clear 会修改已经建好的图吗？ | [图的依赖和 CPU 临时列表](knowledge.md#手动建图时谁在等谁) |
