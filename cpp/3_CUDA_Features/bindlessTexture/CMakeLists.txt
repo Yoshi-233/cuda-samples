@@ -26,11 +26,14 @@ if(WIN32)
     endif()
 endif()
 
+# 同一个程序提供窗口和 -file 无窗口两种运行方式，构建目标时仍会检查 OpenGL 与 GLUT。
+# 若构建目录里没有 bindlessTexture 可执行文件，先核对配置日志里是否发现了这两项依赖。
 find_package(OpenGL)
 find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # 主机侧绑定 GLUT 回调，CUDA 编译单元提供 renderAtlasImage 等主机入口和两个设备核函数。
         add_executable(bindlessTexture bindlessTexture.cpp bindlessTexture_kernel.cu)
         target_compile_options(bindlessTexture PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(bindlessTexture PRIVATE cxx_std_17 cuda_std_17)
@@ -44,6 +47,8 @@ if(${OpenGL_FOUND})
             ${GLUT_LIBRARIES}
         )
         # Copy clock_kernel.cu to the output directory
+        # 实际复制的是 data 目录，包含三张 PPM 和一份参考二进制文件。可在构建目录运行
+        # ./bindlessTexture -file=ref_bindlessTexture.bin，输出 bindlessTexture.bin 也会写到运行目录。
         add_custom_command(TARGET bindlessTexture POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_CURRENT_SOURCE_DIR}/data

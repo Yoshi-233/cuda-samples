@@ -241,6 +241,8 @@ inline bool sdkLoadPGM(const char *file, T **data, unsigned int *w,
   return true;
 }
 
+// bindlessTexture 的 loadImageData 用 unsigned char 接收结果。PPM 每个像素给出 R、G、B 三个字节，
+// 这个助手另分配四分量缓冲区。最后只释放中间的 RGB 数据，新缓冲区的释放责任交给调用者。
 template <class T>
 inline bool sdkLoadPPM4(const char *file, T **data, unsigned int *w,
                         unsigned int *h) {
@@ -259,6 +261,7 @@ inline bool sdkLoadPPM4(const char *file, T **data, unsigned int *w,
       *ptr++ = *idata++;
       *ptr++ = *idata++;
       *ptr++ = *idata++;
+      // 补的第 4 个字节固定为 0。按 uchar4 读取时对应 w，不能假定载入的是 255。
       *ptr++ = 0;
     }
 
@@ -589,6 +592,8 @@ inline bool compareDataAsFloatThreshold(const T *reference, const T *data,
   int error_count = 0;
   bool result = true;
 
+  // 这里先按模板类型 T 取得一个元素，再转换为 float 做数值比较。len、epsilon 和错误比例都要按该元素解释。
+  // 例如 T 为 unsigned char 时每个颜色通道单独比较。若调用者把四个通道先读成 float，这里无法再恢复通道语义。
   for (unsigned int i = 0; i < len; ++i) {
     float diff =
         fabs(static_cast<float>(reference[i]) - static_cast<float>(data[i]));
@@ -613,6 +618,7 @@ inline bool compareDataAsFloatThreshold(const T *reference, const T *data,
              error_count);
     }
 
+    // 非零 threshold 要求错误元素数严格小于 len × threshold。上方 diff 恰好等于 max_error 也会计错。
     return ((len * threshold > error_count) ? true : false);
   }
 }
@@ -714,6 +720,8 @@ inline bool sdkCompareBin2BinUint(const char *src_file, const char *ref_file,
   return (error_count == 0);  // returns true if all pixels pass
 }
 
+// 本接口约定两个文件存的是 float 数组，nelements 表示 float 个数。文件长度刚好吻合并不能证明类型正确。
+// 例如 bindlessTexture 的原例传入 512 × 512，每个输出像素有四个字节，但含义是四个独立的颜色分量。
 inline bool sdkCompareBin2BinFloat(const char *src_file, const char *ref_file,
                                    unsigned int nelements, const float epsilon,
                                    const float threshold, char *exec_path) {
@@ -761,6 +769,8 @@ inline bool sdkCompareBin2BinFloat(const char *src_file, const char *ref_file,
           "> compareBin2Bin <float> nelements=%d, epsilon=%4.2f,"
           " threshold=%4.2f\n",
           nelements, epsilon, threshold);
+      // fread 原样复制字节，不会先把 RGB 转成浮点颜色。在小端主机上，A7 86 01 00 会被当成
+      // 位模式为 0x000186A7 的极小正浮点数，即使和 0 比较也远小于示例传入的误差阈值 5。
       fsize = fread(src_buffer, sizeof(float), nelements, src_fp);
       printf("   src_file <%s>, size=%d bytes\n", src_file,
              static_cast<int>(fsize * sizeof(float)));
@@ -768,6 +778,7 @@ inline bool sdkCompareBin2BinFloat(const char *src_file, const char *ref_file,
       printf("   ref_file <%s>, size=%d bytes\n", ref_file_path,
              static_cast<int>(fsize * sizeof(float)));
 
+      // 两个模板参数都为 float。做 RGBA 检查时应让源和参考都保留字节类型，并使用相同的图片选择布局。
       if (!compareDataAsFloatThreshold<float, float>(
               ref_buffer, src_buffer, nelements, epsilon, threshold)) {
         error_count++;

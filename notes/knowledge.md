@@ -186,7 +186,7 @@
 
 第 0 列的中心在距左边界**半个像素**处。第 x 列中心的 U 是 `(x + 0.5) / width`。反推参与[双线性插值](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L133)的邻点时，先算 `X = U * width - 0.5` 和 `Y = V * height - 0.5`。上例得到约 `(294.1136, 276.5947)`，因此要取第 294、295 列和第 276、277 行。小数部分决定向右和向下的插值权重。
 
-换成[输出中心点](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L143)，UV 恰好是 `(0.5, 0.5)`，换算后 `X = Y = 255.5`。原图四个相邻灰度为 196、196、194、196，各占四分之一，平均得到 195.5。GPU 写入约 `195.5 / 255`，[保存为 PGM](../Common/helper_image.h#L112) 时转成 8 位灰度 195。重新读入后，[逐像素比较](../Common/helper_image.h#L525) 使用的是 `195 / 255`。
+换成[输出中心点](../cpp/0_Introduction/simpleTexture/simpleTexture.cu#L143)，UV 恰好是 `(0.5, 0.5)`，换算后 `X = Y = 255.5`。原图四个相邻灰度为 196、196、194、196，各占四分之一，平均得到 195.5。GPU 写入约 `195.5 / 255`，[保存为 PGM](../Common/helper_image.h#L112) 时转成 8 位灰度 195。重新读入后，[逐像素比较](../Common/helper_image.h#L528) 使用的是 `195 / 255`。
 
 ## 分层二维纹理
 
@@ -318,7 +318,7 @@
 
 每条路径都用原输入执行 100 次，输出反复覆盖。事件只包住核函数循环。单次有效读写量为两张图共 32 MiB，单次采样量为 4194304 个纹素。分别除以单次平均耗时，再换算成 [GB/s](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L374) 和 [Mpix/s](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L381)。
 
-[本例的校验参数](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L333)需要结合 [compareData 的实现](../Common/helper_image.h#L525)看。逐元素比较要求绝对误差为 0，整体通过的条件是错误元素占比小于 15%。只看最终的 `OK` 无法断定所有元素都相同。[行跨度和回绕寻址自测](questions.md#行跨度和回绕寻址)
+[本例的校验参数](../cpp/0_Introduction/simplePitchLinearTexture/simplePitchLinearTexture.cu#L333)需要结合 [compareData 的实现](../Common/helper_image.h#L528)看。逐元素比较要求绝对误差为 0，整体通过的条件是错误元素占比小于 15%。只看最终的 `OK` 无法断定所有元素都相同。[行跨度和回绕寻址自测](questions.md#行跨度和回绕寻址)
 
 ## Surface 和 Texture 共用一个数组
 
@@ -380,7 +380,7 @@ OpenGL 用 `pbo` 绑定缓冲区，CUDA 用 `cuda_pbo_resource` 管理注册关�
 
 绑定 `GL_PIXEL_UNPACK_BUFFER` 后，[`glDrawPixels` 的最后一个参数](https://docs.gl/gl2/glDrawPixels) 是 PBO 内的字节偏移。0 表示从头读取。[reshape 的正交投影](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L280) 和 `glRasterPos2i(0, 0)` 把绘制起点放在窗口左下角。PBO 提供像素，前后缓冲负责绘制和显示。
 
-[自动测试](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L379) 中的 `-file` 指定参考结果。程序跳过窗口，用 `cudaMalloc` 分配输出，完成后用 `cudaFree` 释放。这里还要留意[比较函数](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L399)会把 [4 字节按 float 读取](../Common/helper_image.h#L764)，而核函数写的是整数位模式。即使测试通过，也不能据此断定红色通道逐像素匹配。[自测](questions.md#三维采样和像素缓冲区)
+[自动测试](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L379) 中的 `-file` 指定参考结果。程序跳过窗口，用 `cudaMalloc` 分配输出，完成后用 `cudaFree` 释放。这里还要留意[比较函数](../cpp/0_Introduction/simpleTexture3D/simpleTexture3D.cpp#L399)会把 [4 字节按 float 读取](../Common/helper_image.h#L774)，而核函数写的是整数位模式。即使测试通过，也不能据此断定红色通道逐像素匹配。[自测](questions.md#三维采样和像素缓冲区)
 
 ## CUDA 生成图像与 OpenGL 纹理
 
@@ -839,7 +839,7 @@ Turing 每个 SM 有 4 个 warp 调度器。如果某条指令仍在等输入，
 
 块 `(37, 32)` 的线程 `(4, 0)` 写输出 `(300, 256)`，下标从 0 开始。[旋转后的 UV](#为什么旋转后要加回-05) 约为 `(0.575417, 0.541201)`。[四个邻点](../cpp/0_Introduction/simpleTextureDrv/simpleTexture_kernel.cu#L59)落在原图第 294、295 列与第 276、277 行，对应灰度为上排 194、193，下排 196、193。
 
-本次 T400 回读的 `h_odata[131372]` 约为 `0.76447612`。[保存时乘 255 并截去小数](../Common/helper_image.h#L112)，得到灰度 194。[重读输出文件](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L337)后，比较的是 `194/255`。[compareData](../Common/helper_image.h#L525) 先统计绝对误差超过 0.005 的像素，再判断其占比是否严格小于 15%。本次额外用 `cmp` 核对过，输出文件与参考文件逐字节一致。
+本次 T400 回读的 `h_odata[131372]` 约为 `0.76447612`。[保存时乘 255 并截去小数](../Common/helper_image.h#L112)，得到灰度 194。[重读输出文件](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L337)后，比较的是 `194/255`。[compareData](../Common/helper_image.h#L528) 先统计绝对误差超过 0.005 的像素，再判断其占比是否严格小于 15%。本次额外用 `cmp` 核对过，输出文件与参考文件逐字节一致。
 
 结合上一课看 [CMake 的生成选项](../cpp/0_Introduction/simpleTextureDrv/CMakeLists.txt#L41)。配置架构 75 时，构建阶段已把 `sm_75` 机器码放进 fatbin。[查找并读取文件](../Common/helper_cuda_drvapi.h#L400)后，[cuModuleLoadData](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L404) 加载该模块，[cuModuleGetFunction](../cpp/0_Introduction/simpleTextureDrv/simpleTextureDrv.cpp#L408) 按名字查找入口。
 
@@ -2232,7 +2232,7 @@ cmake --build build/eigenvalues --parallel
 
 小矩阵记录 `left_count`，直接用作从 0 开始的下标。大矩阵两条路径都保存单个结果的右端计数，名次从 1 开始，所以 CPU 要减去 1。两种方式在每个槽只对应一个值时等价。
 
-本次原例通过 [reference.dat 检查](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_large.cu#L387)。临时副本仅回读各阶段数组，另一次加入设备端记录，所有回读数组逐字节一致。验证了 354 个初始分组区间和全部 2048 个结果的名次，对参考文件重算[相对 L2 误差](../Common/helper_image.h#L801)约为 2.50 × 10⁻⁶，低于示例阈值 1.50 × 10⁻⁵。用相同输入的双精度 LAPACK DSTERF 独立对照，最大绝对误差约 5.61 × 10⁻⁶。以上数字来自这次默认输入，交互图展示每块首个多值区间的全部去向。
+本次原例通过 [reference.dat 检查](../cpp/2_Concepts_and_Techniques/eigenvalues/bisect_large.cu#L387)。临时副本仅回读各阶段数组，另一次加入设备端记录，所有回读数组逐字节一致。验证了 354 个初始分组区间和全部 2048 个结果的名次，对参考文件重算[相对 L2 误差](../Common/helper_image.h#L812)约为 2.50 × 10⁻⁶，低于示例阈值 1.50 × 10⁻⁵。用相同输入的双精度 LAPACK DSTERF 独立对照，最大绝对误差约 5.61 × 10⁻⁶。以上数字来自这次默认输入，交互图展示每块首个多值区间的全部去向。
 
 ### 输出文件名由谁管理
 
@@ -4799,3 +4799,58 @@ cmake --build build/ptxjit --target ptxjit --verbose
 ```
 
 原例只在内存中使用 cubin。另做反汇编时，这次在独立临时副本的 [cuLinkComplete](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L190) 后、[cuLinkDestroy](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L210) 前将 `cuOut` 起始的 `outSize` 字节完整写入 `myKernel.cubin`，再运行 `nvdisasm myKernel.cubin`。只看主机可执行文件会漏掉本次运行时生成的设备映像。离线页已收录这次指令，复习时无需改动原例。
+
+## bindlessTexture 的两次采样
+
+[交互选图](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.html#sample) · [逐级缩小](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.html#mip) · [PBO 与文件校验](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.html#path) · [自测](questions.md#同一个表项里的两个像素颜色一样吗)
+
+建议投入 80%，一讲。每个线程先从一张小表读出纹理对象的句柄，再用它取得真正的颜色。可以把表里的每项看作对一份纹理资源的引用。比如一束光线分别击中路面和车身，各个线程可按自己的命中材质选择贴图。本例用屏幕位置选图，三张图都已驻留，不涉及缺页加载。
+
+### 先跟踪绘制入口
+
+[主机入口](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L436) → [loadImageData](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L385) → [initAtlasAndImages](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L418) 只准备一次资源。准备好后，两条路径都会调到 [renderAtlasImage](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L156)，由它调节 LOD、补上 `atlasImage.textureObject`，提交 [d_render](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L108)。
+
+| 路径 | 写到哪里 | 谁等谁，何时释放 |
+| --- | --- | --- |
+| [display](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L171) → [render](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L146) | OpenGL 创建 [PBO](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L286)，GPU 通过[本帧映射地址](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L155)直接写入 | [映射](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L151)保证先前的图形操作在流中后续 CUDA 工作前完成。[解映射](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L167)保证后续图形命令能消费这次写入。[glDrawPixels](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L189) 的最后一个 0 是 PBO 字节偏移。退出时先[注销](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L274)，再删除缓冲区 |
+| [runAutoTest](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L342) | [cudaMalloc](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L347) 分配 512 × 512 × 4 = 1048576 字节 | 主机[同步](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L354)后把结果拷回、保存并比较，再分别释放主机副本和设备数组。此路径不进入窗口循环 |
+
+[Image](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.h#L48) 只记录尺寸、数组和对象句柄等字段。输入 PPM 和句柄表用的是两套主机数据。原例的 [images[i].h_data](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L422) 并没有复制到 [contentImages[i]](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L424)，后者的 [free 分支](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L388) 因而无法回收前者的像素。阅读时把给裸指针赋值、像素复制和所有权转移分开看。
+
+### 一个线程访问的三个位置
+
+选[课堂像素](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.html#sample) (300,160)，所有下标从 0 开始。表格按数组下标列出第 0 行，窗口中的第 0 行从左下角开始画。
+
+1. [线程](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L111)属于块 (18,10)，块内坐标 (12,0)，每块 16 × 16 个线程。输出大小为 512 × 512，所以 `u = 300/512 = 0.5859375`、`v = 160/512 = 0.3125`。
+2. [第一次采样](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L125)查 4 × 4 句柄表。列 `floor(4u) = 2`，行 `floor(4v) = 1`。CPU 上对应 `h_data[6]`，偏移 48 字节。初始布局的这一格选择花朵。
+3. [第二次采样](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L141)从花朵图取色，坐标为 `(u, 1-v) = (0.5859375, 0.6875)`。它保留整幅输出的 UV，所以每一格只画原图的一部分。若先取 `4u`、`4v` 的小数部分再翻转纵轴，就会在每格重复一张完整图片，这个点改采 `(0.34375, 0.75)`。
+4. [写回](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L148)的下标为 `160 × 512 + 300 = 82220`，输出缓冲区的字节偏移为 `82220 × 4 = 328880`。上面的 48 是主机句柄表里的偏移，不能与此处的像素偏移混用。
+
+[encodeTextureObject](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L79) 将 64 位句柄的低、高半部分分别放入 `uint2.x`、`uint2.y`，[decodeTextureObject](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L86) 还原原始位模式。句柄表使用[点采样与整数读取](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L510)，精确返回某个句柄。内容图使用[单层内线性过滤、层间线性过滤与归一化颜色](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L473)。在两次采样中，`normalizedCoords` 都只规定坐标单位。[CUDA 纹理对象描述符](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__TEXTURE__OBJECT.html)
+
+[按 R 换表](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L236)只需替换 16 个 `uint2` 的映射，上传 128 字节。观察临时程序固定 LOD 0.5 时，同一个像素按四次布局得到的值。H0、H1、H2 是三份资源的代号，实际句柄由 CUDA 分配。
+
+| 布局 | 第 6 项 | 输出 RGBA |
+| --- | --- | --- |
+| 初始 | H0 花朵 | (167,134,1,0) |
+| 换表一次 | H1 人物 | (252,204,191,0) |
+| 换表两次 | H0 花朵 | (167,134,1,0) |
+| 换表三次 | H2 海绵 | (161,118,40,0) |
+
+交互页从三组单图输出各取每隔 4 个像素的 RGB 值，并按实际查得的五组表项重现各帧。格内 UV 一项用于演示不同坐标算法。图中圆圈表示采样位置，显示时忽略用于填充的第四个通道。
+
+### 生成图层和选择图层
+
+- **生成**时，先[分配整套 mipmap](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L437)，只上传第 0 层。[generateMipMaps](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L222) 每轮选择相邻两层，临时纹理读上一层，Surface 写下一层。[等待核函数完成](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L303)后销毁这两个临时对象。各层数据一直留在数组内，绘制结束后再[释放整套存储](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L397)。
+- 海绵图为 `640×480 → 320×240 → 160×120 → 80×60 → 40×30 → 20×15 → 10×7 → 5×3 → 2×1 → 1×1`。每张图共 10 层，各需要 9 次 [d_mipmap](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L186)。对 L1 的 (10,20)，四个采样点组合自 `u ∈ {10/320, 11/320}` 和 `v ∈ {20/240, 21/240}`。[平均的四项](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L204)都已做过层内过滤。[surf2Dwrite](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L216) 写 (40,20)，横坐标按字节计。
+- **绘制**时，最终内容纹理引用[完整层级](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L465)。[tex2DLod](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L141) 显式指定 LOD。每层内部双线性过滤，相邻两层再按小数权重线性混合。LOD 1.25 取 L1 的 75% 和 L2 的 25%。[主机函数](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L161)将非负输入折返，最高层为 9 时输入 8、9、10 分别得到 8、9、8。
+
+T400 临时副本读取花朵图同一个点，乘 255 后 L0 的 RGB 约 (168.05,135.74,0.94)，L1 约 (167.30,134.12,1.59)，LOD 0.5 约 (167.67,134.93,1.26)。[转成 uchar4](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture_kernel.cu#L96) 时截去小数，得到首行实测结果。
+
+### 全黑参考图怎样通过了检查
+
+[读 PPM 时](../Common/helper_image.h#L265)第四个字节补 0。[原例的文件比较](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L366)把四个字节交给 [fread](../Common/helper_image.h#L774) 按 `float` 读取。小端主机把 `A7 86 01 00` 当作 `0x000186A7`，数值约为 `1.4014 × 10⁻⁴⁰`。它与 0 的差远小于 5。即使全帧的 262144 个像素都和全零参考文件不同，原例依然报告成功。
+
+另一个差异来自参考图的输入。固定 [srand(15234)](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.cpp#L458) 并不保证各平台的 C 库生成同样的序列。将参考图每格与三次单图渲染匹配，16 格都能逐字节找到对应内容，但有 9 格与本机初始表选择的图片不同，合计影响 147456 个像素。
+
+[上游 PR #510](https://github.com/NVIDIA/cuda-samples/pull/510) 在独立分支中为文件测试使用固定排列，按[通道值之差](../Common/helper_image.h#L598)和[不合格分量占比](../Common/helper_image.h#L622)判断。本机修复版与参考文件逐字节相同，全黑文件有 771611 个通道误差达到阈值，判为失败。学习分支保留官方原始实现。窗口交接过程按源码说明，实测和交互布局对照均未打开 OpenGL 窗口。
