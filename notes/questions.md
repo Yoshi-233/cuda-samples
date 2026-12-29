@@ -1717,6 +1717,33 @@ B 的第 147 列在大块内为第 19 列，19 % 4 = 3。warp 4 的 lane 25（�
 
 </details>
 
+## 半个 warp 搬一条时地址怎么变
+
+打开 [DMMA 交互图](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.html)，固定 D[146][147]、p = 5，选 CHUNK_K = 8。先算 0 号中 A、B 的复制轮次和线程号，再看 1 号的线程组各自收到什么指针。两种方式的结果会放在同一个位置吗？
+
+<details>
+<summary>核对两种复制的输入和输出</summary>
+
+一条 32 个 double，由 16 个 lane 处理。一个 warp 同一轮能搬两条。warp 1 的目标是 A 第 146 行，warp 5 的目标是 B 第 147 列。两者各自的起点都是 144，第一个目标在 i = 1 的前半个 warp，第二个在同一轮的后半个 warp。
+
+- [0 号](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L599) 的组内编号都是 2。搬 A 的是 lane 2，即线程 34，搬 B 的是 lane 16 + 2，即线程 178。各取 p = 4、5 两项。
+- [1 号](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L844) 的两组分别从 A[146][0]、B[0][147] 开始，各复制 256 字节，目的地址为 `shmem[18][0]`、`shmem[83][0]`。接口接收整组覆盖的范围。
+
+两种方式都把 p = 5 放到共享偏移 18 × 36 + 5 = 653 和 83 × 36 + 5 = 2993。切回默认 CHUNK_K = 16，B 的搬运者变成线程 162，i = 3。对照[三种复制方式](knowledge.md#同一条数据的三种复制方式)。
+
+</details>
+
+## 换行和换批各改哪个下标
+
+保持 DMMA 默认 CHUNK_K = 16，线程 34 在第一批、i = 2 时读 A[146][4～5]。先点一次“下一轮”，再回到目标轮把 p 从 5 换成 69。两次变化分别移动了哪个坐标？[对应源码](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L621)
+
+<details>
+<summary>核对源地址和读取顺序</summary>
+
+下一轮改行，去 A[147][4～5]。源偏移增加 4096，共享行从 18 变成 19。换批改点积范围，目标行回到 146，线程 34 读 A[146][68～69]，复用 `shmem[18][4～5]`。读完前一批要有[块同步](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L666)，读新一批前要[等复制完成并全块会合](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L627)。[从两次读取跟到写回](knowledge.md#谁把两个-double-交给-warp-2)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

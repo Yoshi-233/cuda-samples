@@ -4500,3 +4500,61 @@ A 和 B 同时驻留，大小相加。C 先装进累加器，D 等乘加全部�
 对照 [2 号的坐标](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L769)、[列主序载入](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L776)和 [CPU 参考](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L823)。当 warpN = 9、i = 0，应从 B[0][144] 读入，原例从 B[144][0] 读入。对应 D[146][147] 的 p = 5，块内坐标是 [5][3]，应读 B[5][147]，实际地址却指向 B[149][3]。二者都在矩阵范围内。检查这类错误，可以固定 A 某行只有 p = 5 为 1，其余为 0，令 C 为 0，让这两个 B 元素分别为 1 和 2，预期与当前地址对应的结果就分别是 α 和 2α。
 
 这处偏差限于简版，显式选择 2 号或进入[回退分支](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L985)时要留意。上游已有 [问题 #505](https://github.com/NVIDIA/cuda-samples/issues/505) 和 [修复 PR #506](https://github.com/NVIDIA/cuda-samples/pull/506/files)。学习分支保留原算法。以上是地址推导，没有用 GPU 执行简版。
+
+## DMMA 的双精度乘加
+
+[从 main 选版本](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L1040) · [简版先读一次乘加](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L956) · [逐线程复制](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L599) · [按组复制](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L829) · [普通复制](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L368) · [离线交互图](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.html) · [换组自测](questions.md#半个-warp-搬一条时地址怎么变)
+
+一讲，建议投入 55%。本例可用来理解一项数值精度要求如何改变 WMMA 的形状、分块大小与复制分工。以下为源码推导，未在 GPU 上运行。本机 T400 的计算能力为 7.5，低于 [main 中的 8.0 要求](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L1052)。
+
+### 哪些计算用到双精度矩阵乘加
+
+求解稠密线性方程组时，分块 LU 分解的一步会更新剩余子矩阵 `A22 ← A22 − L21 × U12`。对应 `D = αAB + βC`，令 A、B 分别为 L21、U12，C 为原先的 A22，α = −1，β = 1。[LAPACK 的 DGETRF](https://netlib.org/lapack/double/dgetrf.f) 在更新这块矩阵时调用 DGEMM。DGEMM 描述运算，底层可选择不同实现。这里学的是一种通过 [FP64 WMMA](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#warp-matrix-functions) 完成它的 CUDA 写法。
+
+| 看源码时要分清的尺寸 | 上一例 BF16 | 本例 DMMA |
+| --- | --- | --- |
+| 输入与累加 | BF16 乘，FP32 累加 | FP64 乘，FP64 累加 |
+| [一次 warp 乘加](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L111) | 16 × 16 乘 16 × 16 | 8 × 4 乘 4 × 8 |
+| A、B 在显存中的形状 | 两张 8192 方阵 | 8192 × 4096、4096 × 8192 |
+| 单个 warp 计算的区域（分块版） | 32 行 × 64 列 | 16 行 × 32 列 |
+| 256 个线程一次完成的输出 | 128 × 128 | 64 × 64 |
+| 每个 lane 的 16 字节可装多少输入 | 8 个 BF16 | 2 个 double |
+
+[3 号简版](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L937)每个 warp 只算一个 8 × 8 片段。默认的[二维线程块](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L1188)有 128 × 4 个线程，按 4 × 4 个 warp 排列，所以每块覆盖 **32 × 32**，网格为 256 × 256。原英文注释仍写着 64 × 64。对比 0、1、2 号，这三种分块版让一个 warp 算 8 个片段。
+
+### 谁把两个 double 交给 warp 2
+
+固定 D[146][147]，下标从 0 开始。分块版把输出分成 128 × 128 个大块，每个大块 64 × 64。[block_pos](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L502) 为 2 × 128 + 2 = 258，左上角是 [128][128]，目标落在局部 [18][19]。这里 p 是全局点积下标，取值 0～4095。
+
+| 顺序 | 对照 0 号核函数 | 追踪的元素 |
+| --- | --- | --- |
+| 1 | [线程 73 搬 C](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L526) | warp 2 的 lane 9 在 i = 2 把 C[146][146～147] 写到共享下标 1170～1171。warp 2 把第二项装到 `c[0][2]` 的 [2][3]。 |
+| 2 | [线程 34 搬 A](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L599) | warp 1 的 lane 2 在 i = 2 搬 A[146][4～5]，其中 A[146][5] 的显存偏移为 598021，写到 `shmem[18][5]`，偏移 1229。 |
+| 3 | [线程 162 搬 B](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L613) | warp 5 的 lane 2 在 i = 3 搬 B[4～5][147]，其中 B[5][147] 的显存偏移为 602117，写到 `shmem[83][5]`，偏移 5649。 |
+| 4 | [等本批写完](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L627) 后 [warp 2 乘加](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L659) | k_step = 1 处理 p = 4～7。`a[0]` 的 [2][1] 与 `b[2]` 的 [1][3] 相乘，和另外三项一起累加到 `c[0][2]` 的 [2][3]。 |
+| 5 | [等旧数据读完](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L666) | p = 69 在下一批，显存偏移各加 64，共享位置与 p = 5 相同。全块读完旧值后才可覆盖。 |
+| 6 | [乘回 α](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L680) 并[写回 D](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L698) | 整个点积共 64 批 × 16 步 × 4 项。warp 2 把结果写到共享下标 1171，线程 73 把它写到 D 的偏移 1196179。 |
+
+表中偏移都以 double 为单位。第 2 与第 3 行说明两条复制路线，两个 warp 的相对执行先后不固定。共享空间用于 C、D 时每行跨 64 个 double，用于 A、B 时每行跨 68 个。线程 73 按连续两项读写 C、D，无法由此断定计算时片段内的 [2][3] 也保存在它的寄存器里。
+
+### 同一条数据的三种复制方式
+
+以 [交互图](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.html)默认的 A[146][5] 为例，整条是 A[146][0～63]。0 号与 1 号给出了两种不同的地址粒度，可对照 [CUDA 异步复制指南](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/async-copies.html)。
+
+| 核函数 | 本轮如何指定源与目的 | 什么时候可跨 warp 读 |
+| --- | --- | --- |
+| [0 号 cuda::memcpy_async](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L613) | 线程 34 的 lane 2 从 A[146][4] 向 `shmem[18][4]` 复制 16 字节。位置 5 是这两个数的后一项。 | 各线程等待先前提交的复制，再执行块同步。 |
+| [1 号 cg::memcpy_async](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L844) | warp 1 的 32 个成员共同指定 A[146][0]、`shmem[18][0]` 和 512 字节。组内具体分工交给接口。 | [cg::wait(cta)](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L856) 让整个线程块等到异步复制完成。 |
+| [2 号 int4 赋值](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L368) | 先指向条首，再按 int4 加 2，即跳过 4 个 double。最终范围与 0 号线程 34 一样。 | 写完后执行块同步。 |
+
+看[逐线程版的指针推进](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L621)和[组版的指针推进](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L852)。默认情况下，显存每轮加 4096 个 double，跨 32768 字节。共享行号加 1，跨 68 个 double，即 544 字节。前者由完整矩阵的点积长度决定，后者只跨一批的 64 项和 4 项填充。这两行把 A 从第 146 行移到第 147 行，或把 B 移到下一列，p 不变。改变局部指针不会修改已经提交的复制请求。
+
+| [编译期配置](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L137) | 默认 CHUNK_K = 16 | 限制 64 KiB 时 CHUNK_K = 8 |
+| --- | --- | --- |
+| 一条的有效长度 | 64 个 double，512 字节 | 32 个 double，256 字节 |
+| [一组人数](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L722)与每轮条数 | 32 人，1 条 | 16 人，2 条 |
+| 每个 warp 搬完 16 条的轮数 | 16 | 8 |
+| A、B 每条的共享跨度 | 68 个 double | 36 个 double |
+| [每块共享内存](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L1114) | max(68, 32) = 68 KiB | max(36, 32) = 36 KiB |
+
+C 每行始终有 64 个 double，1 号搬 C 用固定的 `tile32`。A、B 的连续长度由 CHUNK_K 决定，所以另建 `tileChunkCopy`。试把图切到 8 再从 A 切到 B，两次只有各自半个 warp 参与所选条的复制。

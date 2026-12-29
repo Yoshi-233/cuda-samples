@@ -6,13 +6,11 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-29 · 第 3 章 bf16TensorCoreGemm。** 建议投入 75%，一讲。已讲解并补齐三个版本的中文注释。复习从 [0 号的地址和提交](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L606) 到[复制完成与块同步](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L632)，再看 [warp 0 累加](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L669)和[线程 36 写回](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L708)。[离线交互图](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.html)可直接切换 p = 5、69、133，比较换步和换批。需要时再看[两种精度](knowledge.md#同样两个字节能表示什么)和[自测题](questions.md#同一个点积下标由谁搬运)。
+**2026-12-29 · 第 3 章 dmmaTensorCoreGemm。** 建议投入 55%，一讲。已讲解双精度 WMMA 和两种异步复制，四个核函数均已加中文注释。对照 [0 号各线程推进指针](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L621)与 [1 号整组推进指针](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L852)，用[交互图](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.html)切换 A、B，跟踪[线程 34、162 到 warp 2、线程 73](knowledge.md#谁把两个-double-交给-warp-2)。可选[半个 warp 的自测](questions.md#半个-warp-搬一条时地址怎么变)。本机 T400 的计算能力为 7.5，低于[本例要求的 8.0](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L1052)。地址和线程按源码推算，已检查浏览器演示，未编译或运行 CUDA。
 
-**接续位置**　下一例是 [dmmaTensorCoreGemm.cu](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L96)，建议投入 55%，预计一讲。延续 D[146][147]、p = 5，沿[简版的 8 × 8 × 4](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L789)、[0 号的逐线程搬运](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L481)、[1 号的分组复制](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.cu#L694)阅读。待确认能否说明双精度下一个 lane 的 16 字节能装几个数，以及 cg::memcpy_async 为什么直接传整条的起始地址。先答当前疑问，确认后再往下讲。
+**接续位置**　下一例 [immaTensorCoreGemm.cu](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L201)，建议投入 80%，预计一讲。先看[输入从哪里来](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L182)、[整数片段](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L321)和[乘加](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L342)，沿 D[146][147]、p = 5 比较 double 和 uint8_t 的搬运。待确认能否解释为何用 int 累加，以及整数矩阵乘法与推理量化之间还差哪些步骤。注意[系数的整数除法](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L223)和[默认取值](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.cu#L558)。如有疑问，先停在所问语句。
 
-**核对范围**　BF16 仅核对源码、地址和浏览器交互。T400 的计算能力 7.5 低于[本例要求的 8.0](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.cu#L845)，没有 GPU 实测。2 号简版的 [B 小块寻址问题](knowledge.md#简版-b-的小块起点)已有上游 [PR #506](https://github.com/NVIDIA/cuda-samples/pull/506)，这里保留原算法。
-
-**上一例复习**　FP16 的 [cudaTensorCoreGemm 三讲](knowledge.md#按注释分段读矩阵乘法) · [大块 33 的九步 WebGL](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.webgl.html#copy) · [源码行号](knowledge.md#从显存跟到一次乘加) · [T400 的实测记录](knowledge.md#两组输入如何核对) · [实际项目如何选库](knowledge.md#实际项目如何选择矩阵乘法实现)。
+**前两例复习**　[BF16 从复制到乘加](knowledge.md#提交后为什么可以推进指针) · [换步和换批的区别](knowledge.md#换步和换批的区别) · [BF16 简版的 B 起点](knowledge.md#简版-b-的小块起点) · [FP16 三讲](knowledge.md#按注释分段读矩阵乘法) · [大块 33 的九步 WebGL](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.webgl.html#copy) · [实际项目如何选库](knowledge.md#实际项目如何选择矩阵乘法实现)。
 
 **学习目标**　沿一次真实调用把应用、编译器、用户态驱动、内核驱动、固件和 SoC 硬件联系起来。遇到新接口，简要说明这一层接收什么、交给谁、出错先查哪个文件。合适时对照 OpenGL、Vulkan、Direct3D 或 Mesa。只讲当前代码能证明的步骤，需要平台源码、日志或寄存器手册才能确认的细节留到对应章节。遇到具体产品时，先指出涉及的模块、接口和分工，再选一条关键路径深入到能核对实现和结果的程度。这样用 AI 协助开发时，可以先定位范围，再核对代码证据。
 
@@ -96,6 +94,7 @@
 | 三讲已讲解并加注释，八个版本均已运行 | [globalToShmemAsyncCopy](knowledge.md#谁在等共享内存里的数据) 从[单阶段读写](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html)到[四个槽的复用](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html#stages)，再到[线程分工与 B 地址](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.html#roles)。 |
 | 三讲已复习到乘加，待确认跨批累加 | [cudaTensorCoreGemm](knowledge.md#一个-warp-如何算出一块矩阵) 从线性层和列主序 B 走到 [lane 9 的八个输出](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#lanes)，再看[两种 warp 分工](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.html#block)、[输入复用和写回](knowledge.md#六个输入片段如何完成八次乘加)。 |
 | 一讲已讲解并加注释，未运行 CUDA | [bf16TensorCoreGemm](knowledge.md#bf16-搬运与混合精度) 用[两种分批配置](../cpp/3_CUDA_Features/bf16TensorCoreGemm/bf16TensorCoreGemm.html)跟踪线程 0 和 144，区分[提交、等待和块同步](knowledge.md#提交后为什么可以推进指针)。 |
+| 一讲已讲解并加注释，未运行 CUDA | [dmmaTensorCoreGemm](knowledge.md#dmma-的双精度乘加) 对照[逐线程与整组复制](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.html)，跟踪 8 × 8 × 4 的乘加和[换行、换批的区别](questions.md#换行和换批各改哪个下标)。 |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证

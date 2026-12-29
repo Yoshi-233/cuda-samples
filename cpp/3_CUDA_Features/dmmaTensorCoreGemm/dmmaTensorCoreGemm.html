@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DMMA · 一条数据，两种复制方式</title>
+<style>
+:root{color-scheme:light;--ink:#182d40;--muted:#516677;--line:#d7e0e4;--navy:#173549;--paper:#f4f7f7;
+  --teal:#007465;--mint:#e0f3ed;--ember:#a94916;--peach:#fff0df;
+  font:16px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--paper)}
+*{box-sizing:border-box}
+body{margin:0;font-variant-numeric:tabular-nums}
+main{max-width:1140px;margin:auto;padding:28px 30px 48px}
+header,.line,.buttons,.routeHead,.phase{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.routeHead,.line{justify-content:space-between}
+header{font-size:14px;color:var(--muted);border-bottom:1px solid var(--line);padding-bottom:12px}
+header b{letter-spacing:.08em;color:var(--teal)}
+h1,h2,p{margin:0}
+h1{line-height:1.35;font-size:clamp(23px,3vw,34px);margin:19px 0 4px;letter-spacing:-.025em}
+h2{font-size:19px}
+p,small,summary,footer{color:var(--muted)}
+small,footer{font-size:14px}
+code,pre,.lanes,.num{font-family:ui-monospace,"Cascadia Code",Consolas,monospace}
+button,input{font:inherit;color:var(--ink);border:1px solid #b6c5ca;background:white;border-radius:7px;padding:6px 12px;line-height:1.45}
+button{cursor:pointer;font-weight:600;font-size:14px}
+button:hover:not(:disabled){border-color:var(--teal);box-shadow:0 0 0 1px var(--teal)}
+button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true]{background:var(--navy);border-color:var(--navy);color:white}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #3395d6;outline-offset:3px}
+.buttons{gap:7px}
+label,.key{font-weight:650}
+input[type=number]{width:95px;font-size:16px}
+.phase{padding:14px 18px;background:var(--navy);color:white;border-radius:10px;gap:12px 26px;justify-content:space-between}
+.phase b{color:#accfcc;font-weight:500;margin-right:6px;font-size:14px}
+.phase strong{font-size:18px}
+#round{font-size:19px;font-weight:bold}
+.rail{display:flex;gap:5px;margin:10px 0 16px}
+.rail button{flex:1;min-width:0;padding:5px 0;position:relative}
+.rail button.target{box-shadow:inset 0 -4px 0 #37c7a2}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+article{background:white;border:1px solid var(--line);border-top:4px solid var(--color);border-radius:11px;padding:15px 18px;min-width:0}
+.a{--color:var(--teal);--tint:var(--mint)}
+.b{--color:var(--ember);--tint:var(--peach)}
+article h2,article strong{color:var(--color)}
+.who{font-weight:700;color:var(--color);background:var(--tint);border-radius:6px;padding:3px 9px}
+.lanes{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:3px;font-size:13px;margin:8px 0}
+.lanes span{background:#edf1f3;color:var(--muted);text-align:center;border-radius:4px;padding:3px 0}
+.lanes .group{background:var(--tint);color:var(--color)}
+.lanes .active{background:var(--color);color:white;font-weight:bold}
+.path{display:grid;grid-template-columns:max-content 1fr;gap:5px 12px;align-items:baseline;margin:10px 0}
+.path b{color:var(--muted);font-size:14px}
+.path code{overflow-wrap:anywhere}
+.current{font-size:15px;border-top:1px solid var(--line);padding-top:9px;margin-top:10px}
+#synthesis{padding:14px 18px;border-left:4px solid #559487;margin:16px 0;background:#e5efec}
+#synthesis h2{margin-bottom:3px;font-size:17px}
+#synthesis p{color:#244439}
+details{border-top:1px solid var(--line);padding:10px 0}
+summary{cursor:pointer;color:var(--ink);font-weight:600}
+pre{background:var(--navy);color:white;padding:12px 14px;border-radius:8px;overflow:auto;font-size:14px;line-height:1.65;tab-size:4}
+footer{margin-top:12px}
+@media(max-width:920px){.cards{grid-template-columns:1fr}.phase{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}
+  .lanes{font-size:14px}main{padding:18px}}
+@media(max-width:540px){main{padding:12px}article{padding:12px}.phase{padding:12px;font-size:14px}.phase b{display:block}
+  .phase strong{font-size:16px}button{padding:6px 8px}
+  .rail{display:grid;grid-template-columns:repeat(8,1fr)}.lanes{gap:2px}.lanes{font-size:12px}
+  input[type=number]{width:77px;padding:5px}.path code{font-size:14px}header{gap:3px}#synthesis{padding:12px}}
+#controls{margin:18px 0 14px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+#roundInfo{font-size:14px}
+.inputRow{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+.lanes{margin:10px 0 15px}
+.lanes span{font-size:14px;line-height:1.8}
+.routeHead{gap:6px}
+.routeHead h2{font-size:18px}
+.instruction{font-size:14px}
+article p{margin-top:8px}
+#result{font-size:17px;color:var(--teal)}
+#result code{font-size:16px;font-weight:600}
+#result,#advance{margin:6px 0;overflow-wrap:anywhere}
+#advance{font-size:15px}
+#dest{border:1px solid var(--line);border-top:0;background:white;padding:9px 18px;border-radius:0 0 10px 10px}
+code{overflow-wrap:anywhere}
+@media(max-width:540px){.lanes span{font-size:12px}#dest{padding:8px 10px}}
+</style>
+<main>
+<header><b>CUDA　/　03　/　DMMA</b><span>dmmaTensorCoreGemm.cu　·　FP64</span></header>
+<h1>同一条数据，谁来算复制地址？</h1>
+<p>跟踪 D[146][147] 的一个乘积。0 号由各线程指定两个 double，1 号由整组指定连续范围。行列和线程下标从 0 开始。</p>
+<div id="controls">
+  <div class="inputRow" role="group" aria-label="选矩阵"><button data-m="0">A 的行</button><button data-m="1">B 的列</button></div>
+  <div class="inputRow">
+    <label for="p">p</label><input id="p" type="number" min="0" max="4095" step="1" value="5" aria-label="全局点积下标，0 至 4095">
+    <button data-p="5">5</button><button data-p="33">33</button><button data-p="69">69</button><button data-p="4095">4095</button>
+  </div>
+  <div class="inputRow"><span class="key">CHUNK_K</span><button data-k="16">16 · 默认</button><button data-k="8">8 · 半个 warp</button></div>
+</div>
+<div class="phase" id="phase"></div>
+<div class="line" style="margin-top:16px">
+  <div><span id="round"></span>　<span id="roundInfo"></span></div>
+  <div class="buttons"><button id="prev">上一轮</button><button id="next">下一轮</button><button id="home">回到目标轮</button></div>
+</div>
+<div class="rail" id="rail" role="group" aria-label="复制循环 i，底部绿色横线标记目标轮"></div>
+<div class="cards">
+  <article class="a">
+    <div class="routeHead"><h2>0 号　逐线程复制</h2><span id="worker" class="who"></span></div>
+    <p class="instruction">每个线程各加一次 <code>laneLoadElem</code>。深色标出当前线程。</p>
+    <div id="threadLanes" class="lanes" aria-label="0 号中选中的 lane"></div>
+    <div id="single" class="path"></div>
+    <div class="current"><strong>每个线程提交 16 字节</strong><br>提交后可以推进指针。先等先前的复制，再让整个线程块会合。</div>
+  </article>
+  <article class="b">
+    <div class="routeHead"><h2>1 号　线程组复制</h2><span id="members" class="who"></span></div>
+    <p class="instruction">组内传同一个条首地址。深色标出共同发起复制的成员。</p>
+    <div id="groupLanes" class="lanes" aria-label="1 号中参与复制的线程组"></div>
+    <div id="collective" class="path"></div>
+    <div class="current"><strong id="groupBytes"></strong><br>接口分配组内工作。<code>cg::wait(cta)</code> 等到全块的复制完成。</div>
+  </article>
+</div>
+<section id="dest" aria-live="polite"><div id="result"></div><p id="advance"></p></section>
+<section id="synthesis"><h2 id="handoff"></h2><p id="explanation"></p></section>
+<details>
+  <summary>看源码　·　0 号为什么需要 laneLoadElem</summary>
+  <p>指针按 double 寻址。线程各搬 16 字节，条内偏移为组内编号乘 2。下列行号可在同目录的 .cu 文件中用 Ctrl+G 定位。</p>
+  <pre> 578   const int     stridePerLaneCopy = (laneId / CHUNK_COPY_LINE_LANES);
+ 579   constexpr int chunksPerLane     = ((WARP_SIZE / 2) / CHUNK_COPY_LINES_PER_WARP);
+ 580   const int     laneLoadElem      = (laneId % CHUNK_COPY_LINE_LANES) &lt;&lt; loadStride;
+ 599       const double *lane_ptr = warp_ptr + tile_k * K + stridePerLaneCopy * K_GLOBAL + laneLoadElem;
+ 602       shmem_idx += stridePerLaneCopy;
+ 608       for (int i = 0; i &lt; chunksPerLane; i++) {
+ 610           pipe.producer_acquire();
+ 613           cuda::memcpy_async(&amp;shmem[shmem_idx][laneLoadElem], lane_ptr, shape2, pipe);
+ 615           pipe.producer_commit();
+ 621           lane_ptr = lane_ptr + K_GLOBAL * CHUNK_COPY_LINES_PER_WARP;
+ 622           shmem_idx += CHUNK_COPY_LINES_PER_WARP;
+ 623       }
+ 627       cuda::pipeline_consumer_wait_prior&lt;0&gt;(pipe);
+ 628       __syncthreads();</pre>
+</details>
+<details>
+  <summary>看源码　·　1 号为什么直接传条首地址</summary>
+  <p>每组的长度是组大小乘 16 字节。源和目的地址只按组选择一条，组内线程共同参与这一次复制。</p>
+  <pre> 722   constexpr int tileChunkCopySize = WARP_SIZE / CHUNK_COPY_LINES_PER_WARP;
+ 723   auto          tileChunkCopy     = cg::tiled_partition&lt;tileChunkCopySize&gt;(cta);
+ 814   const int     stridePerLaneCopy = (laneId / CHUNK_COPY_LINE_LANES);
+ 815   constexpr int chunksPerLane     = ((WARP_SIZE / 2) / CHUNK_COPY_LINES_PER_WARP);
+ 829       auto lane_ptr = warp_ptr + tile_k * K + stridePerLaneCopy * K_GLOBAL;
+ 832       shmem_idx += stridePerLaneCopy;
+ 835       for (int i = 0; i &lt; chunksPerLane; i++) {
+ 839           auto dst_ptr = &amp;shmem[shmem_idx][0];
+ 840           auto src_ptr = lane_ptr;
+ 844           cg::memcpy_async(tileChunkCopy,
+ 845                            dst_ptr,
+ 846                            src_ptr,
+ 847                            cuda::aligned_size_t&lt;alignof(double2)&gt;{tileChunkCopySize * sizeof(double2)});
+ 852           lane_ptr = lane_ptr + K_GLOBAL * CHUNK_COPY_LINES_PER_WARP;
+ 853           shmem_idx += CHUNK_COPY_LINES_PER_WARP;
+ 854       }
+ 856       cg::wait(cta);</pre>
+</details>
+<details>
+  <summary>看源码　·　交给 warp 2 的八张累加器表</summary>
+  <p>图上方的 i 表示复制轮次。下方乘加循环里的 i 选择上、下两排输出片段，j 选择列。当前输出始终在 c[0][2] 的 [2][3]。</p>
+  <pre> 634       for (int k_step = 0; k_step &lt; CHUNK_K; k_step++) {
+ 638           for (int i = 0; i &lt; WARP_COL_TILES; i++) {
+ 640               size_t        shmem_idx_a = (warpId / 2) * M * 2 + (i * M);
+ 641               const double *tile_ptr    = &amp;shmem[shmem_idx_a][k_step * K];
+ 643               wmma::load_matrix_sync(a[i], tile_ptr, K * CHUNK_K + SKEW_DOUBLE);
+ 645               for (int j = 0; j &lt; WARP_ROW_TILES; j++) {
+ 647                   if (i == 0) {
+ 652                       size_t        shmem_idx_b = shmem_idx_b_off + (WARP_ROW_TILES * N) * (warpId % 2) + (j * N);
+ 653                       const double *tile_ptr    = &amp;shmem[shmem_idx_b][k_step * K];
+ 655                       wmma::load_matrix_sync(b[j], tile_ptr, K * CHUNK_K + SKEW_DOUBLE);
+ 656                   }
+ 659                   wmma::mma_sync(c[i][j], a[i], b[j], c[i][j]);
+ 660               }
+ 661           }
+ 662       }
+ 665       pipe.consumer_release();
+ 666       __syncthreads();</pre>
+</details>
+<footer>按当前源码推算地址。单位为 double，1 个 double 占 8 字节。图中只展示复制范围与逻辑分工，未测 GPU 调度或寄存器布局。</footer>
+</main>
+
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+const seq=(n,f)=>Array.from({length:n},(_,i)=>f(i)).join("");
+const s={p:5,k:16,m:0,i:2};
+function calc() {
+  const {p,k,m,i}=s;
+  const width=k*4, stride=width+4, lanes=width/2, lines=32/lanes, rounds=16/lines;
+  const q=p%width, first=p-q, step=Math.floor(q/4);
+  // 本例只追踪输出大块 258。warp 1 的 A 和 warp 5 的 B 都从全局第 144 行或列起步。
+  const warp=m?5:1, axis=m?"列":"行", target=2+m;
+  const goal=Math.floor(target/lines), group=target%lines;
+  const global=144+i*lines+group, shared=16+64*m+i*lines+group;
+  const groupStart=group*lanes, offset=q-q%2, lane=groupStart+offset/2;
+  const coord=(r,a,b=a)=>{const range=a===b?a:`${a}～${b}`;return m?`B[${range}][${r}]`:`A[${r}][${range}]`};
+  return {width,stride,lanes,lines,rounds,q,first,step,warp,axis,goal,group,global,shared,groupStart,offset,lane,coord};
+}
+function render() {
+  const {p,k,m,i}=s;
+  const {width,stride,lanes,lines,rounds,q,first,step,warp,axis,goal,global,shared,groupStart,offset,lane,coord}=calc();
+  for(const key of ["m","p","k"]) {
+    document.querySelectorAll(`[data-${key}]`).forEach(b=>b.setAttribute("aria-pressed",+b.dataset[key]===s[key]));
+  }
+  el("phase").innerHTML=[["本批 p",first+"～"+(first+width-1)],["tile_k",first/4],["k_step",step],["每轮",lines+" 条"],["每块共享内存",stride+" KiB"]]
+    .map(([title,n])=>`<span><b>${title}</b><strong>${n}</strong></span>`).join("");
+  el("round").textContent=`warp ${warp}　·　i = ${i}　·　第 ${global} ${axis}`;
+  el("roundInfo").textContent=i===goal?"本轮到达目标":`目标在 i = ${goal}`;
+  el("prev").disabled=i===0;el("next").disabled=i===rounds-1;el("home").disabled=i===goal;
+  if (el("rail").children.length!==rounds) el("rail").innerHTML=seq(rounds,n=>`<button data-i="${n}">${n}</button>`);
+  for(const b of el("rail").children) {
+    const n=+b.dataset.i;
+    b.setAttribute("aria-pressed",n===i);
+    b.setAttribute("aria-label",`i 等于 ${n}${n===goal?"，目标轮":""}`);
+    b.classList.toggle("target",n===goal);
+  }
+  const laneBar=all=>seq(32,n=>{
+    const member=n>=groupStart&&n<groupStart+lanes;
+    const active=all?member:n===lane;
+    return `<span class="${active?'active':member?'group':''}">${n}</span>`;
+  });
+  el("worker").textContent=`线程 ${warp*32+lane} · lane ${lane}`;
+  el("members").textContent=`lane ${groupStart}～${groupStart+lanes-1}`;
+  el("threadLanes").innerHTML=laneBar(false);
+  el("groupLanes").innerHTML=laneBar(true);
+  const rows=data=>data.map(([key,value])=>`<b>${key}</b><code>${value}</code>`).join("");
+  el("single").innerHTML=rows([
+    ["条内偏移",`(${lane} % ${lanes}) × 2 = ${offset}`],
+    ["复制范围",coord(global,first+offset,first+offset+1)],
+    ["共享范围",`shmem[${shared}][${offset}～${offset+1}]`],
+    ["目标位置",`${first+offset} + ${p%2} = ${p}`]
+  ]);
+  el("collective").innerHTML=rows([
+    ["组起点",coord(global,first)],
+    ["复制范围",coord(global,first,first+width-1)],
+    ["共享范围",`shmem[${shared}][0～${width-1}]`],
+    ["目标位置",`${first} + ${q} = ${p}`]
+  ]);
+  el("groupBytes").textContent=`整组共同提交 ${lanes} × 16 = ${width*8} 字节`;
+  el("result").innerHTML=`<code>${coord(global,p)} → shmem[${shared}][${q}]</code>　显存下标 ${global*4096+p}　共享下标 ${shared*stride+q}`;
+  const advance=i===rounds-1?"本轮已是最后一轮，随后等待复制完成。":`下一轮去第 ${global+lines} ${axis}，p 不变。`;
+  el("advance").textContent=`每轮显存指针加 ${lines} × 4096 个 double，共享行号加 ${lines}，跨 ${lines*stride} 个 double。${advance}`;
+  el("handoff").textContent=`目标 D[146][147]　·　warp 2 的 c[0][2]`;
+  if(i!==goal) {
+    el("explanation").textContent=`当前复制服务于其他输出。回到 i = ${goal} 可检查 ${coord(146+m,p)} 的地址。每个搬运 warp 各自完成 ${rounds} 轮，之后全块再读取共享内存。`;
+  } else {
+    const aRound=Math.floor(2/lines),bRound=Math.floor(3/lines);
+    el("explanation").textContent=`A 在 i = ${aRound}，B 在 i = ${bRound} 搬到目标。全块同步后，warp 2 在 k_step = ${step} 取 a[0] 的 [2][${p%4}] 和 b[2] 的 [${p%4}][3]，把乘积累加到片段内的 [2][3]。处理完 4096 项并乘回 α 后，由线程 73 写回 D[146][147]。`;
+  }
+}
+function focusTarget(){s.i=calc().goal;render()}
+function chooseP(n){s.p=n;el("p").value=n;focusTarget()}
+el("p").oninput=e=>{if(e.target.validity.valid&&Number.isInteger(e.target.valueAsNumber)){s.p=e.target.valueAsNumber;focusTarget()}};
+el("p").onchange=e=>chooseP(Math.max(0,Math.min(4095,Math.round(Number(e.target.value)||0))));
+for(const key of ["m","p","k"]) {
+  for(const b of document.querySelectorAll(`[data-${key}]`)) b.onclick=()=>{
+    if(key==="p")chooseP(+b.dataset.p);
+    else{s[key]=+b.dataset[key];focusTarget()}
+  };
+}
+el("rail").onclick=e=>{if(e.target.matches("button")){s.i=+e.target.dataset.i;render()}};
+el("prev").onclick=()=>{s.i--;render()};
+el("next").onclick=()=>{s.i++;render()};
+el("home").onclick=focusTarget;
+focusTarget();
+</script>
+</html>
