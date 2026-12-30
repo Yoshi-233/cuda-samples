@@ -4428,7 +4428,7 @@ B 的全局列号 147 和共享行号 147 在大块 33 中碰巧相等。前者�
 
 ### 从调用进入实现的三次阅读
 
-1. **先读调用。** 本仓库第 4 章的 [conjugateGradientCudaGraphs](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L264) 用 cuBLAS 做向量运算。直接看矩阵乘法可以读 NVIDIA 的 [cuBLAS 双精度 GEMM 第 101～118 行](https://github.com/NVIDIA/CUDALibrarySamples/blob/a94482ebecf8b16d5b83ab276b7db3a84979f0e5/cuBLAS/Level-3/gemm/cublas_gemm_example.cu#L101-L118)，从创建句柄、绑定流看到一次调用。对照 [cuBLASLt 单精度示例第 65～100 行](https://github.com/NVIDIA/CUDALibrarySamples/blob/a94482ebecf8b16d5b83ab276b7db3a84979f0e5/cuBLASLt/LtSgemm/sample_cublasLt_LtSgemm.cu#L65-L100)，重点看描述符、工作区上限、候选算法和提交。两份示例用于学习调用方式，精度与这里的 FP16 输入不同。
+1. **先读调用。** 本仓库第 4 章的 [conjugateGradientCudaGraphs](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L308) 用 cuBLAS 做向量运算。直接看矩阵乘法可以读 NVIDIA 的 [cuBLAS 双精度 GEMM 第 101～118 行](https://github.com/NVIDIA/CUDALibrarySamples/blob/a94482ebecf8b16d5b83ab276b7db3a84979f0e5/cuBLAS/Level-3/gemm/cublas_gemm_example.cu#L101-L118)，从创建句柄、绑定流看到一次调用。对照 [cuBLASLt 单精度示例第 65～100 行](https://github.com/NVIDIA/CUDALibrarySamples/blob/a94482ebecf8b16d5b83ab276b7db3a84979f0e5/cuBLASLt/LtSgemm/sample_cublasLt_LtSgemm.cu#L65-L100)，重点看描述符、工作区上限、候选算法和提交。两份示例用于学习调用方式，精度与这里的 FP16 输入不同。
 2. **再读 CUTLASS 的设备级模板。** [00_basic_gemm 第 103～133 行](https://github.com/NVIDIA/cutlass/blob/cec0533f12bfdbb160b7274e54e66e779907efe7/examples/00_basic_gemm/basic_gemm.cu#L103-L133) 先定类型和列主序布局，再构造 `Arguments`、调用 `gemm_operator(args)`。这是基础 FP32 示例，使用 `device::Gemm`。读新接口时再找 `GemmUniversalAdapter`。先弄清配置和调用路径，不必逐个展开所有模板。
 3. **最后精读一条计算路径。** 对照 [CUTLASS 分层实现](https://docs.nvidia.com/cutlass/latest/media/docs/cpp/efficient_gemm.html)，用本例的 [block_pos](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L310) 理解输出分块，用 [tile_k 到 mma_sync](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L440) 理解 mainloop，用[缩放和写回](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L586) 理解 epilogue。想看地址映射怎样表示，再选 [CuTe 的 GEMM 教程](https://docs.nvidia.com/cutlass/latest/media/docs/cpp/cute/0x_gemm_tutorial.html) 追一组 Copy 和 MMA。只在确实要调度数据时深入流水线。
 
@@ -5545,3 +5545,42 @@ cmake --build build/cubDeviceFind --parallel 2
 **怎么看结果**　[summarize](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.cu#L117) 在 CPU 上求均值，第二遍按 n − 1 计算样本方差。[summarize_bernoulli](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.cu#L142) 直接用 1 的数量除以 n。输出中的 exp 指[预设理论值](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.cu#L203)。默认配置下均匀分布的均值和方差为 0.5001、0.0834，正态为 0.0000、0.9999，泊松为 4.0004、4.0025。伯努利的 1 有 1,050,657 个，占约 25.05%。原程序打印四位小数，没有为统计偏差设置通过阈值。
 
 **运行记录**　在仓库根目录执行 `./build/libcuxxRandom/libcuxxRandom`，再加 `--blocks 1` 对照。T400、CUDA 13.2.51、CCCL 3.3.3。默认配置重复运行得到相同的打印结果。临时副本在两种启动配置下分别核对首块每种分布的 65,536 个样本，给引擎加调用计数前后的输出逐项相同。图中给出前 8 个线程的 5 个轮次和全部样本的分布。
+
+## 共轭梯度的第一轮
+
+[切换两组数据](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.html#csr) · [逐步检查显存](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.html#iteration) · [源码](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L136) · [自测](questions.md#为什么步长必须看全部行)
+
+把右端向量记为 `b`。求解 `Ax = b` 时，当前猜测 `x` 给出的结果是 `Ax`，残差 `r = b − Ax` 记录每行还差多少。选定方向 `p` 后，若让 `x` 沿这个方向走一步 `a`，左边就会改变 `a × Ap`。因此同一轮可以用 `Ap` 更新残差，无需再把新解代入矩阵乘一次。首轮取 `p = r`。
+
+**先定位一行**　[原例](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L175)有 1,048,576 行和同样多的列。首尾各存 2 项，中间各存 3 项，共 3,145,726 个系数。完整 FP32 矩阵需 4 TiB。CSR 的两组 32 位整数和一组 FP32 系数共 29,360,116 字节，约 28 MiB，不含向量和临时区。[生成函数](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L62)把上一行的右邻系数复制成下一行的左邻系数，令矩阵对称。对角是 10 到 11，其他两项的和最多 2，因此这个实对称矩阵正定。
+
+取一个能手算的四行对照，固定对角为 10，相邻系数为 1。下标从 0 开始。
+
+```text
+ A                      I   = [0, 2, 5, 8, 10]
+ 10  1  0  0            J   = [ 0,1,  0, 1,2,  1, 2,3,  2, 3]
+  1 10  1  0            val = [10,1,  1,10,1,  1,10,1,  1,10]
+  0  1 10  1
+  0  0  1 10
+```
+
+第 2 行占用 `[I[2], I[3]) = [5, 8)`。从 `J[5..7]` 取到 1、2、3，再读向量相应位置。该行乘任意向量 `v` 得 `v[1] + 10v[2] + v[3]`。末尾 [CPU 逐项验证](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L472)也用这两个间接下标。[矩阵与向量描述符](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L231)保存格式和现有设备指针，首次调用前才把矩阵[拷入显存](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L280)。销毁描述符与释放数据是独立操作。
+
+**跟到线程 2**　[调用处](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L285)给 [initVectors](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L104) 的 `rhs` 形参传入 `d_r`。T400 这次采用 6 块，每块 1024 线程，块 0 的线程 2 依次处理 2、6146、12290 等位置，把 `d_r[i]` 写为 1，`d_x[i]` 写为 0。下表再跟踪向量的下标 2。库内部的线程分配由实现决定。
+
+| 同一条 stream1 上的工作 | 4 行对照的数学值 | 原例的 T400 跟踪值 |
+| --- | --- | --- |
+| [SpMV 使用 vecx](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L295) | 初始 x 全零，`d_Ax[2] = 0` | 0 |
+| [SAXPY 减去 Ax](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L308)和[残差点积](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L314) | `r[2] = 1`，`r·r = 4` | 1，1,048,576 |
+| [复制 p 并换成 vecp](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L319) | `p = r`，新的 `d_Ax` 存 `q = Ap = [11,12,12,11]` | `q[2] ≈ 0.798440 + 10.911648 + 0.197551 ≈ 11.90764` |
+| [点积](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L335)和[单线程除法](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L338) | `p·q = 46`，步长 `a = 4/46 = 2/23` | 12,058,323，约 0.08695869 |
+| [更新解](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L341) | `x[2] = 0 + a × 1 = 2/23` | 约 0.08695869 |
+| [步长取负](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L344)再[更新残差](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L348) | `r[2] = 1 − a × 12 = −1/23` | 约 −0.03547275 |
+| [保留旧平方和](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L351)再求新值 | `d_r0 = 4`，`d_r1 = 4/529` | 1,048,576 和约 1980.144775 |
+| [回传 4 字节并等待](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L357) | `sqrt(r·r) = 2/23` | 44.49882 |
+
+**步长怎么来的**　对称正定时，沿 `x + a p` 最小化二次函数 `½ xᵀAx − bᵀx`，导数为 `−p·r + a(p·Ap)`。第一轮 `p = r`，令导数为零得到 `a = (r·r)/(p·Ap)`。小矩阵的新残差为 `[1,−1,−1,1]/23`，与本轮方向 `[1,1,1,1]` 正交。内侧两行算高一点，外侧两行算低一点。
+
+**标量在哪里**　[SpMV](https://docs.nvidia.com/cuda/archive/12.1.1/cusparse/index.html#cusparsespmv) 计算 `Y = αAX + βY`，本例传入主机常数 1 和 0。两个库各有句柄，[设置 cuBLAS 指针模式](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L312)只影响该句柄的[标量指针](https://docs.nvidia.com/cuda/archive/12.1.1/cublas/index.html#scalar-parameters)。`d_r1`、`d_dot`、`d_a` 和 `d_na` 都是设备上的单个 float。[SAXPY](https://docs.nvidia.com/cuda/archive/12.1.1/cublas/index.html#cublas-t-axpy) 做 `Y ← aX + Y`，传入的两个步长 1 代表相邻元素连续。库调用返回状态码，数值写到参数指定的地址。
+
+**实测范围**　使用 CUDA 12.1.1、cuBLAS 和 cuSPARSE 编译原例，T400 上默认图路径运行 8 轮，最后打印的残差范数约为 `1.600115 × 10⁻⁶`。临时跟踪版读取原规模首轮中间值及 CPU 复算的最大绝对误差 `2.980232 × 10⁻⁷`。原例按六位小数显示为 0.000000。另用临时副本把 `N` 设为 4、对角设为 10、相邻值设为 1，GPU 首轮打印 `8.695652 × 10⁻²`，与手算一致到显示精度。原程序没有切换到小矩阵的命令行参数。

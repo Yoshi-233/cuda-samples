@@ -16,6 +16,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
     set(CMAKE_CUDA_USE_RESPONSE_FILE_FOR_LIBRARIES OFF)
 endif()
 
+# 编译这个示例需要配套的 CUDA Toolkit、cuBLAS 和 cuSPARSE 开发文件。只装运行时不足以编译。
 find_package(CUDAToolkit REQUIRED)
 
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -30,6 +31,7 @@ target_compile_features(conjugateGradientCudaGraphs PRIVATE cxx_std_17 cuda_std_
 
 set_target_properties(conjugateGradientCudaGraphs PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
 
+# 两个库分工不同。向量的点积和更新交给 cuBLAS，稀疏矩阵与向量相乘交给 cuSPARSE。
 target_link_libraries(conjugateGradientCudaGraphs PRIVATE
     CUDA::cublas
     CUDA::cusparse

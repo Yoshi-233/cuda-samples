@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>从一行 CSR 到第一次迭代 · 共轭梯度 / CUDA 04</title>
+<style>
+:root{--ink:#172d39;--paper:#f3f6f7;--dim:#4d6470;--line:#d5e0e4;--sea:#00675e;--mint:#d9f5ea;--navy:#10323b;--amber:#ffe0ad;--warm:#733c02;--mono:ui-monospace,Consolas,'Liberation Mono',monospace}
+*{box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);margin:0;font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1130px;margin:auto;padding:24px clamp(10px,3vw,34px) 40px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(23px,3vw,34px);line-height:1.35;letter-spacing:-.02em;margin:14px 0 7px}
+h2{font-size:18px;line-height:1.5}h3{font-size:14px;font-weight:650}small,.sub{font-size:13px;color:var(--dim)}
+a{color:var(--sea);text-underline-offset:3px;overflow-wrap:anywhere}
+code,.num,.mono{font-family:var(--mono);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+button{font:inherit;color:inherit;cursor:pointer;background:white;border:1px solid var(--line);border-radius:8px;padding:7px 13px;touch-action:manipulation}
+button:hover:enabled{border-color:var(--sea)}button:focus-visible,a:focus-visible{outline:3px solid #ba6503;outline-offset:2px}
+button[aria-pressed=true],.primary{background:var(--sea);color:white;border-color:var(--sea)}
+button:disabled{opacity:.4;cursor:default}
+.bar,.picks,.refs,.links{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.bar{justify-content:space-between}.tag{letter-spacing:.12em;color:var(--sea);font:bold 12px var(--mono)}
+.links,.refs{font-size:13px}.links{gap:18px}
+header .sub{font-size:15px}.settings{margin:18px 0 15px}.settings .picks{gap:5px}
+#dataset{color:var(--dim);margin:0 0 14px;font-size:14px}
+section{padding:clamp(12px,2vw,22px);background:white;border-radius:15px;border:1px solid var(--line);margin:13px 0;min-width:0}
+.grid{display:grid;grid-template-columns:minmax(0,1.02fr) minmax(0,1fr);gap:clamp(16px,3vw,32px);margin-top:18px}
+.grid>div{min-width:0}
+#matrix{display:grid;gap:5px;width:100%;margin:9px 0 10px}
+#matrix>*{min-width:0;text-align:center;display:grid;align-items:center}
+#matrix .axis{font:12px var(--mono);color:var(--dim)}
+#matrix button{font:600 clamp(11px,1.1vw,14px) var(--mono);padding:0;min-height:40px;border-radius:6px}
+#matrix button.zero{background:#f5f7f8;color:#80939d;border-color:transparent;opacity:.75}
+#matrix .pick{font-size:12px;font-family:inherit}
+#matrix .lit,.cells button.lit{background:var(--mint);border-color:#9bcdbf;color:#045f4f}
+#matrix .focus,.cells button.focus{background:var(--amber);border-color:#c48133;color:var(--warm)}
+.cells{display:grid;gap:4px;grid-template-columns:repeat(var(--n),1fr);margin:10px 0}
+.cells>*{min-width:0;font:600 15px var(--mono);text-align:center;border-radius:6px;padding:8px 0;background:#f3f6f8;color:var(--ink)}
+.cells .edge{background:var(--mint);color:var(--sea);outline:1px solid #9bcdbf}
+.cells small{display:block;font:11px var(--mono);margin-bottom:6px}
+#range{margin:12px 0;color:var(--sea);font:600 15px/1.6 var(--mono);overflow-wrap:anywhere}
+#slots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:10px}
+#slots button{background:var(--mint);padding:8px 3px;color:var(--sea);font:600 clamp(12px,1.35vw,16px)/1.55 var(--mono)}
+#slots button[aria-pressed=true]{background:var(--amber);color:var(--warm);border-color:#c48133}
+#slots small{display:block;font:12px/1.6 var(--mono);color:inherit}
+.trace{background:#eff5f5;border-radius:9px;padding:13px 14px;overflow-wrap:anywhere;margin-top:14px}
+.trace strong{font-size:16px;color:var(--sea)}
+.trace .mono{margin-top:4px;font-size:15px}
+#tabs{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin:18px 0 12px}
+#tabs button{font-size:13px;padding:9px 3px}
+#tabs span{display:block;font:12px var(--mono);opacity:.86}
+.panel{background:var(--navy);color:#f6fafb;border-radius:10px;padding:clamp(13px,2vw,20px);overflow-wrap:anywhere}
+.panel a,.panel .tag{color:#a5e7d4}
+#formula{font:600 clamp(16px,2.2vw,22px)/1.5 var(--mono);margin:12px 0 6px}
+#detail{color:#d9eced;font-size:14px}
+.state{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0}
+.state div{padding:10px 13px;border:1px solid var(--line);border-radius:8px}
+.state .updated{background:var(--mint);border-color:#9bcdbf}
+.state b{display:block;font:600 clamp(14px,1.75vw,19px)/1.4 var(--mono);overflow-wrap:anywhere}
+.state small{font-family:var(--mono)}
+#norm{font-size:14px;color:var(--dim);overflow-wrap:anywhere}
+.bottom{margin-top:12px}footer{font-size:13px;color:var(--dim);margin-top:19px}
+@media(max-width:790px){.grid{grid-template-columns:1fr}#tabs{grid-template-columns:repeat(4,minmax(0,1fr))}.state{grid-template-columns:repeat(2,minmax(0,1fr))}#matrix button{font-size:14px}.settings .picks:first-child{width:100%}header .sub{font-size:14px}#slots button{font-size:15px}}
+@media(max-width:470px){main{padding-top:15px}.links{gap:11px}.settings button{font-size:13px;padding:7px 9px}.settings .picks{gap:4px}#matrix button{font-size:11px;min-height:36px}#matrix{gap:3px}#slots button{font-size:12px}.cells>*{font-size:12px}.panel .refs{font-size:12px}#tabs button{font-size:12px}#tabs{gap:4px}.state div{padding:9px}.trace .mono{font-size:13px}.cells small{font-size:10px}#range{font-size:13px}}
+@media(max-width:345px){#matrix button{font-size:10px}.state b{font-size:13px}.cells{gap:2px}#slots button{font-size:11px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="bar"><span class="tag">CUDA 04　/　CG　01</span><nav class="links"><a href="conjugateGradientCudaGraphs.cu#L136">main · 136</a><a href="../../../notes/knowledge.md#共轭梯度的第一轮">学习笔记</a><a href="#iteration">跳到首轮 ↓</a></nav></div>
+ <h1>从一行 CSR 到第一次迭代</h1>
+ <p class="sub">求解 <code>Ax = b</code>。先选一行，看矩阵怎样找到向量的分量，再跟着同一个下标走完第一次更新。</p>
+</header>
+<div class="bar settings">
+ <div class="picks" aria-label="数据来源"><button id="toy" aria-pressed="true">4 × 4 手算</button><button id="gpu" aria-pressed="false">T400 原例记录</button></div>
+ <div class="picks"><span class="sub">跟踪行</span><button data-row="0">0</button><button data-row="1">1</button><button data-row="2">2</button><button data-row="3">3</button></div>
+</div>
+<p id="dataset"></p>
+<section id="csr">
+ <div class="bar"><h2>01　这一行存在哪里？</h2><a class="sub" href="conjugateGradientCudaGraphs.cu#L62">genTridiag · 62</a></div>
+ <div class="grid">
+  <div>
+   <div class="bar"><h3 id="shape">矩阵 A</h3><span class="sub">行 ↓　列 →</span></div>
+   <div id="matrix"></div>
+   <div class="sub">点有值的格子。绿色是本行的存储项，橙色是当前项。灰色的零省去不存。</div>
+  </div>
+  <div>
+   <h3>I　行边界 <span class="sub">· 下标从 0 开始</span></h3>
+   <div class="cells" id="edges"></div>
+   <div id="range"></div>
+   <h3>J 和 val　选中行的列号与数值</h3>
+   <div id="slots" class="cells"></div>
+   <p id="entry" class="sub"></p>
+  </div>
+ </div>
+ <div class="trace" aria-live="polite">
+  <div class="bar"><strong id="spmv"></strong><div class="picks"><button id="ax">初值 A × x</button><button id="ap">方向 A × p</button></div></div>
+  <p class="mono" id="expression"></p>
+  <p class="sub" id="explain"></p>
+ </div>
+</section>
+<section id="iteration">
+ <div class="bar"><h2>02　同一条流里的首轮计算</h2><span class="sub">选择步骤，观察写入的绿色格子</span></div>
+ <div id="tabs"></div>
+ <div class="panel" aria-live="polite">
+  <div class="bar"><span id="op" class="tag"></span><div class="refs" id="refs"></div></div>
+  <div id="formula"></div><p id="detail"></p>
+ </div>
+ <div id="state" class="state" aria-label="跟踪的向量分量"></div>
+ <div class="bar"><h3>全体行共用的标量</h3><a class="sub" href="conjugateGradientCudaGraphs.cu#L221">每个只占 4 字节 · 221</a></div>
+ <div id="scalars" class="state" aria-label="设备上的标量"></div>
+ <div class="bar bottom"><span class="sub" id="norm"></span><div class="picks"><button id="prev">← 上一步</button><button id="next" class="primary">下一步 →</button></div></div>
+</section>
+<footer>数据来自两次独立实验。小矩阵按精确分数推算并用 GPU 对照。原例读取 T400 上一次运行的 FP32 记录，页面离线回放。库内部线程如何分工由具体实现决定。<a href="../../../notes/questions.md#为什么步长必须看全部行">做一次自测</a></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const mark=(b,x)=>b.setAttribute('aria-pressed',String(x));
+const toy={i:[0,2,5,8,10],j:[0,1,0,1,2,1,2,3,2,3],v:[10,1,1,10,1,1,10,1,1,10],n:4,cols:4,q:[11,12,12,11],dot:46,
+ a:'2/23',r:['1/23','−1/23','−1/23','1/23'],rho:'4/529',initial:'2',res:'2/23'};
+const gpu={i:[0,2,5,8,11],j:[0,1,0,1,2,1,2,3,2,3,4],v:[10.84018803,.3943829238,.3943829238,10.78309917,.7984400392,.7984400392,10.9116478,.1975513697,.1975513697,10.3352232,.7682296038],
+ n:1048576,cols:5,q:[11.2345705,11.97592163,11.9076395,11.30100441],dot:12058323,a:'0.08695869',
+ r:['0.02305645','−0.04141048','−0.03547275','0.01727944'],rho:'1980.144775',initial:'1024',res:'44.49882'};
+let d=toy,row=2,col=2,step=3;
+const steps=['初始化','乘 x','算残差','乘 p','求步长','更新 x','更新残差'];
+const decimals=(v,n=6)=>d===toy?String(v):v.toFixed(n);
+const range=(a,b)=>Array.from({length:b-a},(_,k)=>a+k);
+function button(box,html,fn,pressed=false,className=''){
+ const b=document.createElement('button');b.innerHTML=html;b.className=className;b.onclick=fn;mark(b,pressed);box.appendChild(b);return b;
+}
+function text(box,value,cls){const s=document.createElement('span');s.textContent=value;s.className=cls;box.appendChild(s)}
+function select(r,c=r){row=r;col=c;render()}
+function move(k){step=Math.max(0,Math.min(6,k));renderStep()}
+function slot(r,c){const k=d.j.indexOf(c,d.i[r]);return k>=0&&k<d.i[r+1]?k:-1}
+function render(){
+ mark($('gpu'),d===gpu);mark($('toy'),d===toy);
+ document.querySelectorAll('[data-row]').forEach(b=>mark(b,Number(b.dataset.row)===row));
+ $('shape').textContent=d===toy?'矩阵 A · 全部 4 行':'矩阵 A · 前 4 行、前 5 列';
+ $('dataset').textContent=d===toy?'固定对角为 10，相邻位置为 1。16 个位置只存 10 项，I 的末项等于 10。':'原例有 1,048,576 行，共存 3,145,726 项。这里只展开前四行，I[4] = 11 仍是下一行的起点。点积、步长和范数取自全部行。';
+ const m=$('matrix');m.replaceChildren();m.style.gridTemplateColumns='32px repeat('+d.cols+',minmax(0,1fr))';
+ text(m,'A','axis');for(let c=0;c<d.cols;c++)text(m,c,'axis');
+ for(let r=0;r<4;r++){
+  button(m,r,()=>select(r),r===row,'pick').setAttribute('aria-label','选择第 '+r+' 行');
+  for(let c=0;c<d.cols;c++){
+   const k=slot(r,c),active=r===row&&c===col;
+   const b=button(m,k<0?'0':decimals(d.v[k],3),()=>{select(r,c);$('matrix').querySelector('[data-cell="'+r+'-'+c+'"]').focus({preventScroll:true})},active,k<0?'zero':active?'focus':r===row?'lit':'');
+   b.disabled=k<0;b.dataset.cell=r+'-'+c;b.setAttribute('aria-label','A['+r+']['+c+'] = '+(k<0?0:d.v[k]));
+  }
+ }
+ const a=d.i[row],b=d.i[row+1];
+ $('edges').style.setProperty('--n',5);
+ $('edges').innerHTML=d.i.map((n,r)=>'<div class="'+(r===row||r===row+1?'edge':'')+'"><small>I['+r+']</small>'+n+'</div>').join('');
+ $('range').textContent='[I['+row+'], I['+(row+1)+']) = ['+a+', '+b+')　共 '+(b-a)+' 项';
+ const slots=$('slots');slots.replaceChildren();slots.style.gridTemplateColumns='repeat('+(b-a)+',minmax(0,1fr))';
+ for(const k of range(a,b)){
+  button(slots,'<small>k = '+k+'</small>J = '+d.j[k]+'<small>val</small>'+decimals(d.v[k],5),()=>{select(row,d.j[k]);$('slots').children[k-a].focus({preventScroll:true})},d.j[k]===col)
+ }
+ const k=slot(row,col);
+ $('entry').textContent='A['+row+']['+col+'] 存在 val['+k+']，J['+k+'] = '+col+' 决定它乘向量的第 '+col+' 项。';
+ renderStep();
+}
+function renderStep(){
+ const a=d.i[row],b=d.i[row+1],p=step>=3,key=p?'p':'x',real=d===gpu;
+ const q=decimals(d.q[row],7),v=real?' ≈ ':' = ',amount=p?q:'0';
+ mark($('ax'),!p);mark($('ap'),p);
+ $('spmv').textContent=(p?'第二次':'第一次')+' SpMV　d_Ax['+row+']';
+ $('expression').textContent=range(a,b).map(k=>decimals(d.v[k])+' × '+key+'['+d.j[k]+']').join(' + ')+(real&&p?' ≈ ':' = ')+amount;
+ $('explain').textContent=(p?'第一次迭代的 p 全为 1，这一行的结果就是本行系数之和。':'初始 x 全为 0，所以 A × x 每行都是 0。')+' 切换上方两次乘法，下方跟着跳到对应步骤。';
+ const data=[
+ ['initVectors',[104,285],'x['+row+'] = 0　r['+row+'] = 1','右端 b 全部为 1，先装在 d_r 中。d_Ax 和 d_p 这时还没有可读的结果。', [0,1]],
+ ['cuSPARSE / SpMV',[231,295],'d_Ax['+row+'] = (A × x)['+row+'] = 0','输入 vecx，系数为 1 和 0。输出直接写入 vecAx 所引用的那块显存。',[3]],
+ ['cuBLAS / SAXPY + DOT',[308,312,314],'r['+row+'] = 1 − 0 = 1　　r · r = '+d.n,'向量 d_r 保存 N 个分量，d_r1 只存一个平方和。切换 cuBLAS 标量指针模式后，点积直接写进显存。',[1]],
+ ['cuBLAS / COPY　+　cuSPARSE / SpMV',[319,323],'p = r　　q['+row+'] = (A × p)['+row+']'+v+q,'上一步已经用完 A × x。这里换成输入 vecp，覆盖同一个输出 d_Ax。后面把它叫作 q。',[2,3]],
+ ['cuBLAS / DOT　+　r1_div_x',[335,338],'a = '+d.n+' / '+d.dot+v+d.a,(real?'p · q = 12058323，包含全部 1048576 行，不能只把图上四行相加。':'p · q = 11 + 12 + 12 + 11 = 46。')+' 一个 GPU 线程做除法，得到所有行共用的步长。',[]],
+ ['cuBLAS / SAXPY',[341],'x['+row+'] = 0 + '+d.a+' × 1'+v+d.a,'每个分量沿 p 走同样的步长。这里 p 恰好全是 1，所以首轮更新后 x 各分量相同。',[0]],
+ ['a_minus　+　cuBLAS / SAXPY + DOT',[344,348,354,357,360],'r['+row+'] = 1 − '+d.a+' × '+q+v+d.r[row],'用 r − a × q 更新残差，保留旧平方和再求新值。CPU 取回一个 float 后开方。'+(d.r[row].startsWith('−')?' 负号表示这行的 Ax 已经大于 1。':' 正号表示这行的 Ax 还小于 1。'),[1]]
+ ][step];
+ const [name,ln,eq,note,writes]=data;
+ $('op').textContent=name;$('formula').textContent=eq;$('detail').textContent=note;
+ $('refs').innerHTML=ln.map(n=>'<a href="conjugateGradientCudaGraphs.cu#L'+n+'">L'+n+'</a>').join('');
+ const labels=['d_x','d_r','d_p','d_Ax'],values=[step<5?'0':d.a,step<6?'1':d.r[row],p?'1':'—',step===0?'—':amount];
+ $('state').innerHTML=labels.map((s,j)=>'<div class="'+(writes.includes(j)?'updated':'')+'"><small>'+s+'['+row+']</small><b>'+values[j]+'</b></div>').join('');
+ const scalarValues=[step<2?'—':step===6?d.rho:d.n,step<4?'—':d.dot,step<4?'—':d.a,step<6?'—':'−'+d.a];
+ const changes=step===2?[0]:step===4?[1,2]:step===6?[0,3]:[];
+ $('scalars').innerHTML=['d_r1','d_dot','d_a','d_na'].map((s,j)=>'<div class="'+(changes.includes(j)?'updated':'')+'"><small>'+s+'</small><b>'+scalarValues[j]+'</b></div>').join('');
+ $('norm').textContent=step===6?'d_r0 保留 '+d.n+'，新残差范数 '+d.res:step>=2?'初始残差范数 '+d.initial+'　·　d_r1 存 '+d.n:'— 表示还没有写入有效结果';
+ Array.from($('tabs').children).forEach((b,k)=>mark(b,k===step));
+ $('prev').disabled=step===0;$('next').disabled=step===6;
+}
+steps.forEach((name,k)=>button($('tabs'),'<span>0'+(k+1)+'</span>'+name,()=>move(k)));
+$('ax').onclick=()=>move(1);$('ap').onclick=()=>move(3);
+$('gpu').onclick=()=>{d=gpu;select(row,col)};$('toy').onclick=()=>{d=toy;select(row,col>3?row:col)};
+document.querySelectorAll('[data-row]').forEach(b=>b.onclick=()=>select(Number(b.dataset.row)));
+$('prev').onclick=()=>move(step-1);$('next').onclick=()=>move(step+1);
+render();
+</script>
+</body>
+</html>
