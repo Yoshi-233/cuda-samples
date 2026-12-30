@@ -7,6 +7,7 @@ if(SAMPLE_SKIP_BUILD)
     return()
 endif()
 
+# 本例只编译两个普通 C++ 文件。没有自写 .cu，GPU 的随机数生成由链接进来的 cuRAND 库完成。
 project(randomFog LANGUAGES CXX)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/CudaSampleCommon.cmake")
@@ -36,11 +37,13 @@ if(WIN32)
     endif()
 endif()
 
+# -qatest 运行时跳过窗口，但两个分支在同一个目标内，配置时仍需要 OpenGL 和 GLUT 的开发文件。
 find_package(OpenGL)
 find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # randomFog.cpp 生成几何点、响应按键并绘制。rng.cpp 封装生成器、分批和按维度读取。
         add_executable(randomFog randomFog.cpp rng.cpp)
         target_compile_options(randomFog PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(randomFog PRIVATE cxx_std_17 cuda_std_17)
@@ -49,6 +52,7 @@ if(${OpenGL_FOUND})
             ${CUDAToolkit_INCLUDE_DIRS}
             ${GLUT_INCLUDE_DIRS}
         )
+        # CUDA::curand 提供随机数生成接口，CUDA::cudart 提供显存分配、回拷和释放等运行时接口。
         target_link_libraries(randomFog
             ${OPENGL_LIBRARIES}
             ${GLUT_LIBRARIES}
@@ -65,6 +69,7 @@ if(${OpenGL_FOUND})
             )
         endif()
         # Copy data files to the output directory
+        # 测试会在运行目录生成 randomFog.bin，再与 data 下的 ref_randomFog.bin 比较。参考文件随构建产物复制。
         add_custom_command(TARGET randomFog POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_CURRENT_SOURCE_DIR}/data

@@ -2290,6 +2290,35 @@ A 提交 Signal，提供本轮 fence，随后设置谓词并通知 B。B 通过�
 
 </details>
 
+## 连取三个数就是三维点吗
+
+在[立方体投影](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#cloud)里选择普通 Sobol、三维、64 个点。点号从 0 开始。第 2 号点的 Y 用的是第 7 号标量，为什么要去读 `m_h_samples[33335]`？如果开启直接顺读会出现什么？
+
+<details>
+<summary>把一维序号换成行列下标</summary>
+
+每一维有 ⌊100000 / 3⌋ = 33333 个值。第 7 号标量的维号为 7 % 3 = 1，样本号为 7 / 3 = 2，所以物理下标为 1 × 33333 + 2。若直接读取 6、7、8，就取了第一维三个不同样本，XY 投影可能出现条纹。见[三维数据的布局](knowledge.md#三维-sobol-的点-2-在哪)。
+
+</details>
+
+改成三维 Sobol，生成 20 万个立方体点，不跳过任何标量。[第 7 批](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L362)取几个数？XORWOW 的第 33333 号点是否恰好从新批开始？
+
+<details>
+<summary>区分标量容量和完整的点</summary>
+
+三维 Sobol 每批 33333 个完整点，六批有 199998 个点，还需两点共六个数。XORWOW 每批 100000 项，点 33333 的 X 在首批末尾，Y 和 Z 在下一批开头。见[批量边界](knowledge.md#六批和七批)。
+
+</details>
+
+打开[半径统计](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#sphere)。若实心球半径直接取 U，半径 0.5 以内的点会多还是少？改成球壳后用几个数就够？
+
+<details>
+<summary>半径与体积的关系</summary>
+
+直接取 U 预计有一半落入内球。该区域只占总体积 1/8，理想的均匀分布应有约 25000 个点。本次默认输出实测 25117 个。球壳固定 r=1，只需方位角和纬度对应的两个样本。见[球内采样](knowledge.md#为什么半径要开三次方)。
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

@@ -6230,3 +6230,107 @@ cmake --build build/oceanFFT --target oceanFFT
 **本次验证边界。** Linux T400、CUDA 13.2.51、cuFFT 12.2.0.37。原程序的两项文件比较通过。另用临时 EGL 离屏副本替代 GLUT 窗口与回调调度，保留原核函数、VBO、着色器、矩阵与绘制。未实际操作 GLUT 窗口。对 `t = 0、−0.25、−0.5、−1、−2、−4、−8` 七帧，映射期间从 CUDA 读出的高度和坡度与解除映射后 GL 读出的缓冲区逐字节一致。用同一份变换前数据做 CPU 逆变换并乘回 65536，复数最大绝对误差小于 8 × 10⁻⁸。
 
 [离线页](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.html#ocean)用 JavaScript 重建本次 Linux 随机序列，WebGL 2 绘制，缺少 WebGL 时显示二维高度图。与上述七帧比较，高度和坡度的最大绝对误差均约 7.45 × 10⁻⁸。浏览器侧的视口、抗锯齿和舍入会影响像素。本次将浏览器画布设为 512 × 512 时，选中像素 RGB 为 (0,13,49)，与 T400 的蓝通道差 1。跨平台的主机随机序列也可能不同。
+
+## 从一批随机数到一片点云
+
+[三种分布](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#cloud) · [查主机下标](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#memory) · [实心球的体积](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#sphere) · [自测](questions.md#连取三个数就是三维点吗)
+
+**建议投入 65%，一讲。** 重点是维度、批量和采样分布。第 2 章的[批量蒙特卡洛](#批量生成的两个坐标放在哪里)让 GPU 核函数直接读随机数。这次可在图上看到坐标搭配方式对覆盖范围的影响。比如在路径追踪中，若用一对数决定镜头上采样的位置，应取同一个二维样本的两个分量。把一维 Sobol 中相邻两项拼起来，平面上可能留下大片空白。
+
+### 六批和七批
+
+[main](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L694) 分配 20 万个点和六个轴端点。[RNG(12345, 1, 100000)](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L745) 的参数依次为 XORWOW 的种子、两种 Sobol 的初始维数和每批最多容纳的 **float 数量**。默认形状是实心球，默认使用 XORWOW。读例子时先看更简单的 [createCube](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L105)，便于追踪整数下标。
+
+1. [构造函数](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L46)分别用 `malloc`、`cudaMalloc` 申请各 400000 字节。创建 [XORWOW](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L100)、[Sobol32](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L109) 和[扰乱版 Sobol32](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L118) 三个生成器。`m_pCurrent` 指向当前句柄成员，解引用后才得到传给库的句柄。
+2. [getNextU01](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L188) 在主机上执行。当剩余计数为 0 时调 [generateBatch](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L156)。主机调用 `curandGenerateUniform(*m_pCurrent, m_d_samples, m_nSamplesBatchActual)`，GPU 把结果写入设备数组。接口返回 `curandStatus_t`，成功值为 `CURAND_STATUS_SUCCESS`，结果范围是 (0,1]。[cuRAND 主机 API](https://docs.nvidia.com/cuda/archive/13.2.0/curand/group__HOST.html)
+3. [同步回拷](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L178)等默认流先前生成完成，CPU 收到整批后逐个取数。这里的长度要乘 `sizeof(float)`。调用者每消耗一个数，剩余量减 1。没有公开的 CUDA 线程下标，不能把 CPU 的第 i 个点等同于 GPU 的第 i 个线程。
+4. [cleanup](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L410) 删除 RNG 时，[析构函数](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L140)销毁三个生成器，释放两块缓存。顶点数组使用 `new[]` 和 `delete[]` 单独管理。
+
+无跳过时，立方体和实心球每点各取 3 个数，平面和球壳每点各取 2 个。下表按新生成器、空缓存、20 万个立方体点计算，已核对实际生成调用。
+
+| 当前生成器 | [实际批量](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L353) | 一个完整批可提供 | 共需几次生成和回拷 |
+| --- | ---: | --- | ---: |
+| XORWOW | 100000 | 33333 点再多一个标量 | 6 |
+| 三维 Sobol 或三维扰乱版 | 99999 | 33333 组三维样本 | 7 |
+
+三维时配额向下取整为 `(100000 / 3) × 3`，整数商是 33333。第六批结束只完成 199998 个点，第七批仍然生成 99999 项，只消费前两组。XORWOW 中点 33333 横跨两批，本次 X 的 U 取首批下标 99999，约 0.041857，Y、Z 从次批的 0、1 取 0.312628 和 0.601406。三维 Sobol 的同一点正好从第二批第 0 组开始。
+
+### 三维 Sobol 的点 2 在哪
+
+[取数函数](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L206)的 `index` 是本批中的标量消费序号，0 起算。以三维 Sobol、初始偏移 0、无跳过为例。按照 [cuRAND 的准随机排列规则](https://docs.nvidia.com/cuda/archive/13.2.0/curand/host-api-overview.html)，一批返回每一维各自连续的一段。把 99999 个数看作 3 行、33333 列，每列是一个三维样本。
+
+| 内存中的维度 | 点 0 | 点 1 | **点 2** | … | 点 33332 |
+| --- | ---: | ---: | ---: | --- | ---: |
+| X | 0 | 1 | **2** | … | 33332 |
+| Y | 33333 | 33334 | **33335** | … | 66665 |
+| Z | 66666 | 66667 | **66668** | … | 99998 |
+
+```cpp
+unsigned int index         = m_nSamplesBatchActual - m_nSamplesRemaining--;
+unsigned int samplesPerDim = m_nSamplesBatchActual / m_qrngDimensions;
+unsigned int dimOffset     = (index % m_qrngDimensions) * samplesPerDim;
+unsigned int drawOffset    = index / m_qrngDimensions;
+return m_h_samples[dimOffset + drawOffset];
+```
+
+后缀 `--` 在本次减法中使用旧值。首项是 99999 − 99999 = 0。对[点 2 的 Y](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L121)，已经取完两点和当前点的 X，共七项。此时 `index = 99999 − 99992 = 7`，余数 1 选维度，整数商 2 选样本，所以到 `1 × 33333 + 2 = 33335` 读数。没有额外转置整个数组。
+
+| 点 2 | 序号 | 实际下标 | 普通 Sobol 首批实测 U | [立方体坐标](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L113) 2U−1 |
+| --- | ---: | ---: | ---: | ---: |
+| X | 6 | 2 | 0.75 | 0.5 |
+| Y | 7 | 33335 | 0.25 | −0.5 |
+| Z | 8 | 66668 | 0.25 | −0.5 |
+
+**做一次对照。** 在[离线图](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#memory)追踪同一个点。勾选“直接顺读 Sobol 内存”，三个地址变成 6、7、8，读到的全是第一维。改成只勾选 `nSkip1=1` 则在 X 后丢弃一个值，每点消耗 4 个数，下一点的 X 也移位了。
+
+以下都用同一版库从序列起点取 64 个立方体点，沿 Z 轴投影，看 XY 平面 8 × 8 个格子的占用。在坐标轴上格子左闭右开，最右端包含 1。
+
+| 输入方式 | 空格数 | 最密一格的点数 |
+| --- | ---: | ---: |
+| XORWOW，种子 12345 | 22 | 4 |
+| 一维 Sobol，顺读并每三个值拼一点 | 48 | 4 |
+| 三维 Sobol，每点取完整一列 | 0 | 1 |
+| 三维扰乱版 Sobol，每点取完整一列 | 0 | 1 |
+| 三维 Sobol，故意顺读数组 | 48 | 4 |
+| 三维 Sobol，按源码换算但 X 后跳过一项 | 26 | 3 |
+
+XORWOW 用伪随机序列，Sobol 追求用有限样本均匀覆盖多维空间，扰乱版改变各点位置并保留低差异结构。这里每格恰好一个点与选定的点数、投影、格子和维度有关。换成[平面](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L143)后，每点两个数，选二维 Sobol 才能让每点对齐一组。用一维 Sobol 拼成平面点时，上述 64 格中有 56 格空着。
+
+### 为什么半径要开三次方
+
+[createSphere](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L170) 从默认 XORWOW 的开头依次取得约 0.29889852、0.72813672、0.11662363。
+
+| 用途 | 计算 | 首点 |
+| --- | --- | --- |
+| [半径](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L184) | `r = ∛U₀` | 0.668613 |
+| [绕 Z 的方位角](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L197) | `ρ = 2πU₁` | 4.575018 弧度 |
+| [纬度](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L205) | `sin θ = 2U₂−1`，再取反正弦 | θ ≈ −0.873767 弧度 |
+| [直角坐标](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L214) | XY 投影半径为 `r cos θ`，Z 为 `r sin θ` | (−0.058776, −0.425168, −0.512661) |
+
+半径减半，体积只剩 1/8。若 `r = U`，一半的点都会挤在这 1/8 的体积里。让 `r³ = U` 后，`r ≤ 0.5` 等价于 `U ≤ 0.125`。20 万点预计有 25000 个在里面，原例实测 **25117** 个。[拖动内球半径](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#sphere)可比较不同比例。角度同理，球面等高窄带面积相同，让单位球面 Z 坐标均匀可以避免两极过密。选球壳时固定 `r = 1`，跳过半径随机数。
+
+### 从主机顶点数组到 GL_POINTS
+
+[SVertex](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L71) 交错存位置和白色 RGB，共六个 float。本例用[顶点指针](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L784)和[颜色指针](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L790)引用主机数组，两次步长均为 24 字节。点 2 的位置和颜色从字节偏移 48 和 60 开始。[drawPoints](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L279) 以 GL_POINTS 提交前 20 万个顶点，三条坐标轴另用最后六个顶点。[上一例 oceanFFT](#一份高度要留到什么时候)让 CUDA 直接写映射的 GL 缓冲区，这一例能在 [cudaMemcpy](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L178) 看到设备到主机的传输。
+
+- [旋转](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L370)只改变观察矩阵，点本身不变。[切换形状](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L436)或 [reCreate](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L388) 会重填数组，按键 t、z 也会触发重新生成。
+- [切换生成器](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L246)会放弃主机缓存尾部。其内部偏移并不自动重置。[r 键](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L273)只重设 XORWOW。[左方括号](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L296)将 Sobol 恢复为 1 维，右方括号每次加 1，修改维数时[两个 Sobol 偏移归零](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L318)。
+- 原窗口从启动状态依次按 `a b c [ ] ]`，先停转、选立方体和普通 Sobol，再从一维升到三维。离线页每次固定首批和起点，只改变指定条件。
+
+### 生成器和批量大小谁先就位
+
+[原构造函数](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L130)先调 `resetSeed()`，其中又[调用 setBatchSize](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L290)。这时 [m_pCurrent](../cpp/4_CUDA_Libraries/randomFog/rng.h#L53) 还没指向任何已选生成器，[比较](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L355)提前读取了该成员。对于主程序中的普通 `new RNG(...)`，这个值未初始化。默认维数为 1，两个批量公式碰巧都是 100000，原有数值测试看不出问题。
+
+可用静态存储的 `static RNG rng(12345, 3, 100000);` 做确定性对照。它在构造前已被零初始化。连续取 100000 次并记录 `curandGenerateUniform` 的长度，原版默认 XORWOW 生成两批 99999 项。独立[英文 PR #518](https://github.com/NVIDIA/cuda-samples/pull/518)先指向 XORWOW，再调 `resetSeed()`，只需一批 100000 项。主动切换三维 Sobol 后仍生成 99999 项。独立主机测试用成功返回的 CUDA、cuRAND 替身隔离构造路径，Clang 18 MemorySanitizer 在原版定位到提前读取，调整顺序后通过。批量记录与数值测试另外使用真实设备及库。学习分支保留原算法。
+
+**从仓库根目录运行。** 本例[只编译 C++ 文件](../cpp/4_CUDA_Libraries/randomFog/CMakeLists.txt#L47)，GPU 工作由 cuRAND 库提供。[构建](../cpp/4_CUDA_Libraries/randomFog/CMakeLists.txt#L41)需要能找到 CUDA Toolkit、cuRAND、OpenGL、GLU 与 GLUT。示例用 T400 的计算能力 7.5，其他设备按实际调整，已构建时只执行最后一行。
+
+```bash
+cmake -S cpp/4_CUDA_Libraries/randomFog -B build/randomFog -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=Release
+cmake --build build/randomFog --target randomFog
+(cd build/randomFog && ./randomFog -qatest)
+```
+
+本次 T400、CUDA 13.2.51、cuRAND 10.4.2.51，原程序 [QA 分支](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L755)通过。[写出的文件](../Common/rendercheck_gl.h#L310)有 4800000 字节，按[比较函数](../Common/rendercheck_gl.h#L494)检查 1200000 个 float，不含坐标轴。与参考文件最大绝对差约 1.79 × 10⁻⁷，独立修复版的输出和原版逐字节相同。该 QA 仅覆盖默认实心球。去掉 `-qatest` 可进入图形模式，另外用 Xvfb 与软件 OpenGL 跑过原 GLUT 窗口，测试了生成器、维数和形状切换，随机数仍由 T400 生成。
+
+离线页嵌入本次采集的样本前缀，支持最多 512 点。浏览器重算的 7 种序列配置、4 种形状共 14336 个顶点与 C++ 对照，立方体和平面坐标相同，球体与球壳的最大坐标绝对差约 1.2 × 10⁻⁷。半径直方图来自原例 20 万点的完整输出。

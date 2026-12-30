@@ -306,7 +306,7 @@ class CheckRender {
   }
 
   void setThresholdCompare(float value) { m_fThresholdCompare = value; }
-
+  // randomFog 传入主机顶点数组和总字节数，输出位置与颜色。这里不需要从 GL 帧缓冲读取像素。
   virtual void dumpBin(void *data, unsigned int bytes, const char *filename) {
     FILE *fp;
     printf("CheckRender::dumpBin: <%s>\n", filename);
@@ -490,7 +490,7 @@ class CheckRender {
             nelements, epsilon, threshold);
         printf("   src_file <%s>\n", src_file);
         printf("   ref_file <%s>\n", ref_file_path);
-
+        // randomFog 按 float 比较。每个顶点有六项，200000 个顶点就是 1200000 项，坐标与颜色都计入。
         if (!compareDataAsFloatThreshold<float, float>(
                 ref_buffer, src_buffer, nelements, epsilon, threshold)) {
           error_count++;
