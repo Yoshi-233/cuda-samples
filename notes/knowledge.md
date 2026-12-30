@@ -4964,3 +4964,128 @@ cmake -S cpp/4_CUDA_Libraries/cubDeviceFind -B build/cubDeviceFind -DCMAKE_CUDA_
 cmake --build build/cubDeviceFind --parallel 2
 ./build/cubDeviceFind/cubDeviceFind
 ```
+
+## cubDeviceSegmentedScan 从哪里重新开始
+
+[移动两条分界](../cpp/4_CUDA_Libraries/cubDeviceSegmentedScan/cubDeviceSegmentedScan.html#offsets) · [排他和](../cpp/4_CUDA_Libraries/cubDeviceSegmentedScan/cubDeviceSegmentedScan.html#sum) · [包含式最大值](../cpp/4_CUDA_Libraries/cubDeviceSegmentedScan/cubDeviceSegmentedScan.html#max) · [自测](questions.md#下标-6-还能看到前面的-9-吗)
+
+[main](../cpp/4_CUDA_Libraries/cubDeviceSegmentedScan/cubDeviceSegmentedScan.cu#L209) 调用两个测试。普通 Scan 从整条输入的开头算前缀，分段 Scan 从当前段开头算，输出仍然和输入逐项对应。每段内部可以并行合并前缀，运算要满足结合律。想复习 Warp 内部的实现可回看[线程 37](#线程-37-怎样用-shuffle-得到前缀和)。
+
+[第 102～114 行](../cpp/4_CUDA_Libraries/cubDeviceSegmentedScan/cubDeviceSegmentedScan.cu#L102)把四个元素下标 `{0,3,5,8}` 存在同一份设备向量里。`d_offsets.begin() + 1` 将迭代器向后移一个 `size_t` 元素，数据本身没有改动。段数是 4 − 1 = 3，每段取一对相邻边界。末尾的 8 可以当右边界，不能读取 `d_in[8]`。
+
+| 段号 s | `begin_offsets[s]` | `end_offsets[s]` | 有效下标 | 排他求和 | 包含式最大值 |
+| ---: | ---: | ---: | --- | --- | --- |
+| 0 | 0 | 3 | 0、1、2 | 1、2、3 → 0、1、3 | 3、1、4 → 3、3、4 |
+| 1 | 3 | 5 | 3、4 | 4、5 → 0、4 | 5、2 → 5、5 |
+| 2 | 5 | 8 | 5、6、7 | 6、7、8 → 0、6、13 | 9、7、8 → 9、9、9 |
+
+**排他求和**　[GPU 调用](../cpp/4_CUDA_Libraries/cubDeviceSegmentedScan/cubDeviceSegmentedScan.cu#L118)使用加法和初值 0。[CPU 参考](../cpp/4_CUDA_Libraries/cubDeviceSegmentedScan/cubDeviceSegmentedScan.cu#L70)在段首重置 running，每次先写再加。下标 7 只计入 6 和 7，故输出 13。假设三帧图像分别有 3、2、3 个分块，输入是各分块产生的候选框数量，输出就是各分块在本帧缓冲区里的起始偏移。第三帧最后一块从 13 写 8 个框，占用 `[13,21)`。多帧共用一块大缓冲区时还需加上本帧的起点。
+
+**包含式最大值**　[第 159～185 行](../cpp/4_CUDA_Libraries/cubDeviceSegmentedScan/cubDeviceSegmentedScan.cu#L159)换了一组输入。`max_op` 指定两个值如何合并，`Inclusive` 指定把当前位置算进去。[CPU 参考](../cpp/4_CUDA_Libraries/cubDeviceSegmentedScan/cubDeviceSegmentedScan.cu#L88)先更新最大值再写出，初始值取 int 最小值，负数输入也能正确处理。GPU 这一重载从本段首值开始，无需传入初值。
+
+**跟踪块 2**　CCCL 3.3.3 的[核函数](https://github.com/NVIDIA/cccl/blob/v3.3.3/cub/cub/device/dispatch/kernels/kernel_segmented_scan.cuh#L59-L73)用 `blockIdx.x` 选段，再由 [consume_range](https://github.com/NVIDIA/cccl/blob/v3.3.3/cub/cub/agent/agent_segmented_scan.cuh#L199-L233) 分批加载、扫描、写回。T400 的临时跟踪版中，两次运算各启动 3 块，每块 128 个线程。加载完成后块 2 的线程 0 持有的三个有效值分别由 `{6,7,8}` 变成 `{0,6,13}`、由 `{9,7,8}` 变成 `{9,9,9}`。块协作把结果写到 `d_out[5..7]`。加载、写回涉及块内重排，线程局部数组和全局访存分工要分开看。该布局取决于版本和设备。
+
+**边界对照**　最大值输入的后两段首项 5、9 恰好都超过前面的所有值。整段运行也输出 `{3,3,4,5,5,9,9,9}`。只把偏移表改成 `{0,3,6,8}`，9 就归到上一段，末段 `{7,8}` 输出 `{7,8}`。同一改动下排他和变为 `{0,1,3,0,4,9,0,7}`。两种算法各按[上一课的方式](#一次查询字节数一次真正搜索)查询并分配临时空间，这次各查到 1 字节，块内仍有独立的共享内存。
+
+**运行记录**　从仓库根目录执行 `./build/cubDeviceSegmentedScan/cubDeviceSegmentedScan`。T400、CUDA 13.2.51、CCCL 3.3.3 的原例两项均为 `OK`，结尾 `Done`。临时版本另跑了三个非空连续段的全部 21 种切法及整段对照，44 个结果向量与 CPU 参考和离线图一致。
+
+## cubDeviceTransform 同一位置的输入和输出
+
+[按列看输入](../cpp/4_CUDA_Libraries/cubDeviceTransform/cubDeviceTransform.html#single) · [试着交换输出](../cpp/4_CUDA_Libraries/cubDeviceTransform/cubDeviceTransform.html#multi) · [自测](questions.md#下标-2-的-18-会写到哪里)
+
+[main](../cpp/4_CUDA_Libraries/cubDeviceTransform/cubDeviceTransform.cu#L168) 用两组独立数据演示逐元素变换。上一课的 [Scan](#cubdevicesegmentedscan-从哪里重新开始) 要考虑本段前面的元素，这里只看下标 i 这一列。N 和 M 表示每列有几路输入和输出，`a.size()` 才是列数。调用方要保证每一路都能处理这么多项。
+
+**三路输入**　[第 59～79 行](../cpp/4_CUDA_Libraries/cubDeviceTransform/cubDeviceTransform.cu#L59)把 `a.begin()`、`b.begin()`、`counting` 放在一个元组里。CUB 从各路取同一位置的值，依次传给 `op(x, y, z)`。`counting_iterator<int>{100}` 的[下标运算](https://github.com/NVIDIA/cccl/blob/v3.3.3/libcudacxx/include/cuda/__iterator/counting_iterator.h#L220-L236)直接返回起点加偏移。即使先算下标 2 也能得到 102，无需等别的线程递增计数器，也省去了第三个输入数组。
+
+| i | x 来自 a | y 来自 b | z = 100 + i | (x + y) × z 的 float 实测值 | result[i] |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 | 5.2f | 100 | 520 | 520 |
+| 1 | -2 | 3.1f | 101 | 111.0999908447 | 111 |
+| 2 | 5 | -1.1f | 102 | 397.8000183105 | 397 |
+| 3 | 3 | 3.0f | 103 | 618 | 618 |
+
+算术按 float 精度进行，表中显示到小数点后十位。[第 70 行](../cpp/4_CUDA_Libraries/cubDeviceTransform/cubDeviceTransform.cu#L70)最后把可表示范围内的结果向零截断。临时把 `b[1]` 改为 0.5f，算出 `(-2 + 0.5) × 101 = -151.5`，GPU 写回 -151。只改一列，其他三个结果保持不变。
+
+**两路输出**　[第 112～130 行](../cpp/4_CUDA_Libraries/cubDeviceTransform/cubDeviceTransform.cu#L112)换了一组数组。固定 i = 2，输入迭代器元组按顺序给出 `a[2] = 10` 和 `b[2] = 8`。op 返回的是一对值 `{18, 2}`。输出迭代器元组指定这两个值的去处。CCCL 3.3.3 的 [TransformInternal](https://github.com/NVIDIA/cccl/blob/v3.3.3/cub/cub/device/device_transform.cuh#L119-L134) 用 `make_zip_iterator` 把两个写入位置组合起来，仍然写到两个独立的设备向量里。
+
+| 输出迭代器顺序 | sum | diff |
+| --- | --- | --- |
+| 原例 `{sum.begin(), diff.begin()}` | 5, 7, **18**, 8, 12 | -3, 3, **2**, 6, -6 |
+| 只交换输出 `{diff.begin(), sum.begin()}` | -3, 3, **2**, 6, -6 | 5, 7, **18**, 8, 12 |
+
+**从调用到线程**　这两个重载直接传输入、输出、元素个数和 op，省略流时使用默认流。调用方无需像前两例那样查询临时空间。`Transform` 返回 CUDA 状态，计算值写到预先分配的输出里。可以在 [CUB 内核的一种实现](https://github.com/NVIDIA/cccl/blob/v3.3.3/cub/cub/device/dispatch/kernels/kernel_transform.cuh#L117-L155)中看到块偏移、有效范围检查和 `out[idx] = f(...)`。临时跟踪版观察到两次调用的块 0 都有 256 个线程，线程 2 分别收到上面两组数据。实际每线程能处理几个元素取决于实现和数据量，使用时按下标推导就够了。
+
+**校验与用途**　[第一组校验](../cpp/4_CUDA_Libraries/cubDeviceTransform/cubDeviceTransform.cu#L79)和[第二组校验](../cpp/4_CUDA_Libraries/cubDeviceTransform/cubDeviceTransform.cu#L130)都由 CPU 等待当前设备此前提交的工作完成，再拷到 host_vector，按原公式逐项比较。两个函数中的 device_vector 在各自离开作用域时释放所管理的设备内存。图像处理中，若要同时得到每个像素的校正亮度和原始饱和标记，一次读取就能计算这两项。能否提速要按真实图像尺寸实测。
+
+**运行记录**　仓库根目录执行 `./build/cubDeviceTransform/cubDeviceTransform`。T400、CUDA 13.2.51、CCCL 3.3.3 上两项均为 OK，结尾 Done。线程跟踪和两组对照只在临时副本运行，交互图核对了原例、负值取整及交换输出的结果。
+
+## libcuxxMdspan 从一维显存到二维视图
+
+[原地缩放](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.html#scale) · [跟踪共享内存转置](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.html#transpose) · [只交换步长](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.html#view) · [裁剪区域](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.html#roi) · [自测](questions.md#两次读到-57-地址也相同吗)
+
+[main](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L188) 中始终只有两块用 cudaMalloc 分配的矩阵存储。`d_in` 和 `d_out` 各有 64 个 float，占 256 字节。`DLTensor` 记录数据所在的设备、地址、类型和布局。`mdspan` 是借用这块存储的多维视图，可以用行列下标访问元素。创建视图只需要处理指针和布局等信息。本例确实发生了[输入拷贝](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L209)、[按行缩放](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L228)、[转置写回](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L262)和两次结果拷回，分别看清每一步碰了哪些数据。
+
+**描述一个像素的位置**　[make_row_major_dltensor](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L166) 把已有的设备指针放在 `tensor.data`。设备为 `kDLCUDA` 和本机选中的卡号，`ndim = 2`，`dtype = {kDLFloat, 32, 1}` 表示每个元素是一个 FP32 标量。这里的 lanes 描述元素类型。图中坐标从 0 开始，矩阵按 `[行][列]`，线程按 `(x,y)` 排列。
+
+| 字段 | 本例值 | 解释 |
+| --- | --- | --- |
+| shape | {8, 8} | 行数和列数，各方向的合法坐标都是 0～7 |
+| strides | {8, 1} | 行号加 1 跨 8 个 float，列号加 1 跨 1 个 float |
+| byte_offset | 0 | 从 data 到逻辑起点的字节偏移 |
+
+[步长以元素计](https://github.com/dmlc/dlpack/blob/v1.3/include/dlpack/dlpack.h#L254-L277)，`byte_offset` 以字节计。以 FP32 为例，字节偏移为 `byte_offset + (r × strides[0] + c × strides[1]) × 4`。所以 `[2][3]` 的元素下标是 19，离起点 76 字节。可对照[纹理的行跨度](#行跨度和纹理回绕)。本例只有一个块，块内线程的线性编号也恰巧等于矩阵下标。图像有行填充或分成多个块后，两套编号要分别计算。
+
+**谁保管元数据**　[DLTensorStorage](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L136) 在主机端拥有 shape、strides 两个小数组，`tensor.shape` 和 `tensor.strides` 都是指向它们的指针。[复制时](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L152)先复制字段和数组，再让指针指向新对象自己的成员，避免按值返回后指向失效的局部对象。设备指针仍指向同一份矩阵。[to_device_mdspan<float, 2>](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L218) 在主机端根据张量描述建立二维 float 视图。CCCL 3.3.3 会检查设备类型、维数和数据类型等，再[计算起点，保存形状和步长](https://github.com/NVIDIA/cccl/blob/v3.3.3/libcudacxx/include/cuda/__mdspan/dlpack_to_mdspan.h#L156-L206)。
+
+**跟踪 19 → 57**　[初始化](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L203)让初值等于元素下标。`block(8,8)` 和 `grid(1,1)` 共启动 64 个线程。[缩放核函数](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L83)里线程 (3,2) 算出 r = 2、c = 3，`tensor(2,3) *= 3`，把 19 改成 57。`tensor.extent(0)` 给行数，`extent(1)` 给列数。[第 255～256 行](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L255)用原指针重新创建稠密行优先的只读输入和可写输出视图。只读视图也能看见 57。这里省略步长是因为原矩阵恰好紧密排列。带行填充的缓冲区需要保留真实步长。
+
+**跟踪 57 → d_out[26]**　[第二个核函数](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L101)使用 `__shared__ float smem_storage[64]` 分配每块 256 字节的共享内存，再用 `shared_memory_mdspan` 把它解释成 8 × 8。这里每个线程先按自己的行、列写入，等整个块到齐后，再交换行、列读取。
+
+| 块内线程号 | (x,y) | [同步前写](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L116) | [同步后读](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L131) | 输出 |
+| ---: | --- | --- | --- | --- |
+| 19 | (3,2) | smem(2,3) ← 57 | smem(3,2) → 104 | d_out[19] = 104 |
+| 26 | (2,3) | smem(3,2) ← 104 | smem(2,3) → 57 | d_out[26] = 57 |
+
+线程 19 和 26 都在 warp 0。图中再选 `[2][5]`，线程 21（warp 0）把 63 放到 `smem(2,5)`，线程 42（warp 1，lane 10）读出并写入 `d_out[42]`。这说明为什么[第 121 行](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L121)要让整块线程同步。这里没有循环覆盖同一块共享内存。多块情况下，[第 125～126 行](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L125)调换块在输出中的行列位置，`smem(tc,tr)` 负责块内的转置。当前只有块 (0,0)，前一层交换看不出变化。
+
+**两种转置和裁剪**　后两行是临时 GPU 对照实验。使用方如果支持自定义步长，可以直接读取同一缓冲区的其他视图。需要连续的行优先结果时，原例的转置写回让后续读取更直接。
+
+| 方式 | 形状和步长 | 读取坐标 | 值 57 的存储位置 |
+| --- | --- | --- | --- |
+| [转置写回](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.html#transpose) | {8,8}，{8,1} | [3][2] | d_out[3 × 8 + 2] = d_out[26] |
+| [仅交换步长](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.html#view) | {8,8}，{1,8} | [3][2] | d_in[3 × 1 + 2 × 8] = d_in[19] |
+| [从原图的第 1 行第 1 列裁剪](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.html#roi) | {4,4}，{8,1} | [1][2] | 起点偏移 36 字节，d_in[9 + 1 × 8 + 2] = d_in[19] |
+
+**导出与释放**　[第 288 行](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L288)导出的是 `out_md`，它与核函数用的 `out_md_rw` 指向相同的 `d_out`。对照固定版本的实现，文件开头两处说明需要留意。[默认布局](https://github.com/NVIDIA/cccl/blob/v3.3.3/libcudacxx/include/cuda/__mdspan/dlpack_to_mdspan.h#L234-L246) 是 `layout_stride`，第 78 行写的 `layout_stride_relaxed` 与该版本不符。[导出函数](https://github.com/NVIDIA/cccl/blob/v3.3.3/libcudacxx/include/cuda/__mdspan/mdspan_to_dlpack.h#L218-L231)返回保存元数据的包装对象，[get() 按值返回 DLTensor](https://github.com/NVIDIA/cccl/blob/v3.3.3/libcudacxx/include/cuda/__mdspan/mdspan_to_dlpack.h#L153-L169)，第 32 行提到的 `DLManagedTensor` 没有出现在这条调用路径中。使用 shape、strides 的指针期间应保留 dl_wrapper。示例只打印元数据，没有把矩阵移交给其他框架，最后由 [main 释放两块显存](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.cu#L308)。
+
+**运行记录**　从仓库根目录执行 `./build/libcuxxMdspan/libcuxxMdspan`。T400、CUDA 13.2.51、CCCL 3.3.3、DLPack 1.3 上原例两个核函数均为 OK，输出 shape [8,8]、strides [8,1]，结尾 Done。临时副本另核对了视图的指针、布局和导出类型，以及 64 个位置的缩放、共享内存写读、转置视图和 16 个区域元素。
+
+## libcuxxRandom 线程的种子和写入下标
+
+[切换线程与轮次](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.html#thread) · [四种分布的实测直方图](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.html#hist) · [自测](questions.md#线程-2-的第二轮会写到哪里) · [回顾蒙特卡洛估计圆周率](#为什么随机撒点能估算圆周率)
+
+[main](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.cu#L151) 默认启动 64 个块，每块 256 个线程。每个线程[循环 256 轮](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.cu#L95)，每轮给四个数组各写一个值。每种分布有 64 × 256 × 256 = 4,194,304 个样本。两个 float 数组、两个 int 数组，每个占 16 MiB，共 64 MiB 设备输出，主机端另外接收一份。[核函数执行后](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.cu#L189)，主机等待 GPU 完成，再将四路结果拷回做统计，最后[释放显存](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.cu#L212)。
+
+**引擎和分布**　[线程局部的引擎](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.cu#L74)产生伪随机整数序列，分布对象按需要从引擎取数并生成目标样本。线程 2 的 PCG64 种子是 `0xC0FFEE00 + 2 = 0xC0FFEE02`，Philox 的种子是 `0xC0FFEE00 + 17 + 2 = 0xC0FFEE13`。17 是示例选择的偏移。两个引擎和四个分布对象都在循环前构造，每个线程保留自己的状态。均匀、正态、泊松依次使用该线程的同一个 PCG64，改变调用顺序可能改变后续取到的数。伯努利使用另一个 Philox。对照实验中，给所有线程完全相同的一对种子并保持相同调用顺序，首块的 256 个线程逐轮产生了相同的四元组。给种子加 tid 可以避免这种直接重复，但不同种子本身不能证明序列独立。
+
+| [分布](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.cu#L83) | 这次抽什么 | 用途示例 |
+| --- | --- | --- |
+| 均匀 | [0,1) 内的实数，等宽区间等概率 | 像素内抖动采样 |
+| 正态 | 均值 0，标准差 1，允许负数 | 模拟近似高斯的读出噪声 |
+| 泊松 | 一段时间内的非负整数计数，平均 4 次 | 简化的光子到达模型 |
+| 伯努利 | 单次返回真或假，真概率为 0.25，这里写 1 或 0 | 生成随机掩码 |
+
+**跟踪全局线程 2**　把每个数组画成 256 行、16,384 列，行号是轮次 i，列号是线程号 tid。`idx = i × total_threads + tid`。同一轮同一数组中，相邻线程写连续的元素，便于合并访存。每个 (i, tid) 只写属于自己的位置，线程之间没有读写依赖。下表是 T400 临时副本读取的原核函数输出，浮点数显示六位小数。
+
+| i | 默认 idx | 1 块时 idx | 均匀 | 正态 | 泊松 | 伯努利 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 2 | 2 | 0.171602 | -1.180200 | 4 | 0 |
+| 1 | 16386 | 258 | 0.491071 | 0.463207 | 2 | 0 |
+| 2 | 32770 | 514 | 0.977223 | -0.126701 | 6 | 0 |
+| 255 | 4177922 | 65282 | 0.892234 | 0.331834 | 4 | 0 |
+
+**一次抽样可以调用几次引擎**　CCCL 3.3.3 的[正态分布](https://github.com/NVIDIA/cccl/blob/v3.3.3/libcudacxx/include/cuda/std/__random/normal_distribution.h#L108-L134)生成一对正态样本，当前返回一个，缓存另一个。线程 2 在前四轮仅为正态采样调用 PCG64 的次数依次是 2、0、6、0。第 2 轮有重试。第 1 轮的正态值直接来自缓存，这一轮的均匀和泊松仍然分别调用 PCG64 一次和三次。缓存属于当前线程的分布对象。调用次数来自这个版本的实测，不能推广到所有实现。
+
+**怎么看结果**　[summarize](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.cu#L117) 在 CPU 上求均值，第二遍按 n − 1 计算样本方差。[summarize_bernoulli](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.cu#L142) 直接用 1 的数量除以 n。输出中的 exp 指[预设理论值](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.cu#L203)。默认配置下均匀分布的均值和方差为 0.5001、0.0834，正态为 0.0000、0.9999，泊松为 4.0004、4.0025。伯努利的 1 有 1,050,657 个，占约 25.05%。原程序打印四位小数，没有为统计偏差设置通过阈值。
+
+**运行记录**　在仓库根目录执行 `./build/libcuxxRandom/libcuxxRandom`，再加 `--blocks 1` 对照。T400、CUDA 13.2.51、CCCL 3.3.3。默认配置重复运行得到相同的打印结果。临时副本在两种启动配置下分别核对首块每种分布的 65,536 个样本，给引擎加调用计数前后的输出逐项相同。图中给出前 8 个线程的 5 个轮次和全部样本的分布。

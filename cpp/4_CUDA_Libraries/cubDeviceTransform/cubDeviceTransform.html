@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cubDeviceTransform · 同一个下标，几路输出？</title>
+<style>
+:root{--ink:#162f44;--muted:#4c6275;--edge:#d0dfe4;--teal:#086554;--blue:#28557f;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:#eff4f6;color:var(--ink);font:15px/1.58 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1100px;margin:auto;padding:25px 22px}
+h1,h2,p{margin:0}h1{font-size:clamp(24px,4vw,32px);margin:4px 0}h2{font-size:20px}
+a{color:var(--blue);text-underline-offset:3px}small,a,footer{font-size:14px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.tag{font:700 13px var(--mono);color:var(--teal);letter-spacing:.05em}
+.examples{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:16px 0}
+section{min-width:0;background:#fff;border:1px solid var(--edge);border-radius:15px;padding:18px}
+small,.note,footer{color:var(--muted)}.note{margin-top:8px;font-size:14px}
+button{font:inherit;color:inherit;background:white;cursor:pointer;border:1px solid #b5c9d3;border-radius:7px;padding:5px 10px}
+button:hover{border-color:var(--teal)}button:focus-visible,input:focus-visible{outline:3px solid #df8721;outline-offset:2px}
+label{display:flex;align-items:center;gap:7px;cursor:pointer;font-size:14px;min-height:40px}
+input{margin:0;accent-color:var(--teal);width:17px;height:17px}
+code,table,.formula{font:15px/1.55 var(--mono);font-variant-numeric:tabular-nums}code,.formula{overflow-wrap:anywhere}
+table{border-collapse:separate;border-spacing:4px;width:100%;table-layout:fixed;margin:8px 0}
+th{font-weight:500}tr th:first-child{text-align:left;width:10ch}
+td{text-align:center;background:#edf2f6;border-radius:6px;padding:6px 0;cursor:pointer}
+th button{width:100%;padding:4px 0}button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+tr.gen td{background:#fff5df;color:#794d0c;border:1px dashed #caaa69;padding:5px 0}
+tr.dest td{background:#e3f4ee;color:var(--teal);font-weight:700}
+td.active{color:#fff;background:var(--blue);font-weight:bold}
+tr.gen td.active{color:#fff;background:#92580c;border-color:#92580c}
+tr.dest td.active{color:#fff;background:var(--teal)}
+.formula{background:#f3f7f9;border-left:3px solid var(--blue);padding:10px 12px;border-radius:0 7px 7px 0}
+.write{color:var(--teal);font-weight:700}
+.route{font-size:14px;color:var(--muted);padding:4px 0 8px}
+details{margin:12px 0;border-top:1px solid var(--edge);padding-top:12px}
+summary{cursor:pointer;font-weight:600}details p{margin:6px 0}
+@media(max-width:870px){main{max-width:630px;padding:16px 12px}.examples{grid-template-columns:1fr}}
+@media(max-width:490px){main{padding:14px 8px}section{padding:13px 10px}table,code,.formula{font-size:13px}table{border-spacing:3px}tr th:first-child{width:9ch}th button{padding:7px 0}td{padding:7px 0}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="top"><span class="tag">04 / CUB · DeviceTransform</span><button id="reset">恢复源码数据</button></div>
+  <h1>固定一个下标，看数据从哪来、写到哪</h1>
+  <p>点任意一列。蓝色是设备数组里的输入，虚线是按下标生成的数，绿色是写回的结果。两段代码各用一组数据。</p>
+</header>
+<div class="examples">
+<section id="single" aria-labelledby="t1">
+  <div class="top"><h2 id="t1">三路输入 → 一路输出</h2><a href="cubDeviceTransform.cu#L59">源码 59～79 行</a></div>
+  <small>4 个下标，每个下标调用一次 op(x, y, z)。</small>
+  <table aria-label="选下标查看乘法与取整"></table>
+  <label><input type="checkbox" id="negative">实验一　把 b[1] 从 3.1f 改成 0.5f</label>
+  <div class="route"><code>counting[i] = 100 + i</code>，直接按位置取值。</div>
+  <div class="formula" aria-live="polite" aria-atomic="true"></div>
+  <p class="note">先按 float 做加法和乘法，最后向零截断。只有 a、b 和 result 三个设备向量，第三路输入无需分配数组。</p>
+</section>
+<section id="multi" aria-labelledby="t2">
+  <div class="top"><h2 id="t2">两路输入 → 两路输出</h2><a href="cubDeviceTransform.cu#L112">源码 112～130 行</a></div>
+  <small>5 个下标，每个下标都返回 {x + y, x − y}。</small>
+  <table aria-label="选下标查看和与差的写入位置"></table>
+  <label><input type="checkbox" id="swap">实验二　交换输出迭代器，保留 op 的返回顺序</label>
+  <div class="route" id="order"></div>
+  <div class="formula" aria-live="polite" aria-atomic="true"></div>
+  <p class="note">返回值的第一项写入第一个输出迭代器指向的位置，第二项写入第二个。试试只交换两条输出，观察哪一行收到和。</p>
+</section>
+</div>
+<details>
+  <summary>和 T400 上的线程对照</summary>
+  <p>原例两组测试都通过了 CPU 校验。临时跟踪版中，两次调用的块 0 都有 256 个线程。线程 2 第一次收到 (5, −1.1f, 102)，第二次收到 (10, 8)。两次调用分别处理两组数据。线程号与下标的对应关系取决于具体实现和规模。</p>
+  <p>图中用 JavaScript 的 <code>Math.fround</code> 模拟这组数据的单精度运算，保留十位小数供对照。两个实验也在 GPU 临时版本中单独核对过。</p>
+</details>
+<footer>从 <a href="cubDeviceTransform.cu#L168">main</a> 进入两个测试 · <a href="../../../notes/knowledge.md#cubdevicetransform-同一位置的输入和输出">复习笔记</a> · 从仓库根目录运行 <code>./build/cubDeviceTransform/cubDeviceTransform</code></footer>
+</main>
+<script>
+const $ = selector => document.querySelector(selector);
+const current = {single:2,multi:2};
+function drawTable(id, rows) {
+  const t=$('#'+id+' table'), i=current[id];
+  if(!t.tHead){
+    const head=t.createTHead().insertRow();
+    head.innerHTML='<th scope="col">i</th>'+rows[0][1].map((_,j)=>
+      '<th scope="col"><button aria-label="选择下标 '+j+'">'+j+'</button></th>').join('');
+    t.createTBody();
+    t.addEventListener('click',event=>{
+      const cell=event.target.closest('th,td');
+      if(!cell || cell.cellIndex===0) return;
+      current[id]=cell.cellIndex-1;
+      render(id);
+    });
+  }
+  t.querySelectorAll('button').forEach((button,j)=>button.setAttribute('aria-pressed',String(j===i)));
+  t.tBodies[0].innerHTML=rows.map(([label,values,type])=>
+    '<tr class="'+(type||'')+'"><th scope="row">'+label+'</th>'+
+    values.map((v,j)=>'<td class="'+(j===i?'active':'')+'">'+v+'</td>').join('')+'</tr>').join('');
+}
+function render(id){
+  const i=current[id], box=$('#'+id+' .formula');
+  if(id==='single'){
+    const a=[0,-2,5,3], b=[5.2,$('#negative').checked?0.5:3.1,-1.1,3.0], f=Math.fround;
+    const z=a.map((_,j)=>100+j), values=a.map((x,j)=>f(f(x+f(b[j]))*z[j]));
+    const out=values.map(Math.trunc);
+    drawTable(id,[['a',a],['b',b.map(x=>x.toFixed(1))],['counting',z,'gen'],['result',out,'dest']]);
+    box.innerHTML='z = 100 + '+i+' = '+z[i]+'<br>('+a[i]+(b[i]<0?' − ':' + ')+Math.abs(b[i]).toFixed(1)+'f) × '+z[i]+
+      '<br>float → '+values[i].toFixed(10)+'<br><span class="write">result['+i+'] = '+out[i]+'</span>';
+  } else {
+    const a=[1,5,10,7,3],b=[4,2,8,1,9], swapped=$('#swap').checked;
+    const names=swapped?['diff','sum']:['sum','diff'];
+    const add=a.map((x,j)=>x+b[j]), sub=a.map((x,j)=>x-b[j]);
+    drawTable(id,[['a',a],['b',b],['sum',swapped?sub:add,'dest'],['diff',swapped?add:sub,'dest']]);
+    $('#order').innerHTML='输出顺序 <code>{'+names[0]+'.begin(), '+names[1]+'.begin()}</code>';
+    box.innerHTML='op('+a[i]+', '+b[i]+') → {'+add[i]+', '+sub[i]+'}<br>按输出迭代器的顺序写入<br>'+
+      '<span class="write">① '+names[0]+'['+i+'] = '+add[i]+'<br>② '+names[1]+'['+i+'] = '+sub[i]+'</span>';
+  }
+}
+$('#negative').onchange=()=>{current.single=1;render('single')};
+$('#swap').onchange=()=>render('multi');
+function reset(){
+  $('#negative').checked=$('#swap').checked=false;
+  current.single=current.multi=2;
+  render('single');
+  render('multi');
+}
+$('#reset').onclick=reset;
+reset();
+</script>
+</body>
+</html>

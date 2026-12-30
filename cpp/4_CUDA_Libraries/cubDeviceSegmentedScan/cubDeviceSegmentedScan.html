@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cubDeviceSegmentedScan · 在哪里重新开始？</title>
+<style>
+:root{--ink:#142e44;--dim:#526776;--stroke:#d5e1e6;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:#eff4f6;color:var(--ink);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:940px;margin:auto;padding:22px 18px}
+section{background:white;border:1px solid var(--stroke);border-radius:14px;margin:13px 0;padding:16px 20px}
+h1,h2,p{margin:0}h1{font-size:clamp(24px,4vw,32px);margin:3px 0}h2{font-size:18px}
+a{font-size:14px;color:#205a91;text-underline-offset:3px}
+.bar,.group{display:flex;align-items:center;justify-content:space-between;gap:7px 12px;flex-wrap:wrap}.group{justify-content:flex-start;gap:6px}
+.tag{font:700 13px var(--mono);color:#086957;letter-spacing:.04em}
+small,.note,footer{font-size:14px;color:var(--dim)}.note{margin:4px 0}
+button,select{font:inherit;color:inherit;border:1px solid #afc0cd;background:white;border-radius:7px;padding:6px 11px;cursor:pointer}
+select{font-family:var(--mono);padding:5px}
+button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+button:hover{border-color:var(--ink)}:focus-visible{outline:3px solid #2477b7;outline-offset:3px}
+#math{margin:13px 0 7px;font-family:var(--mono);display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 15px}
+.track{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:5px;text-align:center}
+.g0{--light:#daf4ed;--accent:#006652}.g1{--light:#dceaff;--accent:#204f99}.g2{--light:#f2e6fd;--accent:#713da1}
+#bands div{border-radius:6px;padding:6px 1px;background:var(--accent);color:white;font:600 15px var(--mono)}
+#pick{margin-top:6px}#pick button{font:14px var(--mono);padding:7px 0}
+.pair{margin-top:12px}
+.pair div{border-top:3px solid var(--accent);background:var(--light);border-radius:6px;color:var(--accent);font:17px/1.5 var(--mono);padding:4px 0;cursor:pointer}
+.pair div.sel{color:white;background:var(--ink);border-color:var(--ink)}
+.pair strong,.pair span{display:block}.pair strong{font-size:21px}.pair span:after{content:' ↓';font-size:11px}
+.eq{background:#f0f5f7;border-radius:8px;padding:9px 12px;margin-top:11px;overflow-wrap:anywhere}
+#compare{background:var(--ink);color:white;border-radius:12px;padding:13px 17px}
+footer{margin-top:10px}
+@media(max-width:620px){main{padding:13px 8px}section{padding:12px 10px}.track{gap:3px}#bands div{font-size:11px}.pair div{font-size:15px}.pair strong{font-size:17px}.pair span:after{content:""}button{font-size:13px;padding:7px}#math{font-size:13px}#pick button{font-size:12px}#compare,.eq{font-size:14px;padding:9px}.group{gap:5px}small,.note,footer{font-size:13px}h2{font-size:17px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="bar"><span class="tag">CUDA 04 / cubDeviceSegmentedScan</span><a href="cubDeviceSegmentedScan.cu#L209">打开 main · 209</a></div>
+ <h1>挪动一条边界，哪几项会变？</h1>
+ <p>从原例切到“把 5 改成 6”，看下标 6 还会不会用到上一格的 9。下标从 0 开始。</p>
+</header>
+<section id="offsets">
+ <div class="bar">
+  <div class="group"><button id="original">原例</button><button id="moved">把 5 改成 6</button><button id="whole">整段对照</button></div>
+  <div class="group"><label>分界一 <select id="left"></select></label><label>分界二 <select id="right"></select></label><a href="cubDeviceSegmentedScan.cu#L112">偏移 · 112–114</a></div>
+ </div>
+ <div id="math"><b id="off"></b><span id="begin"></span><span id="end"></span></div>
+ <div class="track" id="bands"></div>
+ <div class="track" id="pick" role="group" aria-label="选择要推导的下标"></div>
+ <p class="note" id="where"></p>
+</section>
+<section id="sum">
+ <div class="bar"><h2>① 排他前缀和 · 先写，再加</h2><div class="group"><a href="cubDeviceSegmentedScan.cu#L64">CPU · 64</a><a href="cubDeviceSegmentedScan.cu#L98">GPU · 98</a></div></div>
+ <p class="note">上排是输入，下排是输出。仅累加同一段中排在当前格之前的值。</p>
+ <div class="track pair" id="sums"></div>
+ <div class="eq" id="sumExplain"></div>
+</section>
+<section id="max">
+ <div class="bar"><h2>② 包含式前缀最大值 · 先比较，再写</h2><div class="group"><a href="cubDeviceSegmentedScan.cu#L83">CPU · 83</a><a href="cubDeviceSegmentedScan.cu#L155">GPU · 155</a></div></div>
+ <p class="note">第二个测试换了一组输入。每格都与本段起点至当前格的最大值对应。</p>
+ <div class="track pair" id="maxes"></div>
+ <div class="eq" id="maxExplain"></div>
+</section>
+<div id="compare" aria-live="polite"></div>
+<footer>页面按两段 CPU 参考代码复算。8 个元素分成三个非空连续段共有 21 种切法，加上整段对照，两项输出均已同 T400 的结果核对。<a href="../../../notes/knowledge.md#cubdevicesegmentedscan-从哪里重新开始">回看笔记</a></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const values=[1,2,3,4,5,6,7,8],peaks=[3,1,4,5,2,9,7,8];
+const seq=a=>'{'+a.join(', ')+'}',range=(a,b)=>'['+a+','+b+')';
+let cuts=[0,3,5,8],index=6;
+function calc(c){
+ const sums=[],maxes=[],parts=[];
+ for(let s=0;s<c.length-1;s++){
+   let total=0,high=-Infinity;
+   for(let i=c[s];i<c[s+1];i++){
+     parts[i]=s;sums[i]=total;total+=values[i];
+     high=Math.max(high,peaks[i]);maxes[i]=high;
+   }
+ }
+ return {sums,maxes,parts};
+}
+function setCuts(a,b){cuts=a?[0,a,b,8]:[0,8];render()}
+function selectIndex(i){index=i;render()}
+function opts(el,start,end,selected){
+ el.replaceChildren();
+ for(let j=start;j<=end;++j)el.add(new Option(String(j),String(j),false,j===selected));
+}
+const keys=values.map((_,i)=>{
+ let b=document.createElement('button');b.textContent='['+i+']';b.onclick=()=>selectIndex(i);$('pick').append(b);return b;
+});
+function render(){
+ const whole=cuts.length===2,a=whole?3:cuts[1],b=whole?5:cuts[2];
+ $('original').setAttribute('aria-pressed',String(!whole&&a===3&&b===5));
+ $('moved').setAttribute('aria-pressed',String(!whole&&a===3&&b===6));
+ $('whole').setAttribute('aria-pressed',String(whole));
+ opts($('left'),1,6,a);opts($('right'),2,7,b);
+ $('left').disabled=whole;$('right').disabled=whole;
+ $('off').textContent='offsets = '+seq(cuts);
+ $('begin').textContent='begin = '+seq(cuts.slice(0,-1));
+ $('end').textContent='end = '+seq(cuts.slice(1));
+ $('bands').innerHTML=cuts.slice(0,-1).map((z,j)=>'<div class="g'+j+'" style="grid-column:span '+(cuts[j+1]-z)+'">'+range(z,cuts[j+1])+'</div>').join('');
+ keys.forEach((el,i)=>el.setAttribute('aria-pressed',String(i===index)));
+ const {sums,maxes,parts}=calc(cuts),s=parts[index],l=cuts[s],r=cuts[s+1];
+ $('where').textContent='点选上方下标。当前 i = '+index+' 属于段 '+s+'，范围 '+range(l,r)+'，共 '+(r-l)+' 项。';
+ function grid(el,input,output){
+   $(el).innerHTML=output.map((v,i)=>'<div data-i="'+i+'" class="g'+parts[i]+(i===index?' sel':'')+'"><span>'+input[i]+'</span><strong>'+v+'</strong></div>').join('');
+ }
+ grid('sums',values,sums);grid('maxes',peaks,maxes);
+ const prior=values.slice(l,index),withCurrent=peaks.slice(l,index+1);
+ $('sumExplain').textContent='out['+index+'] = '+(prior.length?prior.join(' + ')+(prior.length>1?' = '+sums[index]:'')+'。当前的 '+values[index]+' 不计入这一格。':'0。段首前面没有本段元素。');
+ $('maxExplain').textContent='out['+index+'] = '+(withCurrent.length>1?'max('+withCurrent.join(', ')+') = ':'')+maxes[index]+'。'+(index===l?'段首直接取当前值。':'本段起点是下标 '+l+'，包括当前值 '+peaks[index]+'。');
+ const all=calc([0,8]).maxes,changed=all.map((v,i)=>v!==maxes[i]?i:-1).filter(i=>i!==-1);
+ $('compare').textContent=whole?'整段只在下标 0 初始化一次。试试“把 5 改成 6”，对照最末两格。':changed.length?'与整段取前缀最大值相比，下标 '+changed.join('、')+' 的结果不同。每段从自己的起点开始比较。':'这组分界恰好让分段最大值和整段最大值完全一致。改变边界可以观察重置的影响。';
+}
+$('original').onclick=()=>setCuts(3,5);$('moved').onclick=()=>setCuts(3,6);$('whole').onclick=()=>setCuts(0,0);
+$('left').onchange=e=>setCuts(+e.target.value,Math.max(+e.target.value+1,cuts[2]));
+$('right').onchange=e=>setCuts(Math.min(+e.target.value-1,cuts[1]),+e.target.value);
+for(const id of ['sums','maxes'])$(id).onclick=e=>{const el=e.target.closest('[data-i]');if(el)selectIndex(+el.dataset.i)};
+render();
+</script>
+</body>
+</html>

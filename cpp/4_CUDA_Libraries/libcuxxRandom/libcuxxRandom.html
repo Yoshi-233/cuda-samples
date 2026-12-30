@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>libcuxxRandom · 一个线程怎样抽四种样本</title>
+<style>
+:root{--ink:#152f45;--muted:#506778;--edge:#d0dee5;--blue:#225580;--teal:#086556;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:#f1f5f7;color:var(--ink);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1040px;margin:auto;padding:20px}
+h1,h2,p{margin:0}h1{font-size:clamp(23px,3vw,30px);margin:5px 0}h2{font-size:17px}
+.tag{font:700 13px var(--mono);color:var(--teal);letter-spacing:.04em}
+a{color:var(--blue);text-underline-offset:3px}a,small,footer,.hint{font-size:14px}
+small,footer,.hint{color:var(--muted)}code,output{font-family:var(--mono);overflow-wrap:anywhere}
+.row,.group{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap}
+.group{justify-content:start;gap:5px}
+button,select{border:1px solid #b6c8d4;background:#fff;color:var(--ink);font:inherit;border-radius:7px;padding:5px 10px;cursor:pointer}
+button:hover,select:hover{border-color:var(--teal)}:focus-visible{outline:3px solid #d6811b;outline-offset:2px}
+button[aria-pressed=true]{color:white;background:var(--ink);border-color:var(--ink)}
+section,article{background:white;border:1px solid var(--edge);padding:15px 18px;border-radius:14px}
+section{margin:14px 0 12px}label{font-size:14px}
+#tids button{padding:4px 0;width:34px}
+#addr{margin-top:12px;border-left:3px solid var(--blue);padding:8px 12px;background:#eff5fa;border-radius:0 7px 7px 0}
+#formula{font-weight:700;font-size:17px;color:var(--blue)}
+#engines{font-size:14px;color:var(--muted);margin-top:4px}
+#graphs{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0 14px}
+article{min-width:0}
+output{color:var(--teal);font-weight:bold}
+.info{font-size:14px;margin:4px 0;display:flex;gap:6px 14px;flex-wrap:wrap;justify-content:space-between;align-items:center}
+.bins{height:78px;display:flex;align-items:end;gap:2px;background:linear-gradient(#eff4f6 1px,transparent 1px) 0 0/100% 50%;border-bottom:1px solid var(--edge)}
+.bar{flex:1;min-width:0;border-radius:3px 3px 0 0;background:#8baac0}
+.bar.lit{background:var(--teal)}
+.axis{display:flex;justify-content:space-between;font:12px/1.8 var(--mono);color:var(--muted)}
+article:last-child .axis{justify-content:space-around}.readout{color:var(--teal);font-size:14px;margin:3px 0}
+.stats{font-size:14px;color:var(--muted)}#legend{font-size:14px}
+#calls{margin:8px 0 0;font-size:14px}
+summary{cursor:pointer;color:var(--blue);font-weight:600}details p{margin:6px 0}details{margin-bottom:10px}
+@media(max-width:750px){main{padding:12px 10px;max-width:540px}#graphs{grid-template-columns:1fr}section,article{padding:12px}#tids{gap:3px}#tids button{width:29px}}
+@media(max-width:399px){#tids button{width:25px}#formula{font-size:15px}.tag{font-size:12px}.row{gap:6px}button{padding:4px 6px}section,article{padding:10px}}
+</style></head>
+<body><main>
+<header>
+ <div class="row"><span class="tag">04 / libcu++ · T400 实测</span><div class="group" id="blocks"><button data-b="1">1 个块</button><button data-b="64">64 个块</button></div></div>
+ <h1>一个线程怎样抽四种样本？</h1>
+ <div class="row"><p class="hint">换一轮看写入位置，再切换块数。注意哪些值变了，哪些保留了下来。</p><a href="libcuxxRandom.cu#L188">核函数启动</a></div>
+</header>
+<section id="thread">
+ <div class="row">
+   <div class="group"><span>全局线程号</span><div class="group" id="tids" role="group" aria-label="全局线程号"></div></div>
+   <label for="round">循环下标 i　<select id="round"><option>0</option><option>1</option><option>2</option><option>3</option><option>255</option></select></label>
+   <button id="reset">恢复线程 2 的第 0 轮</button>
+ </div>
+ <div id="addr" aria-live="polite"><div class="row"><code id="formula"></code><a href="libcuxxRandom.cu#L95">第 95～111 行</a></div><div id="engines"></div></div>
+ <p id="calls"></p>
+</section>
+<div class="row" id="hist"><h2 id="size"></h2><span id="legend">每张图按自身最高柱缩放，绿色标出所选样本所在区间。</span></div>
+<div id="graphs" aria-live="polite"></div>
+<footer>
+ <details><summary>为什么正态分布有时调用引擎 0 次？</summary>
+ <p>CCCL 3.3.3 的正态分布一次生成成对样本，先返回一个，另一个存在当前线程的分布对象中。第 1 轮和第 3 轮可以直接取出。第 2 轮若重试了几次，引擎调用数还会增加。这里按引擎 operator() 的次数统计。</p>
+ <p>同一线程的前三种分布依次使用同一个 PCG64。伯努利分布单独使用 Philox。图里“调用次数”表示该分布在这一轮向对应引擎取数的次数。</p></details>
+ <details><summary>采样范围和核对方法</summary>
+ <p>默认种子为 0xC0FFEE00。样本取自 T400 上的两个配置，固定每块 256 个线程、每线程 256 轮。图中可查前 8 个线程的 5 轮。柱高使用该配置的全部样本计数。均匀分布分成 24 个等宽区间，正态分布每 0.25 一格并另计两端，泊松分布最后一格合并 15 及以上的计数。</p>
+ <p>原例在 CPU 上打印均值、样本方差和 1 的比例。临时副本增加了直方图和引擎调用计数，计数版与原核函数逐值核对了第一个线程块的全部样本。网页读取实测记录，没有重新生成随机数。</p></details>
+ <a href="libcuxxRandom.cu#L66">sample_kernel</a> · <a href="libcuxxRandom.cu#L117">CPU 统计</a> · <a href="../../../notes/knowledge.md#libcuxxrandom-线程的种子和写入下标">复习笔记</a>
+</footer>
+</main>
+<script>
+const data={"samples":{"0":{"0":[0.48829338,0.530712366,5,0,1,2,6,2],"1":[0.457813025,-0.329236448,2,1,1,0,3,2],"2":[0.0276324023,0.103909411,5,0,1,4,6,2],"3":[0.518665254,-0.979703546,1,0,1,0,2,2],"255":[0.438167065,-1.50270462,5,0,1,0,6,2]},"1":{"0":[0.128406525,1.10631871,4,1,1,2,5,2],"1":[0.630829573,0.73599714,5,0,1,0,6,2],"2":[0.534611702,0.273141861,2,1,1,2,3,2],"3":[0.601401448,1.1153208,2,1,1,0,3,2],"255":[0.452051312,-1.19153941,5,0,1,0,6,2]},"2":{"0":[0.171601847,-1.18020022,4,0,1,2,5,2],"1":[0.491071433,0.463206828,2,0,1,0,3,2],"2":[0.977222741,-0.12670064,6,0,1,6,7,2],"3":[0.957526386,-0.325157017,4,0,1,0,5,2],"255":[0.892234385,0.331834167,4,0,1,0,5,2]},"3":{"0":[0.348917574,-0.986506045,5,0,1,2,6,2],"1":[0.0890804157,-0.823061645,4,1,1,0,5,2],"2":[0.175954595,-0.312644333,4,1,1,2,5,2],"3":[0.976923823,1.62859297,4,0,1,0,5,2],"255":[0.602146864,-0.132348388,3,0,1,0,4,2]},"4":{"0":[0.681566894,-1.31009388,3,1,1,2,4,2],"1":[0.176447511,-0.491022915,2,1,1,0,3,2],"2":[0.769269109,-1.69574094,3,0,1,2,4,2],"3":[0.437237382,-2.02690482,7,0,1,0,8,2],"255":[0.314229935,-0.287574351,5,0,1,0,6,2]},"5":{"0":[0.993496656,-0.0693306625,1,0,1,2,2,2],"1":[0.357866794,-0.0978899226,5,0,1,0,6,2],"2":[0.905361831,-1.27533877,3,0,1,2,4,2],"3":[0.976838648,0.406023324,6,1,1,0,7,2],"255":[0.457504004,-0.382359177,4,0,1,0,5,2]},"6":{"0":[0.762924671,-0.379262656,6,0,1,2,7,2],"1":[0.968983948,0.603108346,3,0,1,0,4,2],"2":[0.511049628,0.342928141,3,0,1,2,4,2],"3":[0.807218194,0.0508013852,6,0,1,0,7,2],"255":[0.970282018,-1.45986271,3,1,1,0,4,2]},"7":{"0":[0.293278188,0.425045878,2,0,1,2,3,2],"1":[0.857095361,0.372607291,3,1,1,0,4,2],"2":[0.173315287,-3.57881689,5,1,1,2,6,2],"3":[0.116447076,1.2621212,3,0,1,0,4,2],"255":[0.00326500135,-0.380543083,4,0,1,0,5,2]}},"stats":{"1":[["0.5019","0.0836"],["-0.0052","1.0047"],["3.9861","3.9992"],["0.2499",""]],"64":[["0.5001","0.0834"],["0.0000","0.9999"],["4.0004","4.0025"],["0.2505",""]]},"hist":{"1":[[2692,2729,2753,2630,2725,2769,2670,2749,2682,2756,2812,2645,2744,2713,2667,2746,2798,2711,2691,2752,2731,2741,2819,2811],[2,3,13,22,48,109,218,421,743,1131,1808,2569,3441,4419,5383,6109,6391,6477,6078,5392,4360,3517,2557,1739,1109,692,384,226,97,45,16,12,3,2],[1220,4865,9801,12655,12828,10163,6837,3829,1977,834,350,121,41,10,4,1],[49158,16378]],"64":[[174525,174944,174966,175065,174770,174279,174302,173974,174985,174926,175219,174633,174978,174330,174101,174687,175145,174291,175461,174645,175485,175045,174852,174696],[133,258,575,1401,3250,6866,13667,25044,44115,72543,112103,163161,222869,285323,342227,388723,414524,414606,388825,344183,285241,221426,162415,112673,72793,44126,25229,13521,6883,3200,1401,607,256,137],[76935,307593,614351,819153,818725,655283,437607,249940,125003,55774,21975,8101,2726,840,226,72],[3143647,1050657]]}};
+const $=id=>document.getElementById(id);
+const titles=['均匀分布 U(0, 1)','正态分布 N(0, 1)','泊松分布 λ = 4','伯努利分布 p = 0.25'];
+const ticks=[['0','0.5','1'],['< −4','0','≥ 4'],['0','5','10','≥ 15'],['0','1']];
+const theory=['0.5 / 0.0833','0 / 1','4 / 4','0.25'];
+const format=x=>x.toLocaleString('en-US');
+const hex=x=>'0x'+x.toString(16).toUpperCase();
+const interval=(n,idx)=>{
+ if(n===0) return '['+idx+'/24, '+(idx+1)+'/24)';
+ if(n===1) return idx===0?'< −4':idx===33?'≥ 4':'['+((idx-1)/4-4)+', '+(idx/4-4)+')';
+ return n===2 && idx===15?'≥ 15':'取值 '+idx;
+};
+const bin=(n,v)=>[Math.floor(24*v),Math.max(0,Math.min(33,Math.floor((v+4)*4)+1)),Math.min(v,15),v][n];
+let blocks=64,tid=2;
+function render(){
+ const i=+$('round').value,threads=blocks*256,idx=threads*i+tid,N=threads*256;
+ const v=data.samples[tid][i], seed=0xC0FFEE00+tid;
+ document.querySelectorAll('#blocks button').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.b===blocks)));
+ document.querySelectorAll('#tids button').forEach((b,t)=>b.setAttribute('aria-pressed',String(t===tid)));
+ $('formula').textContent='idx = '+i+' × '+threads+' + '+tid+' = '+idx;
+ $('engines').textContent='PCG64 种子 '+hex(seed)+'　·　Philox 种子 '+hex(seed+17)+'　·　同一轮中四个数组都写下标 '+idx;
+ $('calls').textContent=v[5]===0?'本轮正态样本来自上轮缓存，normal_dist 没有调用 PCG64。':'本轮正态分布调用 PCG64 共 '+v[5]+' 次，生成两个正态样本。当前返回一个，下轮使用另一个。';
+ $('size').textContent='每种分布 '+format(N)+' 个样本';
+ $('graphs').innerHTML=titles.map((title,k)=>{
+  const stats=data.stats[blocks][k], hist=data.hist[blocks][k],max=Math.max(...hist),selected=bin(k,v[k]);
+  const result=k<2?v[k].toFixed(6):String(v[k]);
+  const bars=hist.map((count,j)=>'<div class="bar'+(j===selected?' lit':'')+'" title="'+interval(k,j)+' · '+format(count)+' 个" style="height:'+100*count/max+'%"></div>').join('');
+  const stat=k===3?'1 的比例 '+stats[0]:'均值 / 样本方差 '+stats[0]+' / '+stats[1];
+  return '<article><div class="row"><h2>'+title+'</h2><output>'+result+'</output></div>'+
+    '<div class="info"><code>'+['uniform','normal','poisson','bernoulli'][k]+'_out['+idx+']</code><span>'+(k===3?'Philox':'PCG64')+' 调用 '+v[4+k]+' 次</span></div>'+
+    '<div class="bins" aria-hidden="true">'+bars+'</div><div class="axis">'+ticks[k].map(x=>'<span>'+x+'</span>').join('')+'</div>'+
+    '<div class="readout">'+interval(k,selected)+'　'+format(hist[selected])+' 个，占 '+(100*hist[selected]/N).toFixed(3)+'%</div>'+
+    '<div class="stats">'+stat+'　理论值 '+theory[k]+'</div></article>';
+ }).join('');
+}
+for(let t=0;t<8;t++){
+ const b=document.createElement('button');b.textContent=t;b.onclick=()=>{tid=t;render()};$('tids').appendChild(b);
+}
+document.querySelectorAll('#blocks button').forEach(b=>b.onclick=()=>{blocks=+b.dataset.b;render()});
+$('round').onchange=render;
+$('reset').onclick=()=>{tid=2;$('round').value='0';render()};
+render();
+</script>
+</body>
+</html>

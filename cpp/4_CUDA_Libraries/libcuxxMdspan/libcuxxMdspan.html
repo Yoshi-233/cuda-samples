@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>libcuxxMdspan · 一个元素，两种转置</title>
+<style>
+:root{--ink:#162f44;--dim:#4e6275;--border:#cfdee4;--navy:#204f7d;--teal:#086653;--amber:#8e5605;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:#f1f5f7;color:var(--ink);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1060px;margin:auto;padding:22px 20px}
+section,.pair{background:white;border:1px solid var(--border);border-radius:14px;padding:15px 20px}
+h1,h2,p,figure,ol{margin:0}h1{font-size:clamp(23px,3.6vw,31px);margin:2px 0}h2{font-size:18px;line-height:1.35}
+a{color:var(--navy);text-underline-offset:3px}
+a,footer,.hint,small{font-size:14px}footer,.hint,small{color:var(--dim)}
+code,.tag,#focus,.axis,.cell{font-family:var(--mono);font-variant-numeric:tabular-nums}
+code{overflow-wrap:anywhere}.tag{color:var(--teal);font-weight:700;letter-spacing:.04em;font-size:13px}
+.row,nav{display:flex;gap:6px 12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+button{border-radius:7px;border:1px solid #b6c9d1;padding:5px 12px;cursor:pointer;font:inherit;background:#fff;color:inherit}
+button:hover:enabled{border-color:var(--navy);background:#e0ebf8}
+button:focus-visible{outline:3px solid #e2852b;outline-offset:1px}
+nav{margin:13px 0;gap:6px;justify-content:start}
+nav button{font-size:14px;padding:8px 14px;font-weight:600}
+nav button[aria-pressed=true],nav button[aria-pressed=true]:hover{color:white;background:var(--ink)}
+nav span{margin:0 5px;color:var(--dim);font-size:13px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:32px;position:relative}
+figure{min-width:0}figcaption{margin-bottom:8px}
+.board{display:grid;gap:4px;font-size:15px}
+.axis,.cell{text-align:center;display:grid;place-items:center;min-width:0;min-height:28px}
+.axis{color:var(--dim);font-size:12px}
+.cell{border:1px solid #e5eef2;background:#edf3f6;border-radius:5px;padding:4px 0;line-height:1.25}
+.cell.peer{border:1px dashed #b47917;background:#fff1d6;color:var(--amber);font-weight:700}
+.cell.selected,.cell.selected:enabled:hover{background:var(--navy);border-color:var(--navy);font-weight:700;color:white}
+#right .selected,#right .selected:enabled:hover{background:var(--teal);border-color:var(--teal)}
+.cell:disabled{color:#8897a2;background:#f7f9fa;border-color:transparent;cursor:default}
+#right.roi{grid-template-rows:28px repeat(4,60px);gap:6px;max-width:355px;margin:0 auto}
+.caption{font-size:14px;line-height:1.5;margin:9px 0 0;color:var(--dim)}
+.ink{color:var(--navy)}.green{color:var(--teal)}
+#focus{display:block;font-size:clamp(15px,2.15vw,19px);font-weight:bold}
+section{margin:12px 0}
+ol{padding-left:23px;margin-top:7px}li{padding:2px 0 2px 4px}li::marker{font-weight:bold;color:var(--teal)}
+#extra{padding:8px 12px;background:#f0f6fa;border-radius:6px;margin-top:8px;color:var(--navy)}
+#extra.swap{background:#fff5e0;color:#73440a}
+footer{padding:0 1px}details{margin:10px 0}
+summary{cursor:pointer;font-weight:bold}details p{margin-top:5px}
+@media(max-width:840px){.pair{gap:15px}.cell{font-size:13px}.board{gap:3px}.pair,section{padding:14px}.axis{font-size:11px}nav button{padding:6px 9px}main{padding:16px 12px}}
+@media(max-width:690px){.pair{grid-template-columns:1fr;gap:16px}main{max-width:500px;padding:12px 8px}.cell{font-size:14px;min-height:31px}section,.pair{padding:12px}nav{display:grid;grid-template-columns:repeat(2,1fr)}nav span{display:none}nav button{padding:7px 3px}#right.roi{grid-template-rows:28px repeat(4,46px)}}
+@media(max-width:370px){.cell{font-size:12px}.board{gap:2px}.axis{font-size:10px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="row"><span class="tag">04 / libcu++ · mdspan</span><div class="row"><button id="cross">跨 warp 看 [2][5]</button><button id="reset">回到 [2][3]</button></div></div>
+  <h1>转置之后，数据还在原来的地址吗？</h1>
+  <p class="hint">点矩阵中的数字追踪一个元素。矩阵用 [行][列]，线程用 (x, y)，下标都从 0 开始。</p>
+</header>
+<nav aria-label="切换步骤和对照实验">
+  <button id="scale">① 原地缩放</button>
+  <button id="transpose">② 共享内存转置</button>
+  <span>对照实验</span>
+  <button id="view">只交换步长</button>
+  <button id="roi">裁剪 4 × 4 区域</button>
+</nav>
+<div class="pair">
+  <figure>
+    <figcaption><h2 class="ink" id="leftTitle"></h2><small id="leftShape"></small></figcaption>
+    <div id="left" class="board" role="group" aria-labelledby="leftTitle"></div>
+    <p id="leftAddr" class="caption"></p>
+  </figure>
+  <figure>
+    <figcaption><h2 class="green" id="rightTitle"></h2><small id="rightShape"></small></figcaption>
+    <div id="right" class="board" role="group" aria-labelledby="rightTitle"></div>
+    <p id="rightAddr" class="caption"></p>
+  </figure>
+</div>
+<section aria-live="polite" aria-atomic="true">
+  <div class="row"><strong id="focus"></strong><a id="source"></a></div>
+  <ol id="steps"></ol>
+  <p id="extra"></p>
+</section>
+<footer>
+  <details>
+    <summary>哪些操作改变了显存？</summary>
+    <p>左、右分别是输入和结果。原地缩放会改写 d_in，共享内存转置会写另一块 d_out。后两个对照实验只创建视图，沿用已经缩放的 d_in。图中存储位置按 float 编号，每个 float 占 4 字节。</p>
+    <p>图中的数值由源码公式推算，并用 T400 上的临时程序核对。原例只包含前两个步骤。步长交换和裁剪均为独立的对照实验。</p>
+  </details>
+  <a href="libcuxxMdspan.cu#L188">main</a> · <a href="libcuxxMdspan.cu#L166">DLTensor 描述</a> · <a href="libcuxxMdspan.cu#L288">导出 DLPack</a> · <a href="../../../notes/knowledge.md#libcuxxmdspan-从一维显存到二维视图">复习笔记</a>
+</footer>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const modes = ['scale','transpose','view','roi'];
+let mode = 'transpose', selected = 19;
+const inside = (r,c) => r>=1 && r<=4 && c>=1 && c<=4;
+const scaled = (r,c) => (r*8+c)*(r+1);
+const rc = (r,c) => '['+r+']['+c+']';
+const thread = i => '块内线程 '+i+'（warp '+Math.floor(i/32)+'，lane '+(i%32)+'）';
+const xy = (r,c) => '('+c+', '+r+')';
+function updateBoard(side){
+  const output = side==='right', cropped = mode==='roi', n=output && cropped ? 4:8;
+  const board = $(side);
+  board.classList.toggle('roi',n===4);
+  board.style.gridTemplateColumns='1.45em repeat('+n+',minmax(0,1fr))';
+  if(board.dataset.size!==String(n)){
+    const axis = s => '<span class="axis" aria-hidden="true">'+s+'</span>';
+    let html=axis('r/c');
+    for(let j=0;j<n;j++)html+=axis(j);
+    for(let i=0;i<n;i++){
+      html+=axis(i);
+      for(let j=0;j<n;j++) html+='<button class="cell" type="button"></button>';
+    }
+    board.innerHTML=html;
+    board.dataset.size=String(n);
+  }
+  board.querySelectorAll('button').forEach((btn,k)=>{
+    const a=Math.floor(k/n),b=k%n;
+    let r=a,c=b;
+    if(output && cropped){ r=a+1; c=b+1; }
+    if(output && (mode==='transpose'||mode==='view')){ r=b; c=a; }
+    const i=r*8+c, val=mode==='scale' && !output?i:scaled(r,c);
+    btn.textContent=val;
+    btn.disabled=cropped&&!inside(r,c);
+    btn.dataset.input=String(i);
+    btn.classList.toggle('selected',i===selected);
+    btn.classList.toggle('peer',mode==='transpose' && 8*c+r===selected && i!==selected);
+    btn.setAttribute('aria-pressed',String(i===selected));
+    btn.setAttribute('aria-label',(output?'结果':'输入')+'行 '+a+' 列 '+b+' 值 '+val);
+  });
+}
+function render(){
+  if(mode==='roi' && !inside(Math.floor(selected/8),selected%8))selected=19;
+  for(const name of modes) $(name).setAttribute('aria-pressed',String(mode===name));
+  const i=selected,r=Math.floor(i/8),c=i%8,j=c*8+r,v=scaled(r,c),peer=scaled(c,r);
+  const orig=rc(r,c), dest=rc(c,r), stride='shape {8, 8}　strides {8, 1}';
+  const scale=mode==='scale';
+  $('leftTitle').textContent=scale?'缩放前的 d_in':'缩放后的 d_in';
+  $('leftShape').textContent=stride;
+  $('leftAddr').textContent=orig+' → d_in['+i+']，距起点 '+(i*4)+' 字节';
+  $('rightShape').textContent=stride;
+  $('extra').classList.toggle('swap',mode==='transpose' && i!==j);
+  let steps,source,line,explanation;
+  if(scale){
+    $('rightTitle').textContent='缩放后的 d_in';
+    $('rightAddr').textContent=orig+' → d_in['+i+']，原地址写回';
+    $('focus').textContent='d_in['+i+']　'+i+' × '+(r+1)+' = '+v;
+    steps=['线程 '+i+' 的 (x, y) = '+xy(r,c)+'，对应矩阵的 '+orig+'。',
+           '元素下标 r × 8 + c = '+r+' × 8 + '+c+' = '+i+'，读取初值 '+i+'。',
+           '本行乘数为 r + 1 = '+(r+1)+'。tensor('+r+', '+c+') 原地写回 '+v+'。'];
+    explanation='第 218 行创建的 in_md 与第 255 行的 in_md_const 都指向 d_in。只读视图也能看到新值。';
+    line=83;source='缩放核函数 83～94 行';
+  } else if(mode==='transpose'){
+    $('rightTitle').textContent='转置后的 d_out';
+    $('rightAddr').textContent=dest+' → d_out['+j+']，距起点 '+(4*j)+' 字节';
+    $('focus').textContent='d_in['+i+'] → smem'+orig+' → d_out['+j+']';
+    steps=[thread(i)+xy(r,c)+' 把 '+v+' 从 d_in['+i+'] 写入 smem('+r+', '+c+')。',
+           '整个块的 64 个线程在 __syncthreads() 汇合，全部写完才能继续读。',
+           thread(j)+xy(c,r)+' 的 tr = '+c+'、tc = '+r+'。它读取 smem(tc, tr) = smem('+r+', '+c+')，把 '+v+' 写进 out('+c+', '+r+')。'];
+    explanation=i===j?'选中了对角线元素。这里同一个线程写入和读取同一格，仍须参与全块同步。':
+      '黄色虚线标出另一条路径。线程 '+j+' 放入的 '+peer+' 由线程 '+i+' 读走，写进 d_out['+i+']。';
+    line=101;source='转置核函数 101～133 行';
+  } else if(mode==='view'){
+    $('rightTitle').textContent='d_in 的转置视图';
+    $('rightShape').textContent='shape {8, 8}　strides {1, 8}';
+    $('rightAddr').textContent=dest+' → d_in['+i+']，距起点 '+(4*i)+' 字节';
+    $('focus').textContent='两种坐标，共用 d_in['+i+']';
+    steps=['原视图 '+orig+' 的偏移为 '+r+' × 8 + '+c+' × 1 = '+i+'。',
+           '交换两个步长后，'+dest+' 的偏移为 '+c+' × 1 + '+r+' × 8 = '+i+'。',
+           '两个坐标都从 d_in['+i+'] 读到 '+v+'。创建视图时没有搬动矩阵元素。'];
+    explanation='对照实验。原例在 d_out['+j+'] 存了一个值为 '+v+' 的元素。这里仍读 d_in，可以省去转置写回，前提是下游能按新步长读取。';
+    line=172;source='原例行优先步长 172 行';
+  } else {
+    const a=r-1,b=c-1;
+    $('rightTitle').textContent='左上角位于 [1][1] 的区域';
+    $('rightShape').textContent='shape {4, 4}　strides {8, 1}';
+    $('rightAddr').textContent=rc(a,b)+' → d_in['+i+']，距原图起点 '+(4*i)+' 字节';
+    $('focus').textContent='原图 '+orig+' → 区域 '+rc(a,b);
+    steps=['区域起点为 d_in[9]。byte_offset = (1 × 8 + 1) × 4 = 36 字节。',
+           '区域内的偏移为 '+a+' × 8 + '+b+' = '+(i-9)+' 个 float，跨行仍然走 8 个 float。',
+           '合计 36 + '+(i-9)+' × 4 = '+(4*i)+' 字节，所以这里读到 d_in['+i+'] 的 '+v+'。'];
+    explanation='对照实验。浅灰色元素在区域之外。区域每行只有 4 个有效像素，但相邻行首之间仍相隔 32 字节。';
+    line=166;source='原例的 DLTensor 166～186 行';
+  }
+  $('source').href='libcuxxMdspan.cu#L'+line;
+  $('source').textContent=source;
+  $('steps').innerHTML=steps.map(s=>'<li>'+s+'</li>').join('');
+  $('extra').textContent=explanation;
+  updateBoard('left');updateBoard('right');
+}
+for(const id of ['left','right']) $(id).addEventListener('click',ev=>{
+  const btn=ev.target.closest('button[data-input]');
+  if(!btn||btn.disabled)return;
+  selected=Number(btn.dataset.input);
+  render();
+});
+function fromHash(){
+  const id=location.hash.slice(1);
+  mode=modes.includes(id)?id:'transpose';
+  render();
+}
+for(const id of modes) $(id).onclick=()=>{
+  mode=id;history.replaceState(null,'','#'+id);render();
+};
+$('cross').onclick=()=>{selected=21;$('transpose').click()};
+$('reset').onclick=()=>{selected=19;render()};
+window.addEventListener('hashchange',fromHash);
+fromHash();
+</script>
+</body>
+</html>

@@ -1901,6 +1901,50 @@ n = 4 时 x 转成 1，点积为 0。n = 12 时 x 转成 1 + 2⁻¹⁰，点积�
 
 </details>
 
+## 下标 6 还能看到前面的 9 吗
+
+在[分段图](../cpp/4_CUDA_Libraries/cubDeviceSegmentedScan/cubDeviceSegmentedScan.html#offsets)中固定下标 6，把偏移表 `{0,3,5,8}` 改成 `{0,3,6,8}`。两种运算各自的输出怎样变化？为什么只看原例的最大值结果，很难判断分段有没有生效？
+
+<details>
+<summary>核对段首和当前元素</summary>
+
+下标 6 原来是第三段的第二个元素，后来变成段首。排他求和从 6 变为 0。包含式最大值由 `max(9,7) = 9` 变为 7，因为下标 5 的 9 已在上一段。原例的 5 和 9 都是新的全局最大值，重置后恰好得到相同的前缀最大值。[实测和推导](knowledge.md#cubdevicesegmentedscan-从哪里重新开始)
+
+</details>
+
+## 下标 2 的 18 会写到哪里
+
+[第二个测试](../cpp/4_CUDA_Libraries/cubDeviceTransform/cubDeviceTransform.cu#L118)对 `(10, 8)` 返回 `{18, 2}`。只将输出改为 `cuda::std::tuple{diff.begin(), sum.begin()}`，`sum[2]` 和 `diff[2]` 各是多少？如果想恢复原来的结果，同时保留这个新输出顺序，该改哪里？
+
+<details>
+<summary>按返回值的位置核对</summary>
+
+第一个值 18 进 `diff[2]`，第二个值 2 进 `sum[2]`。保留交换后的输出顺序时，可以让 op 返回 `{x - y, x + y}`。两个输出都是 int，编译器无法从变量名推断哪一路应该接收和。[动手交换](../cpp/4_CUDA_Libraries/cubDeviceTransform/cubDeviceTransform.html#multi) · [推导与实测](knowledge.md#cubdevicetransform-同一位置的输入和输出)
+
+</details>
+
+## 两次读到 57 地址也相同吗
+
+在[转置图](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.html#transpose)中选中输入 `[2][3]`。右边的 `[3][2]` 显示 57。切到[只交换步长](../cpp/4_CUDA_Libraries/libcuxxMdspan/libcuxxMdspan.html#view)仍然显示 57，两次分别读哪块显存的哪个下标？为什么只看 19 和 26 两个线程，很容易低估块内同步的作用？
+
+<details>
+<summary>核对起始指针、步长与线程所属的 warp</summary>
+
+原例先把 57 写到 `d_out[26]`，步长为 {8,1}。对照视图以 {1,8} 读 `d_in[19]`，原元素没有搬动。线程 19、26 都在 warp 0。再选 `[2][5]`，线程 21 属于 warp 0，线程 42 属于 warp 1。线程 42 需要读线程 21 放入共享内存的 63，所以要让全块先完成写入。[推导与实测](knowledge.md#libcuxxmdspan-从一维显存到二维视图)
+
+</details>
+
+## 线程 2 的第二轮会写到哪里
+
+在[采样图](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.html#thread)选线程 2 和 `i = 1`，把块数从 64 切换到 1。比较四个样本值、四个数组中的写入下标和全体样本的统计值。为什么这一轮正态分布调用 PCG64 的次数为 0？
+
+<details>
+<summary>核对三个互相独立的概念</summary>
+
+线程 2 的种子和抽样调用顺序保持不变，四个值仍为 `0.491071、0.463207、2、0`。每轮的写入跨度由 16,384 变为 256，故写入下标由 16,386 变为 258。参与统计的线程数也变了，整体均值和方差可以变化。该版本的正态分布在上一轮缓存了第二个样本，所以这次可以直接返回。[线程、引擎和步长](knowledge.md#libcuxxrandom-线程的种子和写入下标)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
