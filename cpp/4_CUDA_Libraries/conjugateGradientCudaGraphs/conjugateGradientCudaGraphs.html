@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>从一行 CSR 到第一次迭代 · 共轭梯度 / CUDA 04</title>
+<title>共轭梯度 · 从一行 CSR 到图回放 / CUDA 04</title>
 <style>
 :root{--ink:#172d39;--paper:#f3f6f7;--dim:#4d6470;--line:#d5e0e4;--sea:#00675e;--mint:#d9f5ea;--navy:#10323b;--amber:#ffe0ad;--warm:#733c02;--mono:ui-monospace,Consolas,'Liberation Mono',monospace}
 *{box-sizing:border-box}
@@ -63,12 +63,44 @@ section{padding:clamp(12px,2vw,22px);background:white;border-radius:15px;border:
 @media(max-width:790px){.grid{grid-template-columns:1fr}#tabs{grid-template-columns:repeat(4,minmax(0,1fr))}.state{grid-template-columns:repeat(2,minmax(0,1fr))}#matrix button{font-size:14px}.settings .picks:first-child{width:100%}header .sub{font-size:14px}#slots button{font-size:15px}}
 @media(max-width:470px){main{padding-top:15px}.links{gap:11px}.settings button{font-size:13px;padding:7px 9px}.settings .picks{gap:4px}#matrix button{font-size:11px;min-height:36px}#matrix{gap:3px}#slots button{font-size:12px}.cells>*{font-size:12px}.panel .refs{font-size:12px}#tabs button{font-size:12px}#tabs{gap:4px}.state div{padding:9px}.trace .mono{font-size:13px}.cells small{font-size:10px}#range{font-size:13px}}
 @media(max-width:345px){#matrix button{font-size:10px}.state b{font-size:13px}.cells{gap:2px}#slots button{font-size:11px}}
+#replay,#nodes{scroll-margin-top:12px}
+#replay>.sub,#nodes>.sub,#modeKeys>.sub{margin-top:8px}
+.filterLine,#modeKeys{margin:17px 0 12px}
+#replay button,#nodes button{font-size:14px;line-height:1.45}
+#timeline{display:flex;flex-wrap:wrap;gap:6px;margin:13px 0}
+#timeline button{flex:1 0 68px;padding:8px 5px}
+#timeline button small,#modeButtons button small{display:block;color:inherit;opacity:.89;font-size:12px}
+#timeline .setup:not([aria-pressed=true]){color:var(--warm);background:#fff6e6;border-color:#e7c695}
+#action,#nodeOp{font-size:19px;margin:10px 0 4px}
+#reason,#nodeInfo{color:#d9eced;font-size:14px}
+#replay .tight{margin-top:14px;gap:14px}
+.work{margin-top:6px;border-top:2px solid #b6d5cc;padding:11px 13px;background:#f4f9f7;border-radius:4px;font-size:14px;overflow-wrap:anywhere}
+.work code{display:block;line-height:1.8}
+.work strong{color:var(--sea)}
+#legend2{margin:14px 0 10px;gap:8px}
+#legend2 span{border:1px solid transparent;border-radius:6px;padding:2px 7px}
+#chain{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin:0 0 14px}
+#chain button{padding:9px 0;min-width:0;display:flex;justify-content:center;align-items:center;gap:7px;line-height:1.2}
+#chain button b{font:600 13px var(--mono)}
+#chain .kernel,#legend2 span:first-child{background:#e2f4ec;color:#025b52}
+#chain .fill,#legend2 span:nth-child(2){background:#fff0d6;color:#764300}
+#chain .copy,#legend2 span:nth-child(3){background:#e1ecfd;color:#224a82}
+#chain .alloc,#legend2 span:nth-child(4){background:#eee9fd;color:#58378c}
+#chain button[aria-pressed=true]{border:1px solid #143944;box-shadow:inset 0 0 0 1px #143944}
+#chain button.chosen{background:var(--navy);color:white}
+#chain button:enabled:hover{border-color:var(--sea)}
+#modeButtons{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin:10px 0}
+#modeButtons button{font-family:var(--mono);padding:8px 3px;min-width:0}
+#modeButtons button small{font-family:system-ui,sans-serif}
+#modeHint{font-size:14px;margin:0}
+@media(max-width:790px){#chain button{flex-direction:column;font-size:13px}#modeButtons{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){#replay button,#nodes button{padding:7px 8px;font-size:13px}#chain{gap:4px}#chain button{font-size:12px;padding:7px 0}#chain button b{font-size:11px}#timeline button{flex-basis:53px}#nodeNum{letter-spacing:.03em}#modeButtons button{overflow-wrap:anywhere}#legend2{gap:5px}.work code{font-size:13px}.filterLine .picks{gap:5px}#nodeOp,#action{font-size:17px}}
 </style>
 </head>
 <body>
 <main>
 <header>
- <div class="bar"><span class="tag">CUDA 04　/　CG　01</span><nav class="links"><a href="conjugateGradientCudaGraphs.cu#L136">main · 136</a><a href="../../../notes/knowledge.md#共轭梯度的第一轮">学习笔记</a><a href="#iteration">跳到首轮 ↓</a></nav></div>
+ <div class="bar"><span class="tag">CUDA 04　/　CG　01–02</span><nav class="links"><a href="conjugateGradientCudaGraphs.cu#L136">main · 136</a><a href="../../../notes/knowledge.md#共轭梯度的第一轮">学习笔记</a><a href="#iteration">首轮 ↓</a><a href="#replay">图回放 ↓</a><a href="#nodes">21 个节点 ↓</a></nav></div>
  <h1>从一行 CSR 到第一次迭代</h1>
  <p class="sub">求解 <code>Ax = b</code>。先选一行，看矩阵怎样找到向量的分量，再跟着同一个下标走完第一次更新。</p>
 </header>
@@ -112,7 +144,42 @@ section{padding:clamp(12px,2vw,22px);background:white;border-radius:15px;border:
  <div id="scalars" class="state" aria-label="设备上的标量"></div>
  <div class="bar bottom"><span class="sub" id="norm"></span><div class="picks"><button id="prev">← 上一步</button><button id="next" class="primary">下一步 →</button></div></div>
 </section>
-<footer>数据来自两次独立实验。小矩阵按精确分数推算并用 GPU 对照。原例读取 T400 上一次运行的 FP32 记录，页面离线回放。库内部线程如何分工由具体实现决定。<a href="../../../notes/questions.md#为什么步长必须看全部行">做一次自测</a></footer>
+<section id="replay" aria-labelledby="replayTitle">
+ <div class="bar"><h2 id="replayTitle">03　捕获了，数据就变了吗？</h2>
+  <div class="picks"><button id="sampleLarge" aria-pressed="true">原例 · 8 轮</button><button id="sampleSmall" aria-pressed="false">4 行 · 2 轮</button></div>
+ </div>
+ <p class="sub">第 2 讲单独跟踪下标 2。切换捕获、实例化和启动，观察哪些操作真正更新了显存。两组均为 T400 的 FP32 记录。</p>
+ <div class="bar filterLine"><div class="picks"><button id="byGraph" aria-pressed="true">WITH_GRAPH = 1</button><button id="byHand" aria-pressed="false">#else 逐项提交</button></div><div class="picks"><button id="backTime">← 上一步</button><button id="nextTime" class="primary">下一步 →</button></div></div>
+ <div id="timeline" aria-label="迭代阶段"></div>
+ <div class="panel" aria-live="polite">
+  <div class="bar"><span id="who" class="tag"></span><div class="refs" id="site"></div></div>
+  <h3 id="action"></h3><p id="reason"></p>
+ </div>
+ <div class="state" id="vector2"></div>
+ <div class="grid tight">
+  <div><h3>这轮怎样更新方向？</h3><div class="work" id="direction"></div></div>
+  <div><h3>CPU 应该再提交一轮吗？</h3><div class="work" id="condition"></div></div>
+ </div>
+ <div class="bar bottom"><a href="#nodes">往下看实际捕获的节点 ↓</a><span class="sub" id="verifyText"></span></div>
+</section>
+<section id="nodes" aria-labelledby="nodeTitle">
+ <div class="bar"><h2 id="nodeTitle">04　把 21 个图节点对回源码</h2><a class="sub" href="../../../notes/knowledge.md#图里哪些值会随回放变化">第二讲笔记</a></div>
+ <p class="sub">单独查看开图时的实测结构。21 个节点按依赖顺序编号，20 条边连成一条链。点一个节点，可查看对应的库调用和普通路径。</p>
+ <div id="legend2" class="links"><span>13 个核函数</span><span>2 次清零</span><span>2 次复制</span><span>2 对分配与释放</span></div>
+ <div id="chain" aria-label="实际图节点"></div>
+ <div class="panel" aria-live="polite">
+  <div class="bar"><span class="tag" id="nodeNum"></span><div id="sourcePair" class="refs"></div></div>
+  <h3 id="nodeOp"></h3><p id="nodeInfo"></p>
+ </div>
+ <div id="modeKeys">
+  <h3>这几个标量在哪儿？</h3>
+  <p class="sub">点选标量，定位使用它的节点。下面的模式切换只在 CPU 捕获时配置库句柄，每次切换新增 0 个节点。</p>
+  <div id="modeButtons"></div>
+  <div class="trace" id="modeHint" aria-live="polite"></div>
+ </div>
+ <div class="bar bottom"><a href="#replay">回看每轮数据 ↑</a><a href="../../../notes/questions.md#录制后改系数会怎样">自测 · 改系数会怎样</a></div>
+</section>
+<footer>首轮与回放数据分别采集。首轮的小矩阵按精确分数推算并用 GPU 对照。第 2 讲展示原规模和四行临时副本实测，节点数量与拆分仅代表本次 CUDA 12.1.1 的记录。原例读取 T400 上一次运行的 FP32 记录，页面离线回放。库内部线程如何分工由具体实现决定。<a href="../../../notes/questions.md#为什么步长必须看全部行">做一次自测</a></footer>
 </main>
 <script>
 'use strict';
@@ -195,6 +262,113 @@ $('gpu').onclick=()=>{d=gpu;select(row,col)};$('toy').onclick=()=>{d=toy;select(
 document.querySelectorAll('[data-row]').forEach(b=>b.onclick=()=>select(Number(b.dataset.row)));
 $('prev').onclick=()=>move(step-1);$('next').onclick=()=>move(step+1);
 render();
+</script>
+<script>
+// 第 2 讲只存下标 2 和各轮标量。显示的是独立临时副本在同步完成后的实测记录。
+(()=>{
+const records=[[{"old":1048576.0,"rho":1980.144775,"dot":12058323.0,"step":0.08695869148,"p":1.0,"q":11.9076395,"x":0.08695869148,"r":-0.03547275066},{"old":1980.144775,"rho":10.53143787,"coef":0.001888413215,"dot":21405.31641,"step":0.0925071463,"p":-0.03358433768,"q":-0.3942298591,"x":0.08385190368,"r":0.0009963285411},{"old":10.53143787,"rho":0.07237283885,"coef":0.005318519194,"dot":111.4450302,"step":0.09449894726,"p":0.0008177096024,"q":0.008452971466,"x":0.08392917365,"r":0.0001975316409},{"old":0.07237283885,"rho":0.0005325196544,"coef":0.00687207561,"dot":0.7594486475,"step":0.09529655427,"p":0.0002031510085,"q":0.002373614581,"x":0.08394853026,"r":-2.866565046e-05},{"old":0.0005325196544,"rho":3.972605555e-06,"coef":0.007358004339,"dot":0.005619877018,"step":0.09475646168,"p":-2.7170865e-05,"q":-0.0003059190349,"x":0.08394595236,"r":3.221548468e-07},{"old":3.972605555e-06,"rho":3.408426608e-08,"coef":0.007460016757,"dot":4.165274368e-05,"step":0.09537440538,"p":1.194597417e-07,"q":1.859946451e-06,"x":0.08394596726,"r":1.447635611e-07},{"old":3.408426608e-08,"rho":2.867530935e-10,"coef":0.008579825982,"dot":3.568296734e-07,"step":0.09551970661,"p":1.457885048e-07,"q":1.600232281e-06,"x":0.08394598216,"r":-8.090156989e-09},{"old":2.867530935e-10,"rho":2.560367283e-12,"coef":0.008413063362,"dot":3.008797655e-09,"step":0.09530487657,"p":-6.863629221e-09,"q":-8.712623156e-08,"x":0.08394598216,"r":2.133977578e-10}],[{"old":4.0,"rho":0.007561436854,"dot":46.0,"step":0.08695652336,"p":1.0,"q":12.0,"x":0.08695652336,"r":-0.04347828031},{"old":0.007561436854,"rho":1.30024044e-16,"coef":0.001890359214,"dot":0.07166926563,"step":0.1055045947,"p":-0.04158792272,"q":-0.412098527,"x":0.08256880939,"r":7.774779043e-09}]];
+let sample=0,byGraph=true,when=3;
+const shown=v=>v===0?'0':Number(v.toPrecision(8)).toString();
+const src=(n,title='')=>'<a href="conjugateGradientCudaGraphs.cu#L'+n+'">'+title+'L'+n+'</a>';
+const dot=values=>values.map(n=>src(n)).join('');
+const bound=()=>records[sample].length+(byGraph?1:-1);
+function renderTimeline(){
+ const list=records[sample],latest=bound();
+ when=Math.max(0,Math.min(latest,when));
+ mark($('sampleLarge'),!sample);mark($('sampleSmall'),!!sample);
+ mark($('byGraph'),byGraph);mark($('byHand'),!byGraph);
+ $('backTime').disabled=when===0;$('nextTime').disabled=when===latest;
+ const setup=byGraph&&when>0&&when<3;
+ const idx=byGraph?Math.max(0,when-2):when;
+ const curr=list[idx],prev=list[idx-1];
+ const k=idx+1;
+ const items=byGraph?[['首轮','stream1'],['捕获','initGraph'],['实例化','graphExec']]:[['首轮','stream1']];
+ list.slice(1).forEach((_,i)=>items.push(['第 '+(i+2)+' 轮',byGraph?'回放 '+(i+1):'逐项提交']));
+ const timeline=$('timeline');timeline.replaceChildren();
+ items.forEach(([big,little],i)=>{
+  button(timeline,big+'<small>'+little+'</small>',()=>{when=i;renderTimeline();$('timeline').children[i].focus({preventScroll:true})},i===when,byGraph&&i>0&&i<3?'setup':'');
+ });
+ let data;
+ if(when===0){
+  data=['stream1',[319,357,358],'第 1 轮单独执行，p 从残差开始','这时还没有图。先完成一次更新并保留旧平方和，下一轮才有两个数可除。'];
+ }else if(setup){
+  data=when===1?['stream1　/　捕获结束',[378,446],'initGraph 已生成，仍然只算了 1 轮','主机运行捕获区的调用，CUDA 记录工作与依赖。对照首轮，下面的四个数没有变化。']:
+                 ['CPU　/　实例化',[449],'graphExec 可以启动了，仍然只算了 1 轮','实例化准备好可以反复启动的图。回放前，显存中的 p、x、r 保持首轮结果。'];
+ }else if(byGraph){
+  data=['streamForGraph　/　第 '+idx+' 次回放',[458,461,464],'第 '+k+' 轮完成，CPU 已等到最后 4 字节','同一份 graphExec 使用相同的数据地址。GPU 读取上一轮留下的数值，计算并写回新值，最后把 d_r1 拷回主机变量 r1。'];
+ }else{
+  data=['stream1　/　逐项提交',[467,473,502,504],'第 '+k+' 轮完成，CPU 等的是 stream1','关闭图时，主机每轮重新提交向量运算、矩阵运算、标量核函数和拷贝。两种路径都在主机上判断收敛。'];
+ }
+ $('who').textContent=data[0];$('site').innerHTML=dot(data[1]);$('action').textContent=data[2];$('reason').textContent=data[3];
+ $('vector2').innerHTML=[['d_p[2]',curr.p],['d_x[2]',curr.x],['d_r[2]',curr.r],['CPU r1',curr.rho]]
+   .map(([key,val])=>'<div class="'+(setup?'':'updated')+'"><small>'+key+'</small><b>'+shown(val)+'</b></div>').join('');
+ const exp=sample?'四行手算的精确值为 d_b = 1/529，p[2] = −22/529，x[2] = 9/109。':'d_b 是本轮方向系数。d_p[2] 按同一公式更新，其他行共用这个系数。';
+ $('direction').innerHTML=prev?
+   '<code>d_b ≈ '+shown(prev.rho)+' / '+shown(prev.old)+' ≈ '+shown(curr.coef)+'</code>'+
+   '<code>p[2] ≈ '+shown(prev.r)+' + '+shown(curr.coef)+' × ('+shown(prev.p)+')</code><strong>得到 '+shown(curr.p)+'</strong>。'+exp:
+   '<code>p[2] = 1</code>保留两个平方和，旧值为 '+shown(curr.old)+'，新值约为 '+shown(curr.rho)+'。第 2 轮真正执行时才用它们更新方向。';
+ const more=curr.rho>1e-10;
+ $('condition').innerHTML='<code>r1 ≈ '+shown(curr.rho)+(more?' &gt; ':' &lt; ')+'10⁻¹⁰</code><code>sqrt(r1) ≈ '+shown(Math.sqrt(curr.rho))+'</code><strong>'+
+   (more?'还需继续。':'已经收敛。')+'</strong> '+(setup?'完成准备后才能启动第 2 轮。':more?'本例还未达到轮数上限。':'当前例共 '+k+' 轮，'+(byGraph?'启动图 '+idx+' 次。':'全程按步骤提交。'));
+ $('verifyText').textContent='两条路径的 '+(sample?'4':'1,048,576')+' 个解分量在本次实测中逐字节一致。';
+}
+function changePath(useGraph){
+ if(useGraph===byGraph)return;
+ const i=byGraph?Math.max(0,when-2):when;
+ byGraph=useGraph;when=i+(byGraph&&i>0?2:0);renderTimeline();
+}
+$('byGraph').onclick=()=>changePath(true);$('byHand').onclick=()=>changePath(false);
+$('sampleLarge').onclick=()=>{sample=0;renderTimeline()};$('sampleSmall').onclick=()=>{sample=1;renderTimeline()};
+$('backTime').onclick=()=>{when--;renderTimeline()};$('nextTime').onclick=()=>{when++;renderTimeline()};
+renderTimeline();
+
+// 按 cudaGraphNodeGetDependentNodes 读出的先后顺序展示。节点序号只用于这张教学图。
+const types={k:['kernel','计算','核函数'],f:['fill','清零','清零'],a:['alloc','分配','显存分配'],z:['alloc','释放','显存释放'],c:['copy','复制','内存复制']};
+const groups=[
+ ['k',383,467,'r1_div_x　计算方向系数','线程 0 读新旧残差平方和，做除法，结果放进 d_b[0]。'],
+ ['k',388,470,'cublasSscal　缩放上轮方向','从 GPU 读 d_b，原地计算 p ← d_b × p。这个中间值还要加上 r。'],
+ ['k',395,473,'cublasSaxpy　加上新残差','主机传来的系数 1 已在捕获时确定。p ← 1 × r + p，在同一段显存得到新方向。'],
+ ['kk',404,476,'cusparseSpMV　求 q = Ap','这次一次库调用记录了两个核函数节点。输出 vecAx 引用 d_Ax，下一步 BLAS 可直接读取它。'],
+ ['f',416,0,'cudaMemsetAsync　清零 d_dot','显式写零覆盖一个 float。普通路径省略了这次清零，后面的点积会写出完整结果。'],
+ ['akkz',419,489,'cublasSdot　计算 p · q','一次点积在本次记录中对应分配、两个核函数、释放。结果放入应用已分配的 d_dot，后续标量核函数继续用它。'],
+ ['k',422,491,'r1_div_x　计算步长','这次让 d_r1 除以 d_dot，把步长写进 d_a。复用了求方向系数的函数，实参换了。'],
+ ['k',425,493,'cublasSaxpy　更新解','x ← x + d_a × p。d_a 是前一个节点在设备上写出的步长。'],
+ ['k',428,495,'a_minus　取负步长','线程 0 从 d_a 取数，写出 d_na = −d_a。'],
+ ['k',431,496,'cublasSaxpy　更新残差','r ← r + d_na × q。直接复用刚算出的 q，省去再做一次 A × x。'],
+ ['c',434,499,'cudaMemcpyAsync　D2D 复制 4 字节','把更新前的平方和从 d_r1 保存到 d_r0。下一轮需要同时读取两个平方和。'],
+ ['f',436,0,'cudaMemsetAsync　清零 d_r1','这里只清一个 float，向量 d_r 仍保存整轮更新后的全部残差。普通路径同样省略这次清零。'],
+ ['akkz',439,501,'cublasSdot　重新计算 r · r','点积写入 d_r1。四个节点中最后的释放与本次库调用配套，d_r1 仍归应用持有。'],
+ ['c',443,502,'cudaMemcpyAsync　D2H 回传 4 字节','整轮只把一个平方和从 d_r1 拷入主机 r1。CPU 在图外等待本次回放完成，随后才读取。']
+];
+const modes=[
+ ['d_b','DEVICE',386,1,'Sscal 的系数是设备地址。每轮先运行除法核函数，再从该地址读取新的比例。'],
+ ['&alpha','HOST',391,2,'SAXPY 的主机系数在捕获时取值 1。单独实验在实例化后将主机变量改为 17，这次输出与原例相同。向量继续留在设备上。'],
+ ['d_dot','DEVICE',398,5,'Sdot 的结果必须留在显存给下一步除法。要求该点积直接返回 CPU 标量会引入同步，妨碍流捕获。'],
+ ['&alpha, &beta','HOST',401,3,'这是 cuSPARSE 自己的句柄。SpMV 用主机给出的 1 和 0 覆盖输出，cuBLAS 的模式不受影响。']
+];
+const nodes=[];
+groups.forEach(([letters],g)=>Array.from(letters).forEach(letter=>nodes.push([g,letter])));
+function selectNode(index){
+ const [g,letter]=nodes[index], [letters,capture,direct,title,note]=groups[g];
+ const first=nodes.findIndex(v=>v[0]===g);
+ Array.from($('chain').children).forEach((b,j)=>{mark(b,nodes[j][0]===g);b.classList.toggle('chosen',j===index)});
+ $('nodeNum').textContent='节点 '+(index+1)+' / 21　·　'+types[letter][2]+(letters.length>1?'　·　此调用第 '+(index-first+1)+'/'+letters.length+' 个':'');
+ $('nodeOp').textContent=title;
+ $('nodeInfo').textContent=note;
+ $('sourcePair').innerHTML=src(capture,'图内 ')+(direct?src(direct,'普通 '):'<span>普通路径省略</span>');
+ const mi=modes.findIndex(u=>u[3]===g);
+ Array.from($('modeButtons').children).forEach((b,j)=>mark(b,j===mi));
+ $('modeHint').innerHTML=mi<0?'选择上面的标量，回看 <code>HOST</code> 和 <code>DEVICE</code> 具体影响了哪个参数。':
+   src(modes[mi][2],'模式切换 ')+'　'+modes[mi][4];
+}
+nodes.forEach(([g,letter],index)=>{
+ const [cls,short,longName]=types[letter];
+ const b=button($('chain'),'<b>'+String(index+1).padStart(2,'0')+'</b>'+short,()=>selectNode(index),false,cls);
+ b.title=groups[g][3];b.setAttribute('aria-label','节点 '+(index+1)+' '+longName+' '+b.title);
+});
+modes.forEach(([name,mode,,g])=>button($('modeButtons'),name.replaceAll('&','&amp;')+'<small>'+mode+'</small>',()=>selectNode(nodes.findIndex(v=>v[0]===g))));
+selectNode(6);
+})();
 </script>
 </body>
 </html>

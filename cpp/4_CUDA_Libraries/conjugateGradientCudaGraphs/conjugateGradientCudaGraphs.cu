@@ -361,21 +361,46 @@ int main(int argc, char **argv)
     // First Iteration when k=1 ends
     k++;
 
+    // 【第 2 讲】配合本目录 conjugateGradientCudaGraphs.html 的“回放”部分，跟踪下标 2。
+    // 首轮没有更早的搜索方向可用，直接用 p = r 起步。此时才同时有了上轮方向和两次残差平方和。
+    // WITH_GRAPH 是编译期开关，默认值为 1。编译时传 -DWITH_GRAPH=0 才会改走后面的 #else。
 #if WITH_GRAPH
+    // 上次同步后 k 已加到 2。四行手算例中 x 全是 2/23，r = [1,-1,-1,1]/23，p 仍全是 1。
     cudaGraph_t initGraph;
+    // stream1 先执行第一轮，随后用于捕获。streamForGraph 接收实例化后的整图启动。
+    // 两条流分开便于看清用途，CUDA 也允许结束捕获后用原流启动图。
     checkCudaErrors(cudaStreamCreate(&streamForGraph));
+    // 两个库都把后续 GPU 工作提交到 stream1，才能和自定义核函数、拷贝一起进入同一张图。
     checkCudaErrors(cublasSetStream(cublasHandle, stream1));
     checkCudaErrors(cusparseSetStream(cusparseHandle, stream1));
+    // 从这里到 EndCapture，主机仍逐句调用 API，但提交到捕获流的 GPU 工作只被记录。第 2 轮还没算。
+    // Global 约束捕获期间其他主机线程也要遵守的部分 API 使用限制。不会自动把其他流的工作全录进来。
     checkCudaErrors(cudaStreamBeginCapture(stream1, cudaStreamCaptureModeGlobal));
 
+    // 【更新方向 1/3】回放时只有块 0 的线程 0 做这次除法，把系数写入显存中的单个 float。
+    // d_b[0] = 新残差平方和 / 旧残差平方和。分子和分母都没有开方。不要把它和方程的右端向量 b 混淆。
+    // 四行例中为 (4/529)/4 = 1/529。原始规模的第 2 轮约为 1980.144775/1048576 = 0.001888413。
     r1_div_x<<<1, 1, 0, stream1>>>(d_r1, d_r0, d_b);
+    // 【更新方向 2/3】设置的是 cuBLAS 句柄解释标量指针的方式。这里 d_b 是设备地址，要在每次回放时读值。
+    // 切换模式本身由 CPU 在捕获时完成。本次实测这几次 SetPointerMode 没有新增图节点。
     cublasSetPointerMode(cublasHandle, CUBLAS_POINTER_MODE_DEVICE);
+    // Sscal 按步长 1 访问 N 个连续分量，原地计算 d_p[i] *= d_b[0]。四行例中 d_p[2] 从 1 变为 1/529。
     checkCudaErrors(cublasSscal(cublasHandle, N, d_b, d_p, 1));
+    // 【更新方向 3/3】这里给 SAXPY 的系数是 CPU 变量 alpha 的地址，切回 HOST。捕获时记下它的值 1。
+    // 模式切换只涉及标量的来源。两个长度为 N 的向量 d_r、d_p 始终在 GPU 上。
     cublasSetPointerMode(cublasHandle, CUBLAS_POINTER_MODE_HOST);
+    // SAXPY 的最后一个向量是输出，d_p[i] = 1 * d_r[i] + d_p[i]。结合上一行缩放，p新 = r + d_b * p旧。
+    // 四行例中 d_p[2] = -1/23 + 1/529 = -22/529，得到新方向 [24,-22,-22,24]/529。
+    // T400 跟踪的原例第 2 轮中，d_p[2] ≈ -0.03547275 + 0.001888413 × 1 = -0.03358434。
     checkCudaErrors(cublasSaxpy(cublasHandle, N, &alpha, d_r, 1, d_p, 1));
+    // 后面 Sdot 把标量结果写到 d_dot 或 d_r1，SAXPY 也要读取步长 d_a 和 d_na，所以恢复 DEVICE。
+    // 让 Sdot 直接返回主机标量会要求同步。此处先在 GPU 完成整轮，末尾另录一次回传。
     cublasSetPointerMode(cublasHandle, CUBLAS_POINTER_MODE_DEVICE);
 
+    // cuSPARSE 独立管理自己的指针模式。SpMV 仍用主机的 &alpha、&beta，即 1、0。
     checkCudaErrors(cusparseSetPointerMode(cusparseHandle, CUSPARSE_POINTER_MODE_HOST));
+    // 【方向已更新】仍然使用相同的 vecp 和 vecAx 描述符。p 地址没变，内容已被本轮的两次向量运算改写。
+    // 四行例中第 2 行取 p[1]、p[2]、p[3]，q[2] = (-22 - 220 + 24)/529 = -218/529，结果落到 d_Ax[2]。
     checkCudaErrors(cusparseSpMV(cusparseHandle,
                                  CUSPARSE_OPERATION_NON_TRANSPOSE,
                                  &alpha,
@@ -387,44 +412,67 @@ int main(int argc, char **argv)
                                  CUSPARSE_SPMV_ALG_DEFAULT,
                                  buffer));
 
+    // 图路径在两个点积前显式清零。Sdot 会写出完整的点积，下面的普通路径没有这两条 memset。
     checkCudaErrors(cudaMemsetAsync(d_dot, 0, sizeof(float), stream1));
+    // 对所有行求 p·q。四行例中 q = [218,-218,-218,218]/529，点积为 20056/529²。
+    // 本机 CUDA 12.1.1 实测一次 Sdot 录到分配、两个核函数、释放共 4 个节点。节点数可能随库和输入变化。
     checkCudaErrors(cublasSdot(cublasHandle, N, d_p, 1, d_Ax, 1, d_dot));
 
+    // 同一个除法核函数换了实参。现在用当前残差平方和除以 p·q，写出的 d_a 是前进步长，四行例中为 23/218。
     r1_div_x<<<1, 1, 0, stream1>>>(d_r1, d_dot, d_a);
 
+    // 更新解 x += a*p。第 2 行 x[2] = 2/23 + (23/218) × (-22/529) = 9/109，初始的大方向得到修正。
     checkCudaErrors(cublasSaxpy(cublasHandle, N, d_a, d_p, 1, d_x, 1));
 
+    // 设备线程 0 写 d_na[0] = -d_a[0]，供下一条 SAXPY 做减法，主机不必取回步长。
     a_minus<<<1, 1, 0, stream1>>>(d_a, d_na);
 
+    // r -= a*q。第 2 行得到 -1/23 - (23/218) × (-218/529) = 0，实际 FP32 有舍入残差。
     checkCudaErrors(cublasSaxpy(cublasHandle, N, d_na, d_Ax, 1, d_r, 1));
 
+    // 【为下一次回放准备数据】先保存本轮更新前的平方和，再覆盖 d_r1。D2D 只复制 4 字节。
     checkCudaErrors(cudaMemcpyAsync(d_r0, d_r1, sizeof(float), cudaMemcpyDeviceToDevice, stream1));
+    // 两个点积的结果各占一个 float。清零 d_r1 不会清空 N 个分量组成的 d_r。
     checkCudaErrors(cudaMemsetAsync(d_r1, 0, sizeof(float), stream1));
 
+    // 原例第 2 轮结束后 d_r0[0] ≈ 1980.144775，d_r1[0] ≈ 10.531438。下一次回放用二者相除得约 0.00531852。
     checkCudaErrors(cublasSdot(cublasHandle, N, d_r, 1, d_r, 1, d_r1));
 
+    // 回传也是图的一部分。每轮把同一个设备地址的最新 4 字节写回 main 的局部变量 r1，供 CPU 判断是否继续。
+    // 回放期间这些地址都要保持有效。这里 r1 的生命周期覆盖全部回放，所有 GPU 工作完成后才离开 main。
     checkCudaErrors(cudaMemcpyAsync((float *)&r1, d_r1, sizeof(float), cudaMemcpyDeviceToHost, stream1));
 
+    // 【结束捕获】initGraph 描述工作和依赖。本机跟踪到 21 个节点、20 条边，包含核函数、复制、清零和内存管理。
     checkCudaErrors(cudaStreamEndCapture(stream1, &initGraph));
     cudaGraphExec_t graphExec;
+    // graphExec 是可反复启动的执行实例。到此时 x、r、p 仍保持第 1 轮的值，实例化没有多做一次迭代。
     checkCudaErrors(cudaGraphInstantiate(&graphExec, initGraph, NULL, NULL, 0));
 #endif
 
+    // 下面两行影响后续直接通过句柄提交的工作。已录好的图由 cudaGraphLaunch 的流参数指定提交位置。
     checkCudaErrors(cublasSetStream(cublasHandle, stream1));
     checkCudaErrors(cusparseSetStream(cusparseHandle, stream1));
 
+    // 【主机循环】r1 是残差平方和。tol = 1e-5，故比较 r1 与约 1e-10，打印时才开方。k 从 2 开始。
+    // 原始规模这次总共 8 轮，其中第 1 轮单独运行，后 7 轮各启动一次同一份 graphExec。
     while (r1 > tol * tol && k <= max_iter) {
 #if WITH_GRAPH
+        // 这一次调用提交一整轮。复用的是任务和依赖，d_b、d_p、d_x 等相同地址里的数据随回放改变。
         checkCudaErrors(cudaGraphLaunch(graphExec, streamForGraph));
+        // CPU 等 streamForGraph 里这次图执行和最后的 D2H 完成，才可以打印 r1 或用它检查下一次循环。
+        // 单独同步捕获用的 stream1 不能替代这里的等待。当前代码仍需要 CPU 每轮判断一次收敛。
         checkCudaErrors(cudaStreamSynchronize(streamForGraph));
 #else
+        // 【普通路径】数学步骤与上面相同。这里 CPU 每一轮都重新调用各库和核函数，把工作依次提交到 stream1。
         r1_div_x<<<1, 1, 0, stream1>>>(d_r1, d_r0, d_b);
         cublasSetPointerMode(cublasHandle, CUBLAS_POINTER_MODE_DEVICE);
+        // 缩放使用 GPU 上的 d_b，随后的加法使用主机上的常数 1。两步原地更新 d_p，和捕获路径对应。
         checkCudaErrors(cublasSscal(cublasHandle, N, d_b, d_p, 1));
 
         cublasSetPointerMode(cublasHandle, CUBLAS_POINTER_MODE_HOST);
         checkCudaErrors(cublasSaxpy(cublasHandle, N, &alpha, d_r, 1, d_p, 1));
 
+        // cuSPARSE 此处沿用自己的主机标量模式，读取的输入向量已变成最新的搜索方向。
         checkCudaErrors(cusparseSpMV(cusparseHandle,
                                      CUSPARSE_OPERATION_NON_TRANSPOSE,
                                      &alpha,
@@ -436,6 +484,7 @@ int main(int argc, char **argv)
                                      CUSPARSE_SPMV_ALG_DEFAULT,
                                      buffer));
 
+        // 切换 cuBLAS 后，点积写进显存，除法、更新解和更新残差依次使用同一轮的值。
         cublasSetPointerMode(cublasHandle, CUBLAS_POINTER_MODE_DEVICE);
         checkCudaErrors(cublasSdot(cublasHandle, N, d_p, 1, d_Ax, 1, d_dot));
 
@@ -446,17 +495,22 @@ int main(int argc, char **argv)
         a_minus<<<1, 1, 0, stream1>>>(d_a, d_na);
         checkCudaErrors(cublasSaxpy(cublasHandle, N, d_na, d_Ax, 1, d_r, 1));
 
+        // 保存旧值、计算新值、拷给主机的顺序与图路径一致。这里不用先清零，点积输出覆盖原来的值。
         checkCudaErrors(cudaMemcpyAsync(d_r0, d_r1, sizeof(float), cudaMemcpyDeviceToDevice, stream1));
 
         checkCudaErrors(cublasSdot(cublasHandle, N, d_r, 1, d_r, 1, d_r1));
         checkCudaErrors(cudaMemcpyAsync((float *)&r1, d_r1, sizeof(float), cudaMemcpyDeviceToHost, stream1));
+        // 普通路径全部提交到 stream1，CPU 就等这条流。两条路径都由 CPU 在 while 条件中判断是否继续。
         checkCudaErrors(cudaStreamSynchronize(stream1));
 #endif
+        // 屏幕上的 residual 是更新得到的残差向量的二范数。四行例第 2 轮约 1.14e-8，原例第 8 轮约 1.60e-6。
         printf("iteration = %3d, residual = %e\n", k, sqrt(r1));
+        // 此处自增后 k 表示下一轮编号。若刚完成第 8 轮，退出循环时 k 已是 9。
         k++;
     }
 
 #if WITH_GRAPH
+    // 【取回解并独立验算】每轮只回传一个 float，求解结束后才把整条 x 拷给 CPU。原例为 1048576 × 4 字节。
     checkCudaErrors(cudaMemcpyAsync(x, d_x, N * sizeof(float), cudaMemcpyDeviceToHost, streamForGraph));
     checkCudaErrors(cudaStreamSynchronize(streamForGraph));
 #else
@@ -466,13 +520,16 @@ int main(int argc, char **argv)
 
     float rsum, diff, err = 0.0;
 
+    // CPU 用原始 CSR 和最终 x 重算 A*x。这里不依赖迭代过程中反复更新的 d_r，可观察累计舍入误差。
     for (int i = 0; i < N; i++) {
         rsum = 0.0;
 
+        // 第 2 行取 val[5..7] 和 x[J[5..7]]。四行例的精确解为 [10,9,9,10]/109，第 2 行得到 (9+90+10)/109 = 1。
         for (int j = I[i]; j < I[i + 1]; j++) {
             rsum += val[j] * x[J[j]];
         }
 
+        // 比较每行 Ax 与右端 rhs 的绝对差并取最大值。这个指标和上面打印的二范数定义不同。
         diff = fabs(rsum - rhs[i]);
 
         if (diff > err) {
@@ -481,6 +538,7 @@ int main(int argc, char **argv)
     }
 
 #if WITH_GRAPH
+    // 先销毁图的可执行实例和图定义，再销毁两条流。销毁图不会替应用释放手工分配的输入输出。
     checkCudaErrors(cudaGraphExecDestroy(graphExec));
     checkCudaErrors(cudaGraphDestroy(initGraph));
     checkCudaErrors(cudaStreamDestroy(streamForGraph));
@@ -489,6 +547,7 @@ int main(int argc, char **argv)
     cusparseDestroy(cusparseHandle);
     cublasDestroy(cublasHandle);
 
+    // 描述符和实际数据分开管理。上面的句柄、这里的描述符、下面的数组分别有自己的释放接口。
     if (matA) {
         checkCudaErrors(cusparseDestroySpMat(matA));
     }
@@ -507,6 +566,8 @@ int main(int argc, char **argv)
     checkCudaErrors(cudaFreeHost(val));
     checkCudaErrors(cudaFreeHost(x));
     free(rhs);
+    // 原样例还留有未显式释放的 d_r1、d_r0、d_dot、d_a、d_na、d_b 和工作区 buffer，以及旧式 descr。
+    // 复用到常驻进程时应配对 cudaFree 和 cusparseDestroyMatDescr。这里保留原算法和释放代码供对照。
     checkCudaErrors(cudaFree(d_col));
     checkCudaErrors(cudaFree(d_row));
     checkCudaErrors(cudaFree(d_val));
@@ -515,6 +576,8 @@ int main(int argc, char **argv)
     checkCudaErrors(cudaFree(d_p));
     checkCudaErrors(cudaFree(d_Ax));
 
+    // 这里用 %f 默认显示六位小数，实测约 2.98e-7 的误差显示成 0.000000。
     printf("Test Summary:  Error amount = %f\n", err);
+    // 返回码只检查自增后的 k。若恰在 max_iter 那轮收敛，k 已经多加一次。四行对照将上限设为 2 即可复现。
     exit((k <= max_iter) ? 0 : 1);
 }

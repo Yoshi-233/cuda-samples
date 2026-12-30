@@ -2114,6 +2114,17 @@ Warp 2 的 lane 0 首先写入该 Warp 的 62 个右上点的计数。Warp 1 负
 
 </details>
 
+## 录制后改系数会怎样
+
+打开[回放图](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.html#replay)跟踪原例下标 2。首轮执行完，`d_p[2] = 1`。依次选捕获、实例化和第 2 轮，哪一步才改变它？若实例化后将主机的 `alpha` 从 1 改成 17，下一轮的 `cublasSaxpy` 会读 17 吗？为什么 `d_b` 又可以每轮变化？
+
+<details>
+<summary>对照同一段显存和两种标量模式</summary>
+
+首次启动图并完成计算后 `p[2] ≈ −0.03547275 + 0.001888413 × 1 = −0.03358434`。捕获时 cuBLAS 的 HOST 系数取值为 1，改变这个主机变量不会直接改写已有图。DEVICE 系数 `d_b` 保留地址，每次回放都会重新计算并读取。把[方向系数与点积节点](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.html#nodes)连起来看，指针模式由句柄配置，GPU 工作才进入图。每轮最后 4 字节回传属于在 `streamForGraph` 上启动的这次执行，CPU 等这条流后才读取 `r1`。[源码和实测](knowledge.md#图里哪些值会随回放变化)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

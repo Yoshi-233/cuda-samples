@@ -5564,7 +5564,7 @@ cmake --build build/cubDeviceFind --parallel 2
   0  0  1 10
 ```
 
-第 2 行占用 `[I[2], I[3]) = [5, 8)`。从 `J[5..7]` 取到 1、2、3，再读向量相应位置。该行乘任意向量 `v` 得 `v[1] + 10v[2] + v[3]`。末尾 [CPU 逐项验证](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L472)也用这两个间接下标。[矩阵与向量描述符](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L231)保存格式和现有设备指针，首次调用前才把矩阵[拷入显存](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L280)。销毁描述符与释放数据是独立操作。
+第 2 行占用 `[I[2], I[3]) = [5, 8)`。从 `J[5..7]` 取到 1、2、3，再读向量相应位置。该行乘任意向量 `v` 得 `v[1] + 10v[2] + v[3]`。末尾 [CPU 逐项验证](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L528)也用这两个间接下标。[矩阵与向量描述符](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L231)保存格式和现有设备指针，首次调用前才把矩阵[拷入显存](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L280)。销毁描述符与释放数据是独立操作。
 
 **跟到线程 2**　[调用处](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L285)给 [initVectors](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L104) 的 `rhs` 形参传入 `d_r`。T400 这次采用 6 块，每块 1024 线程，块 0 的线程 2 依次处理 2、6146、12290 等位置，把 `d_r[i]` 写为 1，`d_x[i]` 写为 0。下表再跟踪向量的下标 2。库内部的线程分配由实现决定。
 
@@ -5584,3 +5584,49 @@ cmake --build build/cubDeviceFind --parallel 2
 **标量在哪里**　[SpMV](https://docs.nvidia.com/cuda/archive/12.1.1/cusparse/index.html#cusparsespmv) 计算 `Y = αAX + βY`，本例传入主机常数 1 和 0。两个库各有句柄，[设置 cuBLAS 指针模式](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L312)只影响该句柄的[标量指针](https://docs.nvidia.com/cuda/archive/12.1.1/cublas/index.html#scalar-parameters)。`d_r1`、`d_dot`、`d_a` 和 `d_na` 都是设备上的单个 float。[SAXPY](https://docs.nvidia.com/cuda/archive/12.1.1/cublas/index.html#cublas-t-axpy) 做 `Y ← aX + Y`，传入的两个步长 1 代表相邻元素连续。库调用返回状态码，数值写到参数指定的地址。
 
 **实测范围**　使用 CUDA 12.1.1、cuBLAS 和 cuSPARSE 编译原例，T400 上默认图路径运行 8 轮，最后打印的残差范数约为 `1.600115 × 10⁻⁶`。临时跟踪版读取原规模首轮中间值及 CPU 复算的最大绝对误差 `2.980232 × 10⁻⁷`。原例按六位小数显示为 0.000000。另用临时副本把 `N` 设为 4、对角设为 10、相邻值设为 1，GPU 首轮打印 `8.695652 × 10⁻²`，与手算一致到显示精度。原程序没有切换到小矩阵的命令行参数。
+
+## 图里哪些值会随回放变化
+
+[逐轮回放](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.html#replay) · [实测图节点](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.html#nodes) · [首轮推导](#共轭梯度的第一轮) · [自测](questions.md#录制后改系数会怎样)
+
+**从方向更新看第二轮**　取[首轮](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L319)的四行例子，下标从 0 开始。令 ρ 表示残差点积 `r·r`。首轮直接用 `p = r`，第一次更新后才同时有前后两份 ρ。首轮结束时，`d_r0[0] = 4`、`d_r1[0] = 4/529`，残差为 `[1,−1,−1,1]/23`，原方向仍为四个 1。
+
+| 顺序 | 对应语句 | 精确算术下的结果 |
+| --- | --- | --- |
+| 1 | [一个线程做除法](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L383) | 块 0 的线程 0 读 `d_r1[0]` 和 `d_r0[0]`，写 `d_b[0] = 1/529`。这是方向系数。 |
+| 2 | [Sscal 缩放](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L388) | `p ← d_b × p`，所以下标 2 从 1 变成 1/529。 |
+| 3 | [Saxpy 加残差](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L395) | `p ← 1 × r + p`。下标 2 变成 `−1/23 + 1/529 = −22/529`。新方向为 `[24,−22,−22,24]/529`。 |
+| 4 | [SpMV 计算 q = Ap](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L404) | 按 CSR 第 2 行，`q[2] = p[1] + 10p[2] + p[3] = −218/529`。 |
+| 5 | [点积](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L419)和[除法](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L422) | `p·q = 20056/529²`，步长 `a = (4/529)/(p·q) = 23/218`。 |
+| 6 | [更新解](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L425)和[更新残差](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L431) | `x[2] = 2/23 + a × (−22/529) = 9/109`。`r[2] = −1/23 − a × (−218/529) = 0`。 |
+
+四行精确解为 `[10,9,9,10]/109`。把第 2 行代回去就是 `(9 + 90 + 10)/109 = 1`。实测 FP32 的 `x[2] ≈ 0.08256881`，整条残差的二范数约为 `1.14 × 10⁻⁸`。方向中加上旧方向的分量有数学意义，这里 `p旧 · (A × p新) = (218 − 218 − 218 + 218)/529 = 0`，新旧方向关于 A 共轭。
+
+**为什么同一条流里来回换模式**　[cuBLAS 的图捕获规则](https://docs.nvidia.com/cuda/archive/12.1.1/cublas/index.html#cuda-graphs-support)区分了主机系数和设备系数。模式只控制句柄怎样解释标量指针，向量 `d_p` 和 `d_r` 始终在显存里。
+
+| 设置 | 关联参数 | 这次调用的行为 |
+| --- | --- | --- |
+| [cuBLAS DEVICE](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L386) | `d_b` | Sscal 每次执行都读前一节点刚写的方向系数。 |
+| [cuBLAS HOST](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L391) | `&alpha` | 捕获 SAXPY 时记录主机系数 1。对照实验在实例化后把主机变量改为 17，原规模解与基线逐字节相同。 |
+| [cuBLAS DEVICE](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L398) | `d_dot`、`d_a`、`d_na`、`d_r1` | 点积直接写设备标量，后面的除法和向量操作可以接着读。点积若直接输出到主机标量会要求同步，影响捕获。 |
+| [cuSPARSE HOST](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L401) | `&alpha`、`&beta` | 独立句柄，两个常数为 1、0。不要把它们和 `d_a`、`d_b` 混用。 |
+
+**谁录制，谁执行，谁等待**　两个句柄都向 `stream1` 提交工作。[开始捕获](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L378)后主机继续调用各个 API，GPU 工作及依赖被加入图。[结束捕获](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L446)得到 `initGraph`，再[实例化](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L449)得到 `graphExec`。跟踪版在这两步后读取的 `p[2]` 都还是 1。`cudaStreamCaptureModeGlobal` 涉及捕获期间对其他主机线程部分操作的限制，其他流不会自动加入这张图。[CUDA 流捕获](https://docs.nvidia.com/cuda/archive/12.1.1/cuda-c-programming-guide/index.html#creating-a-graph-using-stream-capture)
+
+[循环在 CPU 上](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L458)。每次 `cudaGraphLaunch(graphExec, streamForGraph)` 提交一轮。图的末尾把 `d_r1` 的 4 字节写到 `&r1`。调用线程[等待 streamForGraph](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L464)完成这次回传，才能打印并判断下一轮。记录路径和提交路径可以用同一条流，本例选择两条。输入输出的地址和宿主变量的生命周期必须覆盖相关执行。把某个主机指针变量重新赋值不会自动替换图中已经记录的地址。
+
+**原规模 T400 记录**　按轮次回读标量和少数向量分量，以下是 CUDA 12.1.1 上一次实测的近似值。`d_b` 取上轮结束时的 `d_r1 / d_r0`，两列平方和记录本轮完成后的状态。
+
+| 完成阶段 | 本轮 d_b | p[2] | d_r0 | d_r1 与主机 r1 | 打印的二范数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 首轮，捕获后及实例化后相同 | 未使用 | 1 | 1048576 | 1980.144775 | 44.49882 |
+| 第一次回放，第 2 轮 | 0.001888413 | −0.03358434 | 1980.144775 | 10.531438 | 3.245218 |
+| 第二次回放，第 3 轮 | 0.005318519 | 0.000817710 | 10.531438 | 0.07237284 | 0.2690220 |
+| 第七次回放，第 8 轮 | 0.008413063 | −6.86363 × 10⁻⁹ | 2.86753 × 10⁻¹⁰ | 2.56037 × 10⁻¹² | 1.600115 × 10⁻⁶ |
+
+**一次 API 调用有多少节点**　临时副本在捕获期间用 `cudaStreamGetCaptureInfo_v2` 和 `cudaGraphGetNodes` 对照每条语句前后的节点集合。捕获结束后从根节点沿依赖检查，此次共 21 个节点、20 条边。包括 13 个核函数节点、2 次清零、2 次复制、2 对分配与释放。切换指针模式新增 0 个节点，一次 SpMV 有两个核函数节点，一次点积对应分配、两个核函数、释放。具体结构可能随库版本、算法和输入变化。图减少了每轮 CPU 的重复提交，仍有多个 GPU 操作。这里没有比较两条路径的耗时。
+
+**对照、验证与回收**　[普通路径](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L467)由主机每轮向 `stream1` 提交操作，在[这条流上等待](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L504)。它省略了图路径中两次点积前的显式清零。临时副本分别以 `-DWITH_GRAPH=1`、`-DWITH_GRAPH=0` 编译。两种输入各自对照，最终解逐字节一致。CPU [重算最大绝对误差](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L533)，与迭代残差的二范数含义不同。
+
+- [循环出口](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L582)检查的是递增后的 k。四行临时副本将 `max_iter` 设为 2，第 2 轮收敛后 k 已为 3，实际退出码为 1。默认上限 10000 的原例没有触发此边界。
+- [清理部分](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L542)销毁执行实例、图、流、库句柄和描述符。原例没有显式释放六个设备标量、工作区 `buffer` 和旧式 `descr`。重复调用时应在相关工作结束后分别配对 `cudaFree` 与 `cusparseDestroyMatDescr`。学习分支保留官方可执行代码。
