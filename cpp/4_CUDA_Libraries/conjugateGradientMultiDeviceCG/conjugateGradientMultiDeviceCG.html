@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>哪张卡写了下一行？ · CUDA 04 · 多卡共轭梯度</title>
+<style>
+:root{--ink:#14353d;--dim:#4b636f;--line:#d3e1e3;--paper:#f1f6f7;--sea:#006b61;--pale:#ddf5ee;--navy:#10353e;--gold:#ffdda4;--brown:#773d00;--mono:Consolas,ui-monospace,"Liberation Mono",monospace}
+*{box-sizing:border-box}body{background:var(--paper);color:var(--ink);margin:0;font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1120px;padding:22px clamp(11px,3vw,33px) 36px;margin:auto}section{background:white;border-radius:15px;border:1px solid var(--line);margin-top:18px;padding:clamp(12px,2vw,23px);scroll-margin-top:12px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,4vw,35px);line-height:1.3;letter-spacing:-.03em;margin:15px 0 9px}h2{font-size:19px;line-height:1.4}h3{font-size:15px}p{margin:7px 0;overflow-wrap:anywhere}a{color:var(--sea);text-underline-offset:3px;overflow-wrap:anywhere}small,.sub,footer{font-size:13px;color:var(--dim)}code,.mono,b{font-family:var(--mono);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+button,input{font:inherit}button{border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink);padding:7px 11px;line-height:1.5;cursor:pointer;touch-action:manipulation}button:hover:enabled{border-color:var(--sea)}button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true]{background:var(--sea);color:white;border-color:var(--sea)}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #bc6d11;outline-offset:2px}
+.tag{font:700 12px var(--mono);letter-spacing:.1em;color:var(--sea)}.bar,nav,.row,.inputs,.links{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.bar{justify-content:space-between}nav,.links{font-size:13px;gap:15px}.anchors{margin:14px 0 8px}nav a{font-weight:600}
+.card,.explain{border-radius:10px;background:var(--navy);color:#fff;padding:clamp(12px,2vw,19px);overflow-wrap:anywhere;margin-top:15px}.card .tag,.card a,.explain a,.explain .tag{color:#a3ebd7}.card strong,.explain strong{display:block;font-size:clamp(16px,2vw,20px);margin:5px 0;font-weight:650}.card p,.explain p{color:#deeff1;font-size:14px;margin:3px 0}
+:root{--surf:#eef5f6;--blue:#334898;--ice:#e9eeff}
+button:disabled{cursor:default;opacity:.48}button{font-size:14px;min-height:36px}button:hover:enabled{border-color:var(--sea)}
+input{padding:5px 8px;color:var(--ink);max-width:100%;min-width:0;border-radius:7px;border:1px solid #9babaf;background:#fff}
+.controls{margin:14px 0 11px}.part,.triplet,.lanes,.chips{display:grid;gap:8px;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px}
+.triplet{grid-template-columns:repeat(3,minmax(0,1fr))}.lanes{grid-template-columns:minmax(0,1fr) minmax(95px,.48fr) minmax(0,1fr)}
+.tile{padding:13px;border-radius:9px;background:var(--surf);overflow-wrap:anywhere;border:1px solid transparent}
+.t0{color:#085a4f;background:var(--pale)}.t1{color:var(--blue);background:var(--ice)}.tile b,.tile strong{display:block;font-size:16px}
+.tile p{font-size:14px;margin:5px 0 0}.tile small{color:inherit}.live{border-color:currentColor;box-shadow:inset 0 0 0 1px currentColor}
+#stripes{grid-template-columns:repeat(4,minmax(0,1fr))}#stripes button{text-align:left;border:2px solid transparent;line-height:1.4;padding:10px}
+#stripes button[aria-pressed=true]{border-color:currentColor;box-shadow:inset 0 0 0 1px currentColor}
+#stripes button.t0{background:var(--pale);color:#085a4f}#stripes button.t1{background:var(--ice);color:var(--blue)}
+#stripes b{font-size:13px}#stripes small{display:block}
+#neighbors .remote{border-color:#aa6919}#neighbors .remote small{color:#824607;font-weight:650}
+#byte{text-align:center;background:#fff4db;color:#744009}#flag{font-size:30px;line-height:1.25}
+#stepper button,#rounds button{min-width:36px;padding:5px 10px}.arrow{font-size:20px;line-height:1;color:var(--sea);margin:10px 0 0;text-align:center}
+code,b{overflow-wrap:anywhere}#rowNo{width:9.2em}.pale{padding:9px 12px;border-radius:9px;background:#fff7e6;color:#764507;font-size:14px}footer{margin:20px 3px 0}.small{font-size:14px}
+#take{font-size:21px}#team0,#team1{font-size:20px}.count{font-size:13px}.no{font-weight:600}
+@media(max-width:760px){#stripes{grid-template-columns:repeat(2,minmax(0,1fr))}.triplet{gap:6px}.tile{padding:10px}.tile b{font-size:14px}}
+@media(max-width:590px){.triplet,.part{grid-template-columns:1fr}.lanes{grid-template-columns:repeat(2,minmax(0,1fr))}#byte{grid-column:1/3;grid-row:2;display:flex;justify-content:center;align-items:center;gap:17px}
+h2{font-size:18px}#rowNo{width:8em}#stripes button{padding:8px 6px}#stripes b{font-size:12px}.bar,nav,.row,.links{gap:7px}.tile{padding:10px}nav{gap:11px}#flag{font-size:24px}.tile strong{font-size:15px}}
+@media(max-width:460px){
+#stepper{display:grid;grid-template-columns:1fr 1fr}
+#steps{grid-row:1;grid-column:1 / -1;justify-content:space-between}
+#steps button{flex:1}
+#stripes b{font-size:12px}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="bar"><span class="tag">CUDA 04　/　MULTI-DEVICE CG</span><nav><a href="conjugateGradientMultiDeviceCG.cu#L380">核函数 · 380</a><a href="../../../notes/knowledge.md#两张卡怎样分一条向量">笔记</a><a href="../../../notes/questions.md#为什么两卡各有一个零号线程">自测</a></nav></div>
+ <h1>哪张卡写了下一行？</h1>
+ <p>沿着一行稀疏矩阵，看两张卡如何分工、等对方写完，再把两份点积汇成一个数。所有编号从 0 开始。</p>
+ <p class="pale">单卡 T400 的原例因设备不足跳过。页面按每卡 6,144 个线程推演，两组数值来自单卡受控实验，未在两张物理卡上运行。</p>
+ <nav class="anchors"><a href="#rows">01　按行分工</a><a href="#sync">02　一个字节</a><a href="#edge">03　首轮对照</a><a href="#dot">04　两级汇总</a><a href="../conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.html#dot">复习单卡归约 ↗</a></nav>
+</header>
+<section id="rows">
+ <div class="bar"><h2>01　每一行归哪张卡、哪个线程？</h2><div class="links"><a href="conjugateGradientMultiDeviceCG.cu#L249">线程编号 · 249</a><a href="conjugateGradientMultiDeviceCG.cu#L301">行循环 · 301</a><a href="conjugateGradientMultiDeviceCG.cu#L732">地址提示 · 732</a></div></div>
+ <p class="sub">每卡 12 块 × 512 线程。两段为一组。点 2 和 6,146 对照两卡的本地线程 2，或在 6,143 与 6,144 之间切换，看跨卡读写。</p>
+ <div class="row controls"><label for="rowNo">行号 i</label><input id="rowNo" type="number" value="6143" min="0" max="20971519" step="1"><button id="minus">上一行</button><button id="plus">下一行</button></div>
+ <div class="row" id="presets" aria-label="常用行号"></div>
+ <div id="stripes" class="chips" aria-label="周围的四个分段"></div>
+ <div class="card" aria-live="polite"><span class="tag" id="thread"></span><strong id="rule"></strong><p id="stride"></p><p id="tail"></p></div>
+ <h3 style="margin-top:16px">第 <span id="which"></span> 行的输入来自哪里？</h3>
+ <div id="neighbors" class="triplet"></div>
+ <p class="sub" id="rowNote"></p>
+</section>
+<section id="sync">
+ <div class="bar"><h2>02　两张卡如何用 1 字节相互等待？</h2><div class="links"><a href="conjugateGradientMultiDeviceCG.cu#L803">锁页标志 · 803</a><a href="conjugateGradientMultiDeviceCG.cu#L252">PeerGroup::sync · 252</a></div></div>
+ <p>下面演示一次 <code>peer_group.sync()</code>。每卡的本地 0 号线程代表本卡，主机只负责准备这一字节。</p>
+ <div class="row controls"><button id="lead">rank 0 先到</button><button id="follow">rank 1 先到</button><span id="meter" class="sub"></span></div>
+ <div class="lanes">
+   <div class="tile t0" id="side0"><small>RANK 0　/　协调卡</small><strong id="s0"></strong><p id="e0"></p></div>
+   <div class="tile" id="byte"><small>flag[0]</small><b id="flag"></b><small>锁页主机内存</small></div>
+   <div class="tile t1" id="side1"><small>RANK 1　/　参与卡</small><strong id="s1"></strong><p id="e1"></p></div>
+ </div>
+ <div class="row controls" id="stepper"><button id="back">上一步</button><div class="row" id="steps" aria-label="直接选择握手阶段"></div><button id="next">下一步</button></div>
+ <div class="card" aria-live="polite"><div class="bar"><span id="phase" class="tag"></span><a id="point" href="conjugateGradientMultiDeviceCG.cu#L255">卡内集合</a></div><strong id="desc"></strong><p id="why"></p></div>
+ <p class="sub">SM 7.0 及以上的路径使用 <a href="conjugateGradientMultiDeviceCG.cu#L233">release 写 · 233</a> 和 <a href="conjugateGradientMultiDeviceCG.cu#L221">acquire 读 · 221</a>。两次卡内同步把代表线程的握手扩展到整张卡。</p>
+</section>
+<section id="edge">
+ <div class="bar"><h2>03　首轮少一次跨卡等待，哪一行会出错？</h2><div class="links"><a href="conjugateGradientMultiDeviceCG.cu#L412">首次 A×x · 412</a><a href="conjugateGradientMultiDeviceCG.cu#L454">循环内 A×p · 454</a><a href="https://github.com/NVIDIA/cuda-samples/pull/515">修复 PR #515 ↗</a></div></div>
+ <p>让 x 的旧值为 1，两个分组的任务都是将自己负责的 x 置 0。这里只比较第一次 A×x，正确结果应全为 0。选一个执行顺序。</p>
+ <div id="modes" class="row controls"><button>rank 0 先乘</button><button>rank 1 先乘</button><button>都初始化后再乘</button></div>
+ <div class="part">
+   <div class="tile t0"><small>左边界 · rank 0</small><b id="lhs"></b><p id="lmsg"></p></div>
+   <div class="tile t1"><small>右边界 · rank 1</small><b id="rhs"></b><p id="rmsg"></p></div>
+ </div>
+ <div class="card" aria-live="polite"><span class="tag">T400　/　单卡分阶段执行 · 原规模</span><strong id="edgeMath"></strong><p id="edgeNote"></p></div>
+ <p class="small">另做 1,024 行对照，用一张卡的两个 Block 模拟两个网格，延迟其中一组。对角为 10，两侧为 1。原逻辑下递推残差范数约 2.73×10⁻⁶，验算 A×x 与原右端的最大绝对差却约为 1。改用跨组等待后，最大绝对差约 9.09×10⁻⁷。<a href="conjugateGradientMultiDeviceCG.cu#L874">看独立验算 · 874</a></p>
+</section>
+<section id="dot">
+ <div class="bar"><h2>04　两张卡有几个 0 号线程？</h2><div class="links"><a href="conjugateGradientMultiDeviceCG.cu#L358">块汇总 · 358</a><a href="conjugateGradientMultiDeviceCG.cu#L432">各卡提交 · 432</a><a href="conjugateGradientMultiDeviceCG.cu#L459">全局清零 · 459</a></div></div>
+ <p class="sub">按正确的初始化顺序，单卡分阶段运行两组任务。初始只做 r·r，之后每轮做 p·Ax 和 r·r。选一轮核对实际部分和。</p>
+ <div id="rounds" class="row controls" aria-label="迭代轮数"></div>
+ <div class="row"><button id="den">方向点积 p·Ax</button><button id="res">残差平方和 r·r</button><span class="sub">循环内 Ax 缓冲区存 A×p</span></div>
+ <div class="part">
+  <div class="tile t0"><small>RANK 0　/　grid_dot_result</small><b id="team0"></b><p>本地 0 号 → 全局 0 号</p></div>
+  <div class="tile t1"><small>RANK 1　/　grid_dot_result</small><b id="team1"></b><p>本地 0 号 → 全局 6144 号</p></div>
+ </div>
+ <div class="arrow" aria-hidden="true">↘　　　↙</div>
+ <div class="card" aria-live="polite"><span class="tag">每卡一次 atomicAdd_system → 同一个托管 double</span><strong id="take"></strong><p id="math"></p><p id="exit"></p></div>
+ <p class="sub">按 <code>grid.thread_rank() == 0</code> 选出两名提交者。下一次归约前，按 <code>peer_group.thread_rank() == 0</code> 选出唯一的清零者。数值为跟踪副本的舍入显示。</p>
+</section>
+<footer>单卡测试环境为 NVIDIA T400、CUDA 13.2。<a href="conjugateGradientMultiDeviceCG.cu#L576">原程序在设备筛选时退出 · 576</a>。两组任务共用一个物理 GPU，不反映真实的卡间带宽、并发或同步耗时。<a href="#rows">回到图首 ↑</a></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const text=(id,value)=>$(id).textContent=value;
+const num=n=>n.toLocaleString('en-US');
+const fmt=n=>Number.isInteger(n)?num(n):Number(n.toPrecision(9)).toString();
+const press=(b,on)=>b.setAttribute('aria-pressed',String(on));
+function btn(id,title,action){
+ const b=document.createElement('button');b.textContent=title;b.onclick=action;$(id).appendChild(b);return b;
+}
+const obs={"src":"conjugateGradientMultiDeviceCG.cu","lines":{"232":255,"241":266,"251":279,"245":271,"257":286},"q":{"2":-0.393867611885,"6143":0.376253098249,"6144":0.593813598156,"12287":0.349198818207,"12288":-0.144262820482,"20971519":0.859730601311},"edges":{"2":[{"j":1,"v":0.798440039158,"f":-0.0394914597273},{"j":2,"v":10.9116477966,"f":-0.0335539057851},{"j":3,"v":0.197551369667,"f":0.0191968064755}],"6143":[{"j":6142,"v":0.0529616847634,"f":0.0484333857894},{"j":6143,"v":10.8828287125,"f":0.0332345962524},{"j":6144,"v":0.203779533505,"f":0.0588949099183}],"6144":[{"j":6143,"v":0.203779533505,"f":0.0332345962524},{"j":6144,"v":10.0421056747,"f":0.0588949099183},{"j":6145,"v":0.598589718342,"f":-0.00733034871519}],"12287":[{"j":12286,"v":0.51473736763,"f":-0.0642513409257},{"j":12287,"v":10.2536659241,"f":0.037769511342},{"j":12288,"v":0.319014966488,"f":-0.01568749547}],"12288":[{"j":12287,"v":0.319014966488,"f":0.037769511342},{"j":12288,"v":10.4129524231,"f":-0.01568749547},{"j":12289,"v":0.97020804882,"f":0.00725750485435}],"20971519":[{"j":20971518,"v":0.24804829061,"f":-0.0231894887984},{"j":20971519,"v":10.3081674576,"f":0.0839608684182}]},"steps":[[0.0,0.0869562476873,39630.8203125,199.074905396],[0.00188974477351,0.0924950614572,210.974746704,14.5249700546],[0.00532350176945,0.0945000424981,1.44969201088,1.20403158665],[0.00687140086666,0.095297254622,0.0106724416837,0.103307507932],[0.0073618683964,0.0947474390268,7.94604929979e-05,0.008914061822],[0.00744539033622,0.095351099968,6.81242454448e-07,0.000825374154374],[0.00857334770262,0.0955118685961,5.74178438129e-09,7.57745656301e-05],[0.0084284003824,0.0953046381474,5.12768577599e-11,7.16078602636e-06]],"dots":[[10487808.0,10483712.0,20971520.0],[120609042.938,120564201.786,241173244.724],[19812.1807763,19818.6411168,39630.8218931],[214193.354594,214270.837964,428464.192558],[105.497028009,105.477714311,210.97474232],[1116.3602873,1116.17579416,2232.53608146],[0.724587531484,0.725104468103,1.44969199959],[7.60378984576,7.60852660692,15.2123164527],[0.00533262961892,0.00533981211905,0.010672441738],[0.0562827942802,0.0563581602564,0.112640954537],[3.96557212602e-05,3.98047683318e-05,7.94604895919e-05],[0.000415895681093,0.000417450658872,0.000833346339965],[3.39340270426e-07,3.41902192504e-07,6.81242462931e-07],[3.55265838399e-06,3.57988427562e-06,7.1325426596e-06],[2.85302228781e-09,2.88876207028e-09,5.74178435809e-09],[2.99324371809e-08,3.03142029796e-08,6.02466401605e-08],[2.54153676566e-11,2.58614893754e-11,5.1276857032e-11]],"schedules":[{"left":0.203779533505,"right":0.0,"nz":3413},{"left":0.0,"right":0.203779533505,"nz":3413},{"left":0.0,"right":0.0,"nz":0}]};
+const N=20971520,T=6144,S=T*2,tail=N-N%S,limit=Math.ceil(N/T);
+const owner=i=>Math.floor(i/T)%2;
+const cuts=[2,6146,6143,6144,12287,12288,N-1];
+const hot=cuts.map(v=>btn('presets',v===N-1?'最后一行':num(v),()=>row(v)));
+let index=6143;
+function row(i,changeBox=true){
+ i=Math.min(N-1,Math.max(0,Math.floor(i)));index=i;
+ if(changeBox)$('rowNo').value=i;
+ $('minus').disabled=i===0;$('plus').disabled=i===N-1;
+ hot.forEach((b,j)=>press(b,cuts[j]===i));
+ const seg=Math.floor(i/T),it=Math.floor(i/S),local=i%T,first=i%S,rank=owner(i);
+ const start=Math.min(limit-4,Math.max(0,seg-1)),count=Math.ceil((N-first)/S);
+ $('stripes').replaceChildren();
+ for(let a=start;a<start+4;++a){
+   const left=a*T,end=Math.min(N-1,left+T-1);
+   const button=btn('stripes','',()=>row(Math.min(end,left+index%T)));
+   button.className='tile t'+(a%2);press(button,seg===a);
+   button.innerHTML=`<small>rank ${a%2} · 段 ${num(a)}</small><b>${num(left)} – ${num(end)}</b>`;
+ }
+ text('thread',`RANK ${rank}　/　BLOCK ${Math.floor(local/512)}　/　THREAD ${local%512}　/　本地编号 ${local}`);
+ text('rule',`${rank} × 6,144 + ${num(local)} + ${num(it)} × 12,288 = ${num(i)}`);
+ text('stride',`本线程共算 ${num(count)} 行。第一行 ${num(first)}，第二行 ${num(first+S)}，最后一行 ${num(first+(count-1)*S)}。当前为第 ${num(it+1)} 次。`);
+ text('tail',i>=tail?'所在末尾 8,192 项未纳入整组的向量位置提示，i < N 仍然成立。':'本行在前 1,706 个完整组内。内存提示按每段 6,144 个元素设置。');
+ text('which',num(i));
+ $('neighbors').replaceChildren();
+ const from=i===0?0:3*i-1,end=i===N-1?3*N-2:3*i+2;
+ let other;
+ for(let j=Math.max(0,i-1),h=from;j<=Math.min(N-1,i+1);j++,h++){
+   const cross=owner(j)!==rank;
+   if(cross)other=j;
+   const div=document.createElement('div');div.className='tile t'+owner(j)+(cross?' remote':'');
+   const c=obs.edges[i]?.find(z=>z.j===j);
+   div.innerHTML=`<small>${cross?'需要另一张卡':'本卡'} · rank ${owner(j)}</small><b>J[${h}] → p[${j}]</b><p>块 ${Math.floor((j%T)/512)}，线程 ${j%512}</p>`+
+     (c?`<p>第 2 轮 · ${c.v.toFixed(6)} × ${c.f.toFixed(6)}</p>`:'');
+   $('neighbors').appendChild(div);
+ }
+ text('rowNote',`CSR 系数下标 [${from}, ${end})。`+(other===undefined?'这一行的输入都在本卡负责的分段中。':`读 p[${other}] 前要等 rank ${owner(other)} 写完，见循环里的第一次跨卡同步。`)+
+   (obs.q[i]===undefined?'':` 第 2 轮单卡分阶段实测 Ax[${i}] ≈ ${obs.q[i].toFixed(8)}。`));
+}
+$('rowNo').oninput=e=>{let v=e.target.valueAsNumber;if(Number.isInteger(v)&&v>=0&&v<N) row(v,false)};
+$('rowNo').onchange=e=>row(Number.isFinite(e.target.valueAsNumber)?e.target.valueAsNumber:index);
+$('minus').onclick=()=>row(index-1);$('plus').onclick=()=>row(index+1);
+row(index);
+
+const syncSteps=Array.from({length:5},(_,k)=>btn('steps',k+1,()=>showSync(k)));
+let first=0,step=0;
+function showSync(k){
+ step=k;
+ const early=first===0;
+ const phases=[
+ ['各块工作中','先等本卡的所有块。','各块工作中','另一张卡也要先集合。',0,'卡内到齐之后，代表才有资格报到。','如果代表线程在同卡其他块结束之前就报告完成，另一张卡可能过早读取数据。',232],
+ early?['等待标志为 1','本卡已经到齐。','仍在更新','尚未发布到达标志。',0,'协调卡先到，读到初始值 0，继续等。','只有 rank 0 的代表轮询这个字节。其余本卡线程在第二道 grid.sync() 等它。',241]:
+       ['仍在更新','尚未进入轮询。','写 1，等待 0','本卡已经到齐。',1,'参与卡先到，先写 1，再等待协调卡。','写 1 表示这一张卡到达，还没有完成两卡会合。',251],
+ ['已读到 1','现在两卡都到齐了。','等待标志为 0','代表已用 release 发布 1。',1,'rank 0 读到 rank 1 发布的 1。','协调卡已通过自己的卡内同步，又确认了对方到达。此时可以发出放行信号。',241],
+ ['写 0，执行栅栏','协调卡发出放行信号。','读到 0','本轮等待结束。',0,'rank 0 写回 0，rank 1 确认放行。','rank 1 自己先写过 1，随后读到的 0 对应协调卡的回写。协调卡无需额外等待回执。',245],
+ ['本卡继续','第二次卡内同步完成。','本卡继续','第二次卡内同步完成。',0,'两张卡的普通线程都能进入下一阶段。','每张卡用自己的 grid.sync() 等本卡代表完成握手。下次会合可以继续使用同一字节。',257]];
+ const [s0,e0,s1,e1,flag,desc,why,line]=phases[k];
+ for(const [id,v] of Object.entries({s0,e0,s1,e1,flag,desc,why}))text(id,v);
+ text('phase','PEER_GROUP.SYNC　/　0'+(k+1));text('meter',`第 ${k+1} 步，共 5 步`);
+ $('point').href=obs.src+'#L'+obs.lines[line];text('point','源码 · '+obs.lines[line]);
+ press($('lead'),early);press($('follow'),!early);syncSteps.forEach((b,i)=>press(b,i===k));
+ for(let r=0;r<2;r++)$('side'+r).classList.toggle('live',k===1&&first===r||k===4);
+ $('back').disabled=k===0;$('next').disabled=k===4;
+}
+$('lead').onclick=()=>{first=0;showSync(1)};$('follow').onclick=()=>{first=1;showSync(1)};
+$('back').onclick=()=>showSync(step-1);$('next').onclick=()=>showSync(step+1);
+showSync(0);
+
+function edge(k){
+ [...$('modes').children].forEach((b,i)=>press(b,i===k));
+ const {left,right,nz}=obs.schedules[k];
+ text('lhs','Ax[6143] = '+fmt(left));text('rhs','Ax[6144] = '+fmt(right));
+ text('lmsg',`读取 rank 1 的 x[6144] = ${k===0?1:0}`);text('rmsg',`读取 rank 0 的 x[6143] = ${k===1?1:0}`);
+ text('edgeMath',`20,971,520 行中有 ${num(nz)} 行非零`);
+ text('edgeNote',k===2?'所有 x 都是 0，两个方向读到的邻居都是新值。':'每个内部交界处有一行读到旧值 1。两侧系数对称，第一处分界行多加了约 0.20377953。');
+}
+[...$('modes').children].forEach((b,i)=>b.onclick=()=>edge(i));edge(0);
+
+let turn=0,den=false;
+const rounds=Array.from({length:9},(_,i)=>btn('rounds',i?i:'初始',()=>dot(i,den)));
+function dot(k,which){
+ turn=k;den=k>0&&which;rounds.forEach((b,i)=>press(b,i===k));
+ $('den').disabled=!k;press($('den'),den);press($('res'),!den);
+ const [a,b,sum]=obs.dots[2*k-(den?1:0)];
+ text('team0',fmt(a));text('team1',fmt(b));text('take',(den?'p · Ax':'r · r')+' = '+fmt(sum));
+ if(!k){
+   text('math','rank 0 的 6,144 个线程各处理 1,707 项。rank 1 的前 2,048 个线程各处理 1,707 项，余下 4,096 个各处理 1,706 项。');
+   text('exit','初始 r 全为 1，所以相差 4,096。两组各加一次，汇总后才进入第 1 轮。');return;
+ }
+ const [bcoef,alpha,r1,norm]=obs.steps[k-1];
+ text('math',den?`第 ${k} 轮用上轮的 r1 除以这份总和，a ≈ ${fmt(alpha)}。${k===1?'初始 p = r。':'方向系数 b ≈ '+fmt(bcoef)+'。'}`:`第 ${k} 轮将总和转成 float，r1 ≈ ${fmt(r1)}，残差范数 ≈ ${fmt(norm)}。`);
+ text('exit',den?'更新 x 和 r 后，等所有线程用完除数，再由全局 0 号清零。':(norm>1e-5?'残差范数仍大于 1e-5，进入下一轮。':'残差范数已低于 1e-5，结束迭代。单卡分阶段对照的最大绝对误差约为 3.58×10⁻⁷。'));
+}
+$('den').onclick=()=>dot(turn,true);$('res').onclick=()=>dot(turn,false);dot(0,false);
+
+</script>
+</body>
+</html>

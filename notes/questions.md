@@ -2145,6 +2145,35 @@ Warp 2 的 lane 0 首先写入该 Warp 的 62 个右上点的计数。Warp 1 负
 
 </details>
 
+## 为什么两卡各有一个零号线程
+
+打开[按行分工](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.html#rows)。两张卡的网格均有 6144 个线程。设备编号假设是 1 和 3，按升序启动。第二张卡的本地线程 2 负责哪几行？rank 0 计算第 6143 行时，谁写入它要读的最后一个方向分量？
+
+<details>
+<summary>对照 rank、局部编号、全局下标</summary>
+
+设备 3 的 rank 为 1，本地线程 2 从 `1 × 6144 + 2 = 6146` 开始，每次走 12288 行，下一次是 18434。第 6143 行需要 `p[6142]、p[6143]、p[6144]`。最后一个由 rank 1 的本地线程 0 写，必须等它更新完。算完第 6143 行的线程再去算第 18431 行。[分行与所有权](knowledge.md#两张卡怎样分一条向量)
+
+</details>
+
+对照[本卡提交](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L430)与[全局清零](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L459)。如果将提交点积的条件改成 `peer_group.thread_rank() == 0`，第一次 `r·r` 会少掉多少？
+
+<details>
+<summary>区分两个设备变量和一个托管变量</summary>
+
+只剩 rank 0 提交 10487808，少掉 rank 1 的 10483712。每卡有一份 `grid_dot_result`，各需要一个提交者。共用的 `dot_result` 只需要一个清零者。[点积的两层原子加](knowledge.md#每卡各加一次和全局只清一次) · [逐轮核对](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.html#dot)
+
+</details>
+
+在[握手回放](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.html#sync)中选择 rank 1 先到。标志初值是 0，为什么它先写 1 再等待 0？如果只等本卡初始化完 `x`，可能影响哪个结果？
+
+<details>
+<summary>区分初始状态、到达和放行</summary>
+
+1 表示本轮 rank 1 到达，协调卡读到 1 后回写 0 表示放行。每卡还各有两次本地集合，分别确保代表能报告全卡已到，以及其他线程会等到代表完成握手。第一次 `A*x` 也会跨分段读邻居，过早读取会让起始残差出错。递推残差变小后仍需独立核对原方程。[首轮对照](knowledge.md#首轮的跨卡依赖)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

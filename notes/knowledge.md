@@ -5678,3 +5678,89 @@ cmake --build build/cubDeviceFind --parallel 2
 **核对结果**　在 T400 上以 CUDA 12.1.1 编译并运行 `./build/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG`，原例输出 `PASSED`，残差范数 `1.600115e-06`。用临时跟踪副本核对全部 6144 个线程的首次部分和、192 个 Warp 的和、12 个块的和。原规模执行 8 轮，按控制流每个线程经过 `3 + 8 × 6 = 51` 次网格屏障，整网格共求 `1 + 8 × 2 = 17` 次点积。四行对照执行 2 轮，残差范数约 `1.174552e-08`。两种规模分别比较，加设备跟踪前后的最终向量逐字节一致。
 
 本例先用 float 算乘积，再用 double 做局部累加和全局原子加，回到线程的 `r1` 时转为 float。上一例调用 `cublasSdot`，两版的舍入与归约路径有差异。CPU 另算的最大绝对误差本次约为 `3.58 × 10⁻⁷`。[通过条件](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L613)检查残差二范数。原例事件计时可能包含托管内存迁移，单次结果不适合给两种实现排快慢。
+
+## 两张卡怎样分一条向量
+
+[选一行](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.html#rows) · [单步查看两种到达顺序](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.html#sync) · [初始向量的分界行](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.html#edge) · [八轮点积](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.html#dot) · [自测](questions.md#为什么两卡各有一个零号线程)
+
+对照[上一例的单卡网格](#多块协作如何完成共轭梯度)和[第 0 章的独立求和](#多卡分段求和)。这次两张卡共同求解同一个线性方程组，乘法会跨分区读取邻居，每轮还要共享步长与收敛判断。数学公式不变，新增的关键代码都在 [PeerGroup](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L207) 及调用它的位置。示例中 CG 表示共轭梯度，`cg::` 是 Cooperative Groups 的命名空间别名。
+
+**选卡与启动**　[设备筛选](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L529)先查 `cooperativeLaunch` 和 `concurrentManagedAccess`，再按计算能力分组。设备数量相同时取计算能力更高的组。程序选两张卡，优先尝试能做 P2P 的组合，没有合适的组合也有[回退选择](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L620)。设备 ID 和组内 rank 可以不同。每卡分别查询 SM 数和可同时驻留的块数，取[两个最小值的乘积](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L724)作为两卡相同的网格块数。实际数值取决于具体内核和设备。
+
+[启动循环](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L834)切换当前设备，给各自的流各发一次 `cudaLaunchCooperativeKernel`。参数 `MultiDeviceData` 按值传入，因而两份结构体各自有自己的 rank，里面的指针却指向同一字节。两次都发出后，CPU 才[逐条等流](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L848)。若先等第一张卡完成再启动第二张，第一张可能卡在等待同伴的屏障上。之后 CPU 再发起[回主机的预取](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L857)，等待当前设备完成并验算。
+
+**跟踪两个本地线程 2**　单张 T400 对本例的实际占用率查询为 6 个 SM、每 SM 可同时驻留 2 个块。每块 512 线程、136 字节动态共享内存。假设两卡都采用这个配置，每卡总线程数 `T = 6144`。两张卡分别调用 [this_grid()](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L394)，各自的线程号都从 0 开始。[PeerGroup 补上 rank 偏移](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L249)，再按两卡总线程数跨步。
+
+```text
+本地编号     = blockIdx.x × 512 + threadIdx.x
+第一个行号   = deviceRank × T + 本地编号
+第 m 次行号  = 第一个行号 + m × (2 × T)      m 从 0 开始
+```
+
+| 同一个线程依次处理的行 | 第 1 次 | 第 2 次 | 第 3 次 |
+| --- | ---: | ---: | ---: |
+| rank 0，块 0，线程 2 | 2 | 12290 | 24578 |
+| rank 1，块 0，线程 2 | 6146 | 18434 | 30722 |
+| rank 0，块 11，线程 511 | 6143 | 18431 | 30719 |
+
+[矩阵有 20971520 行](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L650)，三对角 CSR 共 62914558 项。对一行 i，先看 `i / T` 的整数商。偶数段归 rank 0，奇数段归 rank 1。卡内编号 `i % T`。分工来自下标，数据放置由驱动按访问情况和提示管理。
+
+| 对象 | 本例的处理 |
+| --- | --- |
+| [I、J、val](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L668) | 由 CPU 准备，GPU 只读。ReadMostly 允许在适当情况下复制只读页。[每卡预取](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L744)提前请求数据。I 申请了 N+1 项，预取参数只写 N 项。 |
+| [x、r、p、Ax](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L751) | 按 T 个元素一段设置 PreferredLocation 和 AccessedBy，分别提示优先驻留位置和预期访问设备。每段 6144 个 float 共 24 KiB。只对 1706 个完整的双卡区间循环设置提示，最后 8192 项仍由核函数处理。 |
+| [grid_dot_result](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L63) 和 [dot_result](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L676) | 前者是每卡各自的设备变量，后者指向两卡共享的 8 字节托管内存。 |
+| [hostMemoryArrivedList](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L803) | 用 `cudaHostAllocPortable` 分配的锁页主机内存。两卡只传递到达和放行状态，需要一个字节。CPU 等任务完成后用 `cudaFreeHost` 释放，托管内存用 [cudaFree](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L890)。 |
+
+位置提示、预取、同步分别解决放在哪里、何时请求迁移、何时可以读的问题。访问提示无法保证另一张卡已经写完。[CUDA 统一内存 API](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__MEMORY.html)
+
+### 一个字节怎样让两张卡会合
+
+[PeerGroup::sync](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L252) 把一次跨卡屏障分成三步。这里解释本次 SM 7.5 编译路径。
+
+1. [各卡先集合](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L255)。每卡所有线程执行本卡的 `grid.sync()`。代表必须等本地写入者到齐后才能发信号。
+2. 每卡本地 0 号线程执行协议。rank 1 [写 1 并等 0](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L279)，rank 0 [等 1 并回写 0](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L266)。谁先到都可以。rank 1 先写了本轮的 1，随后才能把读到的 0 当成放行。标志本身没有存放矩阵或点积。
+3. [各卡再集合](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L286)。未参与握手的线程等本卡代表返回，才能进入下一阶段。
+
+[写标志的 PTX](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L233) 是 `st.release.sys.global.u8`，[读标志](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L221) 是 `ld.acquire.sys.global.u8`。u8 对应一个字节，sys 是系统作用域。配对的 release 和 acquire 让看到标志的一方能按规定的顺序访问数据。协调线程还执行 `__threadfence_system()`。决定等谁的是两边的轮询条件和卡内屏障。参考 [PTX 内存一致性模型](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#memory-consistency-model)和 [Cooperative Groups 的组范围](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cooperative-groups.html)。
+
+### 每卡各加一次和全局只清一次
+
+第一次 r·r 若初始化正确，则每项都是 1。`20971520 = 1706 × 12288 + 8192`。最后一组的前 6144 项给 rank 0，余下 2048 项给 rank 1。单卡分阶段对照的部分和如下。
+
+| 参与者 | 本地 0 号对应的全局编号 | 项数与本卡点积 |
+| --- | ---: | --- |
+| rank 0 | 0 | 6144 × 1707 = 10487808 |
+| rank 1 | 6144 | 2048 × 1707 + 4096 × 1706 = 10483712 |
+
+- [每块提交](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L358)一次 `atomicAdd(&grid_dot_result, temp_sum)`。每卡做 12 次，本卡所有块完成后才可读取这份小计。
+- [每卡提交](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L432)一次 `atomicAdd_system(dot_result, grid_dot_result)`。本地 0 号共两个，提交后各自清掉自己的小计。[跨卡同步](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L437)后所有线程才能把 20971520 当成一个完整的结果。系统范围原子操作有相应硬件和内存条件，见 [CUDA 原子操作](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-c-programming-guide/index.html#atomic-functions)。
+- [清共享结果](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L459)时条件换成 `peer_group.thread_rank() == 0`。两卡只有 rank 0 的本地 0 号满足。沿用上一例清零前后各保护一次读写的思路。
+- 循环中的六次跨卡屏障依次保护[新 p](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L454)、[Ax 和清零](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L463)、[分母](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L475)、[分母用完](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L489)、[再次清零](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L496)、[新残差平方和](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L507)。每次点积阶段还需要卡内集合来等各块提交部分和。
+
+### 首轮的跨卡依赖
+
+第 6143 行由 rank 0 的最后一个线程处理，[系数区间](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L303)为 `[18428, 18431)`。第 2 轮单卡分阶段跟踪得到下面的分量，表内显示舍入值。
+
+| CSR 下标 | val | 列号 J | 方向分量 p | 写入者 |
+| --- | ---: | ---: | ---: | --- |
+| 18428 | 0.05296168 | 6142 | 0.04843339 | rank 0，块 11，线程 510 |
+| 18429 | 10.88282871 | 6143 | 0.03323460 | rank 0，块 11，线程 511 |
+| 18430 | 0.20377953 | 6144 | 0.05889491 | rank 1，块 0，线程 0 |
+
+三个乘积累加后写 `Ax[6143] ≈ 0.37625310`。[循环内的 A×p](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L454)已经使用跨卡等待。初始 A×x 同样读邻居，而[首次乘法前](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L412)只有卡内同步。给原例的[英文修复 PR #515](https://github.com/NVIDIA/cuda-samples/pull/515)在这里复用 `peer_group.sync()`。学习分支保留上游算法作对照。
+
+**单张 T400 能验证到哪里**　用 CUDA 13.2.51 直接编译 .cu，原例与修复版在[设备筛选](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L576)处返回 `EXIT_WAIVED`（2），没有启动双卡求解。修复版同时编译了 SM 75、80、90。以下均为单卡临时对照，不能推断跨卡带宽、实际时序或故障概率。
+
+```bash
+sample=conjugateGradientMultiDeviceCG
+mkdir -p "build/$sample"
+nvcc -std=c++17 -O3 --extended-lambda -arch=sm_75 -ICommon \
+  "cpp/4_CUDA_Libraries/$sample/$sample.cu" -o "build/$sample/$sample"
+"./build/$sample/$sample"
+echo "$?"
+```
+
+- **原规模**　将 x 预填成 1 代表旧值，让两个 rank 在同一张卡上分阶段执行原例的行循环和 SpMV。先初始化一组并乘，再初始化另一组并乘，交换次序后重做。两种次序各有 3413 个分界行非零。rank 0 先乘时，`Ax[6143] ≈ 0.20377953`。两组都初始化后再乘，则所有输出为零。按后一个顺序用同一张卡分阶段调用原例的向量、乘法与点积函数，8 轮累计 17 次点积，最终残差范数约 7.16×10⁻⁶，原方程最大绝对差约 3.58×10⁻⁷。
+- **1024 行小矩阵**　主对角为 10，两侧为 1，两个 512 线程的块分别模拟两组，各有独立的部分和，沿用锁页标志协议。轮流延迟一组初始化。只等本组时 48 次首轮乘法各有一行出错，延迟 rank 0 影响第 512 行，延迟 rank 1 影响第 511 行。改成两组会合后 48 次全为零。
+- **独立验算**　在上述小矩阵上再跑完整循环，每种延迟方向各测 12 次。若首轮错误地用旧值 1 替代了相邻的 0，受影响行的残差就从 1 变成 0，相当于改了右端向量。迭代沿着这个错误的起点继续，递推残差范数仍能降到 2.73×10⁻⁶，但代回原方程最大绝对差约 1。跨组等待后，最大绝对差约为 9.09×10⁻⁷。原例最终打印的 [err](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L908) 和决定通过的 [sqrt(r1)](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L909) 检查的量不同。
