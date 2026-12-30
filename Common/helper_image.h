@@ -531,7 +531,7 @@ inline bool compareData(const T *reference, const T *data,
   // len 按元素计。simpleTextureDrv 比较 512 × 512 个 float，每个元素对应一个像素。
   // epsilon 限制单个元素的绝对误差。灰度差 1 级约为 1/255，小于本例的 0.005，差 2 级就会计错。
   assert(epsilon >= 0);
-
+  // lineOfSight 逐项比较 0/1 标记。两个容差都为 0 时，只要有一个遮挡判断不同，整个测试就失败。
   bool result = true;
   unsigned int error_count = 0;
 

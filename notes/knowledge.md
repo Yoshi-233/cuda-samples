@@ -6038,3 +6038,93 @@ wc -c */out.cubin */out.raw
 三次 `PASSED!` 后，第四组应报告未解析的 `compute`。两个 `cmp` 成功时没有输出。查看每组的 `sass.txt`，能同时看到读写指令、调用点和乘加的位置。
 
 </details>
+
+## 从仰角到地形可见性
+
+[可调地形剖面](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.html#profile) · [包含式最大值](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.html#scan) · [T400 实测点](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.html#trace) · [自测](questions.md#看得见更高的山吗)
+
+`lineOfSight` 研究观察者沿**一个水平方向**依次能看到哪些地形采样点。把眼睛和某个目标连成直线，若较近的点超过了这条线，目标就被挡住。较远的山即使海拔更高，也可能在视线下方。一个方向对应一条高程剖面，判断整张地图还要覆盖其他方向。本例只比较离散采样点。
+
+### 同一条射线的三步计算
+
+从[串行参考](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L372)看起。CPU 用 `angleMax` 记住此前的最大仰角。第一个点前先设为 `asin(−1)`，即 −90°。低于眼睛的点也可能可见。CPU 每次先比后更新，只有严格超过旧纪录才写 1。
+
+[runTest](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L121) 里每轮 GPU 计算分成三个阶段。下表的 `i` 均指样本下标，外层计时循环的同名变量是轮次。
+
+| 源码 | 对某一项做什么 | 输出 |
+| --- | --- | --- |
+| [computeAngles_kernel](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L323) | 每个线程独立定位一个点，读高度，算仰角 | `A[i] = angles[i]`，单位为弧度 |
+| [thrust::inclusive_scan](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L277) | 用 `thrust::maximum<float>` 组合，保留从开头到当前点的最高仰角 | `P[i] = max(A[0], …, A[i])` |
+| [computeVisibilities_kernel](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L349) | 各线程分别读同一下标的 A、P。原 GPU 判定 `P[i] <= A[i]` | `visibilities[i]`，一个字节的 0 或 1 |
+
+[前缀和](#线程-37-怎样用-shuffle-得到前缀和)把元素相加，这里取最大值。`max` 满足结合律，较远一段可以先求本段前缀，再合入前段的最高角。例如把 `[10,30,20,40]` 分成两段分别求前缀，得到 `[10,30]` 和 `[20,40]`。第二段合入第一段的 30 后变成 `[30,40]`，整条结果是 `[10,30,30,40]`。这是并行思路，实际分段由库选择。一次归约只能给出最后的 40，无法判别每个点。[Thrust 对包含式扫描的定义](https://github.com/NVIDIA/cccl/blob/v3.2.0/thrust/thrust/scan.h#L212-L258)
+
+两个自写内核按[相同配置](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L256)各启动 40 块，每块 256 个线程。满的 39 块先覆盖 9984 项，最后一块只有线程 0～14 有效。Thrust 从设备迭代器识别输入，独立安排扫描。这里三步依次使用默认流，扫描依赖角度表，最后的内核依赖两张表。各次发射通过设备数组传值。**整条射线共用一个前缀，跨过 block 边界也不重置。** 下标 512 是块 2 的第一个线程，它的最高角仍来自 271 号点。单独从 512 开始扫描会误判该点可见。
+
+[重复 100 轮](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L264)后，CPU 在 [cudaDeviceSynchronize](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L292) 等待，停表后才[拷回标记](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L298)。原例的 [compareData](../Common/helper_image.h#L528) 对全部 9999 个字节逐项检查，两项容差都为 0。[8192 字节](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L251) 是每线程栈大小的请求值，供调试构建的深调用链使用。[CUDA 设备限制](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-runtime-api/group__CUDART__DEVICE.html)
+
+### 第 272 号点为什么被挡住
+
+[高度图](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L151)有 10000 列和 100 行，行主序存放 100 万个 `float`。[观察者](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L214)在 (0,0,2)。射线沿 (9999,99) 走 9999 步，第一步跳过距离为 0 的观察点。下标从 0 开始，默认方向上每一步的理论位移是 (1,1/101)。
+
+1. [线程下标](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L325)为 `1 × 256 + 16 = 272`。传给 [getLocation](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L408) 的是第 273 步。用平面位移[乘比例](../Common/helper_math.h#L762)，得到 (273, 2.70297027)。
+2. [点采样](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L331)使用[非归一化坐标](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L198)，取第 2 行第 273 列。主机数组对应 `height[2 × 10000 + 273]`。纹理读数约为 54.988972。这里的 20273 是主机线性下标，设备侧用纹理对象访问 CUDA 数组。[CUDA 最近点采样规则](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-c-programming-guide/index.html#nearest-point-sampling)
+3. [getAngle](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L419) 用原始浮点坐标计算[水平距离](../Common/helper_math.h#L1314)，约 273.013367。高差是地形高度减眼高。`atan((54.988972 − 2) / 273.013367)` 得到约 0.191705793 弧度，写入 `angles[272]`。
+4. 扫描后 `scannedAngles[272]` 仍是前一点的 0.191716492 弧度。第二个内核在两个角度数组各自偏移 `272 × 4 = 1088` 字节处取数，在标记数组偏移 272 字节处写 0。
+
+| 实测下标 | 水平距离 | 高度 | 当前仰角 | 前缀最大角 | 可见 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 270 | 271.013275 | 54.599819 | 10.983737° | 10.983737° | 1 |
+| 271 | 272.013336 | 54.797897 | 10.984546° | 10.984546° | 1 |
+| 272 | 273.013367 | 54.988972 | 10.983933° | 10.984546° | 0 |
+| 273 | 274.013428 | 55.173119 | 10.981926° | 10.984546° | 0 |
+
+把眼睛经过第 271 号点的视线延伸到下一步，高度约为 `2 + (54.797897 − 2) × 273.013367 / 272.013336 ≈ 54.9920`。目标低了约 0.0030。两个角都显示为 10.98° 时也能分出先后，要用原始精度比较。
+
+打开[实测图](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.html#trace)切到 1318 号点。沿射线走到第 1319 步时，实测 x≈1318.99988，向下取整读第 1318 列。9999 个点里有 10 个点的列号因浮点舍入与理论步数不同。页面内嵌每点的高度、水平距离和仰角，以相同的单精度步骤重算位置，取最大值并生成标记，已逐项核对。这份统计来自临时测量副本。
+
+### 共线时到底比较谁
+
+[8 点小图](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.html#profile)的眼高是 2，水平距离从 1 到 8，高度依次为 `3, 3, 6, 7, 8, 10, 9, 14`。在临时副本中把地图改为 9 列 1 行，第 0 列放 0，其余 8 列按这个顺序赋值。保留原核函数，得到下表。角度显示到两位小数。
+
+| 下标 i | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 步数 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| 仰角 A | 45° | 26.57° | 53.13° | 51.34° | 50.19° | 53.13° | 45° | 56.31° |
+| 前缀 P | 45° | 45° | 53.13° | 53.13° | 53.13° | 53.13° | 53.13° | 56.31° |
+| 原 GPU | 1 | 0 | 1 | 0 | 0 | **1** | 0 | 1 |
+| CPU 与独立修复版 | 1 | 0 | 1 | 0 | 0 | **0** | 0 | 1 |
+
+第 3 步斜率为 `(6−2)/3 = 4/3`，第 6 步为 `(10−2)/6 = 8/6`。两个点共线，后者追平了先前的最高角。
+
+- [原 GPU](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L360) 看 `P[i] <= A[i]`。对于有限角，`P[i]` 已包含 `A[i]`，所以只有相等时才通过。刷新纪录和追平纪录都会相等。
+- [CPU](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L387) 看 `A[i] > 之前的最高角`。近处的点如果正好落在视线上，远点也算被挡住。
+- [英文 PR #516](https://github.com/NVIDIA/cuda-samples/pull/516) 沿用包含式扫描，统一按 CPU 的严格规则。第一个点使用 −90°，其他点读前一项 `P[i−1]`。如果只把原 GPU 的 `<=` 改成 `<`，对有限输入会全部判为 0。
+
+```cpp
+const float previousMax = i == 0 ? asinf(-1.0f) : scannedAngles[i - 1];
+visibilities[i] = angles[i] > previousMax;
+```
+
+**复现**　仓库根目录执行以下命令，T400 用计算能力 7.5。已构建时仅执行第三行即可。
+
+```bash
+cmake -S cpp/4_CUDA_Libraries/lineOfSight -B build/lineOfSight -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=Release
+cmake --build build/lineOfSight --target lineOfSight
+./build/lineOfSight/lineOfSight
+```
+
+在 T400、CUDA 13.2.51 的 Release 构建上，默认地形打印 `Test passed`。另行回读时统计到 54 个可见点，最后一个在下标 271。学习分支保留原式。可在 Linux 从仓库根目录只改临时副本的尺寸来复现并列条件。
+
+```bash
+mkdir -p build/lineOfSight
+probe=$(mktemp -d build/lineOfSight/tie.XXXXXX)
+sed 's/make_int2(10000, 100)/make_int2(3774, 110)/' \
+    cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu > "$probe/test.cu"
+nvcc -O3 -std=c++17 -arch=sm_75 -ICommon --extended-lambda "$probe/test.cu" -o "$probe/test"
+"$probe/test"
+```
+
+此环境下，原例报告 `Test failed!`。测量副本显示 367 和 380 号点的仰角都是 0.197315142 弧度，只有 380 的标记不同。独立修复版通过。若换设备后没出现并列，也可保留默认尺寸，在填充高度图后、上传前插入 `height[1] = 2.0f; height[2] = 2.0f;`，前两点仰角全为 0，第二个点即可复现。
+
+**修复范围**　固定输入角度的独立 GPU 测试覆盖 17 种长度、6 种角度序列，含负仰角、反复并列、跨块追平和尾块，修复版 102 组均与严格规则一致。另一次 3737 × 109 地形测试里，CPU 计算的 367 与 380 号角相等，GPU 算出的两个角相差一个 `float` 间隔。此时严格比较仍有一项不同。PR 只处理相同角度下判定规则的分歧，没有引入新的浮点容差。

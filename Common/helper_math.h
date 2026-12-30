@@ -761,7 +761,7 @@ inline __host__ __device__ void operator*=(float2 &a, float2 b)
 }
 inline __host__ __device__ float2 operator*(float2 a, float b)
 {
-    return make_float2(a.x * b, a.y * b);
+    return make_float2(a.x * b, a.y * b);  // lineOfSight 中 a 为平面位移，b 为已走比例，两个分量用相同比例缩放。
 }
 inline __host__ __device__ float2 operator*(float b, float2 a)
 {
@@ -1265,7 +1265,7 @@ inline __device__ __host__ uint4 clamp(uint4 v, uint4 a, uint4 b)
 ////////////////////////////////////////////////////////////////////////////////
 // dot product
 ////////////////////////////////////////////////////////////////////////////////
-
+// 二维向量与自身点乘得到 x²+y²，即平面距离的平方。
 inline __host__ __device__ float dot(float2 a, float2 b)
 {
     return a.x * b.x + a.y * b.y;
@@ -1310,7 +1310,7 @@ inline __host__ __device__ uint dot(uint4 a, uint4 b)
 ////////////////////////////////////////////////////////////////////////////////
 // length
 ////////////////////////////////////////////////////////////////////////////////
-
+// lineOfSight 用这个重载算水平距离，高差单独作为仰角计算的分子。
 inline __host__ __device__ float length(float2 v)
 {
     return sqrtf(dot(v, v));

@@ -2232,6 +2232,35 @@ A 提交 Signal，提供本轮 fence，随后设置谓词并通知 B。B 通过�
 
 </details>
 
+## 看得见更高的山吗
+
+先打开[剖面图](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.html#profile)，眼高是 2，第 3 步的高度是 6。第 4 步已经高到 7，为什么还会被挡住？把它调到 8 会怎样？
+
+<details>
+<summary>把眼睛和第 3 步的连线再延长一步</summary>
+
+斜率为 `(6 − 2) / 3 = 4/3`。第 4 步的视线高度是 `2 + 4 × 4/3 ≈ 7.333`。地形高 7 时在下面，高 8 时越过这条线。使用默认地形的[第 272 号样本](knowledge.md#第-272-号点为什么被挡住)也可以这样推。
+
+</details>
+
+在[前缀表](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.html#scan)选第 6 步。第 3、6 步仰角相同。为什么 GPU 和 CPU 各给了一个答案？能否直接把 [GPU 的 `<=`](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L360) 改成 `<`？
+
+<details>
+<summary>区分第一次达到最高角和后来追平它</summary>
+
+包含式扫描满足 `P[i] = max(P[i−1], A[i])`，所以 `P[i] < A[i]` 对有限角始终不成立。若按 [CPU 参考](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L387) 的严格规则，第 6 步是下标 5，应判断 `A[5] > P[4]`。两者都是 `atan(4/3)`，结果为 0。下标 0 单独使用初始角 −90°，避免读负下标。[实测和修复](knowledge.md#共线时到底比较谁)
+
+</details>
+
+在[默认实测图](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.html#trace)输入下标 272。谁读取高度图，谁写标记？如果在下标 256 和 512 处分别重新扫描，会丢失什么？
+
+<details>
+<summary>区分线程块边界、纹理地址和数组下标</summary>
+
+两个自写内核中都是 block 1、thread 16。第一个在第 273 步读取纹素 (273, 2)，对应主机下标 20273，写 `angles[272]`。第二个读取两个角度数组的第 272 项，写 `visibilities[272]`。前缀覆盖整条射线。重启会丢掉 0～255 的最高角，恰好本例 256 自己又创了新高，不能据此认为可以任意切段。再选 512，它的角仅约 4.264°，重启会丢掉 271 的最高角 10.985°，这次会误判。[三个阶段](knowledge.md#同一条射线的三步计算)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
