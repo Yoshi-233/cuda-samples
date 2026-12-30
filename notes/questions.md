@@ -1890,10 +1890,22 @@ n = 4 时 x 转成 1，点积为 0。n = 12 时 x 转成 1 + 2⁻¹⁰，点积�
 
 </details>
 
+## 查两次 2 为什么得到两个 1
+
+打开[边界图](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.html#bounds)，选“有两个 2”。在 `{0,2,2,4,6,8}` 中查询 `{2,2}`，下界为何是 `{1,1}`？改查 3 或 9，边界各是多少？如果 `FindIf` 在 5 个元素中没有命中，又该怎样判断？
+
+<details>
+<summary>核对下标、重复次数和数组末尾</summary>
+
+每个查询都独立搜索完整的有序表。两个 2 都得到下界 1、上界 3，所以相等区间为 `[1,3)`，共 2 项。查 3 得 `[3,3)`，查 9 得 `[6,6)`，两者都没有命中。后者的 6 是数组长度，不能解引用。5 项输入的 `FindIf` 无匹配时结果为 5，读取元素前判断 `index < 5`。[调用方式与实测](knowledge.md#cubdevicefind-返回哪个下标)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
 | --- | --- |
+| CUB、cuBLAS、cuDNN 能在同一条推理流程里一起用吗？ | [卷积、矩阵乘法与候选框处理](knowledge.md#与-cublas-和-cudnn-怎样配合) |
 | 前四个 GEMM 和 simple 版也用 Tensor Core 吗？看到 `wmma::` 就能确定正在做矩阵乘加吗？ | [五个简版的乘加位置与 WMMA 分工](knowledge.md#前四个-gemm-也用-tensor-core-吗) · [对照 TF32 的转换与乘加](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L789) |
 | 流捕获和手动建图怎样选？五次提交变一次怎么算？和 TensorFlow 1.x 有什么相似之处？ | [选型、开销与执行层次](knowledge.md#哪些场合用流捕获或显式建图) |
 | 没有 clear 会不会让三个节点相互等待？ | [多出直接依赖和成环的区别](knowledge.md#跳过-clear-会产生循环依赖吗) |

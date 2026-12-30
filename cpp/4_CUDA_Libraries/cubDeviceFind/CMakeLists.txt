@@ -20,9 +20,13 @@ find_package(CUDAToolkit REQUIRED)
 
 # Fetch CCCL via CPM.
 # Override with -DCCCL_SOURCE_DIR=/path/to/cccl to use a local checkout
+# cub/device/device_find.cuh 从 CCCL 3.3 开始提供。工具包内置的 CUB 若版本较早，
+# 可以通过下方的 CPM 引入本例选定的版本，无须替换整个 CUDA Toolkit。
 set(CCCL_SAMPLES_CCCL_TAG "v3.3.3" CACHE STRING
     "Tag/branch of NVIDIA/cccl to fetch for the CCCL samples")
 
+# 父工程已有 CCCL::CCCL 时复用它。单独构建时，可把 CCCL_SOURCE_DIR 设为本地
+# CCCL 源码根目录（含 cub、thrust 和 libcudacxx），留空则按上面的标签获取。
 if(NOT TARGET CCCL::CCCL)
     include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/CPM.cmake")
     if(DEFINED CCCL_SOURCE_DIR AND NOT CCCL_SOURCE_DIR STREQUAL "")
@@ -44,6 +48,8 @@ target_compile_options(cubDeviceFind PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extend
 
 target_compile_features(cubDeviceFind PRIVATE cxx_std_17 cuda_std_17)
 
+# CUDA::cudart 提供运行时接口。CCCL::CCCL 把 CUB、Thrust 和 libcu++ 的头文件
+# 搜索路径等编译要求传给当前目标，算法模板在编译 .cu 时实例化。
 target_link_libraries(cubDeviceFind PRIVATE
     CUDA::cudart
     CCCL::CCCL

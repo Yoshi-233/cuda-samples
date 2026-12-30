@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cubDeviceFind · 看下标，找边界</title>
+<style>
+:root{--fg:#142e44;--sub:#466074;--teal:#086957;--blue:#285db0;--border:#d7e1e9;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:#f0f5f7;color:var(--fg);font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:930px;margin:auto;padding:28px 18px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,4vw,33px);line-height:1.25;margin:6px 0}
+h2{font-size:19px}
+a{color:#215997;text-underline-offset:3px;font-size:14px}
+.top,.controls{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+section{background:#fff;border:1px solid var(--border);border-radius:14px;padding:20px;margin:15px 0}
+.tag{color:var(--teal);font:700 14px var(--mono);letter-spacing:.06em}
+small,.note{font-size:14px;color:var(--sub)}
+button{font:inherit;font-size:14px;padding:6px 12px;color:var(--fg);background:#fff;border:1px solid #afc1cf;border-radius:8px;cursor:pointer}
+button[aria-pressed=true]{color:white;background:var(--fg);border-color:var(--fg)}
+button:hover{border-color:var(--fg)}
+:focus-visible{outline:3px solid #d58a10;outline-offset:3px}
+.choices{display:flex;gap:6px;flex-wrap:wrap}
+.controls{margin:14px 0}
+#key{width:clamp(128px,28vw,245px);accent-color:var(--teal);vertical-align:middle}
+.track{display:grid;gap:5px;grid-template-columns:repeat(var(--n),minmax(0,1fr));text-align:center;font-family:var(--mono);margin:10px 0 6px}
+.cell span,.cell strong{display:block}
+.cell span{font-size:14px;color:var(--sub)}
+.cell strong{background:#f1f4f8;border:1px solid var(--border);font-size:20px;padding:7px 0;border-radius:7px;margin:3px 0}
+.cell.end strong{background:white;border-style:dashed;font-size:15px;line-height:33px}
+.cell.active strong{background:#dcf5eb;border-color:#71b7a3;color:var(--teal)}
+.cell.first strong{background:var(--teal);border-color:var(--teal);color:white}
+.labels{display:grid;grid-template-rows:1fr 1fr;gap:3px}
+.labels b{font-size:13px;line-height:22px;border-radius:4px;letter-spacing:.035em}
+.lb{background:var(--teal);color:white}
+.ub{background:var(--blue);color:white}
+.line{padding:10px 14px;border-radius:8px;background:#eef4f8;overflow-wrap:anywhere;margin-top:9px}
+#findTrack b{font-size:12px;color:var(--teal)}
+#keyValue{display:inline-block;min-width:2em;text-align:center;color:var(--teal);font:bold 19px var(--mono)}
+#searches button{font-family:var(--mono);padding:5px 10px}
+.details{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.details .line{font-size:14px}
+.details b{color:var(--teal)}.details div:last-child b{color:var(--blue)}
+#boundsResult{background:var(--fg);color:white}
+@media(max-width:700px){main{padding:13px 8px}section{padding:13px}.track{gap:3px}.cell strong{font-size:16px}.cell.end strong{line-height:26.4px;font-size:12px}.cell span{font-size:12px}#findTrack{grid-template-columns:repeat(8,minmax(0,1fr));gap:5px 3px}#findTrack.short{grid-template-columns:repeat(5,minmax(0,1fr))}.details{grid-template-columns:1fr;gap:0}.details .line,.line{font-size:14px}#key{width:48vw}button{padding:6px 9px}body{font-size:15px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="top"><span class="tag">CUDA 04 / cubDeviceFind</span><a href="cubDeviceFind.cu#L291">打开 main · 291</a></div>
+  <h1>返回的下标，指向哪个值？</h1>
+  <p class="note">每格上方是从 0 开始的下标，格内是数组中的值。末尾的 end 代表数组长度。</p>
+</header>
+<section id="find">
+  <div class="top"><h2>① FindIf 找第一个命中</h2><a href="cubDeviceFind.cu#L72">run_find_if · 72–124</a></div>
+  <div class="controls"><div class="choices" id="findChoices"></div></div>
+  <div id="findTrack" class="track"></div>
+  <p id="findResult" class="line" aria-live="polite"></p>
+  <p class="note">深绿色标出最早命中的下标。浅绿色的元素也满足条件。乱序数组来自额外的对照实验。</p>
+</section>
+<section id="bounds">
+  <div class="top"><h2>② 对照上下界</h2><div><a href="cubDeviceFind.cu#L126">LowerBound · 126</a>　<a href="cubDeviceFind.cu#L191">UpperBound · 191</a></div></div>
+  <div class="controls">
+    <div class="choices"><button id="dups">有两个 2</button><button id="plain">原例的偶数表</button></div>
+    <label for="key">查找 <output id="keyValue" for="key">2</output><input type="range" min="-1" max="9" step="1" id="key" value="2"></label>
+  </div>
+  <div id="searches" class="choices"></div>
+  <div id="boundsTrack" class="track"></div>
+  <div class="details">
+    <div class="line"><b>LB · 第一个 ≥ 查询值</b><p id="lbText"></p></div>
+    <div class="line"><b>UB · 第一个 &gt; 查询值</b><p id="ubText"></p></div>
+  </div>
+  <p id="boundsResult" class="line" aria-live="polite"></p>
+  <p class="note" id="batch"></p>
+</section>
+<footer class="note">页面在浏览器里按升序规则复算。试试依次查 2、3、8、9，观察空区间和数组末尾的区别。<a href="../../../notes/knowledge.md#cubdevicefind-返回哪个下标">回看笔记</a></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const put=(id,s)=>$(id).textContent=s;
+const press=(el,b)=>el.setAttribute('aria-pressed',String(b));
+const src=Array.from({length:16},(_,i)=>i),extra=[48,212,75,240,50];
+const cases=[[src,9,'原例 > 9'],[extra,200,'乱序 > 200'],[extra,212,'乱序 > 212'],[extra,250,'没有命中 > 250']];
+function buttons(id,labels,fn){
+ return labels.map((s,i)=>{const b=document.createElement('button');b.textContent=s;b.onclick=()=>fn(i);$(id).append(b);return b});
+}
+function renderTrack(id,arr,cls,msg){
+ $(id).style.setProperty('--n',arr.length);
+ $(id).innerHTML=arr.map((v,i)=>'<div class="cell '+cls(i)+'"><span>['+i+']</span><strong>'+v+'</strong>'+msg(i)+'</div>').join('');
+}
+const fc=buttons('findChoices',cases.map(c=>c[2]),find);
+function find(k){
+ const [a,t]=cases[k],j=a.findIndex(x=>x>t),pos=j<0?a.length:j;
+ fc.forEach((b,i)=>press(b,i===k));
+ $('findTrack').classList.toggle('short',a.length===5);
+ renderTrack('findTrack',a,i=>i===j?'first':a[i]>t?'active':'',i=>i===j?'<b>首个</b>':'');
+ put('findResult','d_out[0] = '+pos+'。'+(j<0?'这个下标等于数组长度，所有元素都不大于 '+t+'。不能读取 d_in['+pos+']。':'第一个大于 '+t+' 的值是 d_in['+j+'] = '+a[j]+'。'));
+}
+const ranges=[[0,2,2,4,6,8],[0,2,4,6,8]],keys=Array.from({length:11},(_,i)=>i-1);
+let mode=0;
+const kc=buttons('searches',keys,i=>{ $('key').value=keys[i];bounds() });
+function search(a,x,upper){
+ let l=0,r=a.length;
+ while(l<r){
+   const m=l+Math.floor((r-l)/2);
+   if(upper ? a[m]<=x : a[m]<x)l=m+1;
+   else r=m;
+ }
+ return l;
+}
+function bounds(){
+ const a=ranges[mode],x=+$('key').value,l=search(a,x,false),u=search(a,x,true);
+ press($('dups'),mode===0);press($('plain'),mode===1);
+ put('keyValue',x);kc.forEach((b,i)=>press(b,keys[i]===x));
+ renderTrack('boundsTrack',[...a,'end'],i=>i===a.length?'end':i>=l&&i<u?'active':'',
+    i=>'<div class="labels">'+(i===l?'<b class="lb">LB</b>':'<span></span>')+(i===u?'<b class="ub">UB</b>':'<span></span>')+'</div>');
+ const explain=j=>j===a.length?'下标 '+j+' 是末尾，已经没有元素。':'下标 '+j+'，指向值 '+a[j]+'。';
+ put('lbText',explain(l));put('ubText',explain(u));
+ put('boundsResult','['+l+', '+u+')　'+(l===u?'区间为空，数组中没有 '+x+'。':'共有 '+(u-l)+' 个 '+x+'，占用下标 '+a.map((v,i)=>v===x?i:null).filter(v=>v!==null).join('、')+'。'));
+ put('batch',mode===0?'源码里 d_values = {2, 2}，即独立查询两次 2，所以 d_lb = {1, 1}，d_ub = {3, 3}。':'源码批量查询 {1, 3, 5, 7}，LowerBound 输出 {1, 2, 3, 4}。');
+}
+$('key').oninput=bounds;
+$('dups').onclick=()=>{mode=0;$('key').value=2;bounds()};
+$('plain').onclick=()=>{mode=1;$('key').value=5;bounds()};
+find(0);bounds();
+</script>
+</body>
+</html>

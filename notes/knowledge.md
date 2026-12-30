@@ -4906,3 +4906,61 @@ T400 运行原例时，VMM 为 1、通用压缩为 0，返回 [EXIT_WAIVED](../c
 3. `10485760 = 1706 × 6144 + 4096`。编号 0～4095 的线程各处理 1707 项，其余线程处理 1706 项。线程 4095 最后访问 10485759。线程 4096 最后访问 10479616，再加 6144 正好等于 n，循环条件不成立。
 
 [计时区间](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L129)只包含一次 SAXPY，分配和初始化在区间外。读 x、读 y、写 z 对应每项 `16 + 16 + 16 = 48` 字节，合计 503316480 字节，即 480 MiB。毫秒换秒乘 1000，字节换十进制 TB 除以 10¹²，合起来就是 `503316480 / 6.771 / 10⁹ ≈ 0.0743 TB/s`。原例按三位小数打印 0.074 TB/s。单次结果适合复核单位，未测可压缩显存的性能。
+
+## cubDeviceFind 返回哪个下标
+
+[按条件查找](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.html#find) · [移动查询值观察上下界](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.html#bounds) · [自测](questions.md#查两次-2-为什么得到两个-1)
+
+[main](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.cu#L291) 依次运行三项测试，`ok &= ...` 保证前一项返回 false 后仍会尝试下一项。三个 CUB 接口的函数返回值都是 `cudaError_t`，交给 `checkCudaErrors` 检查。下标由 GPU 写入设备端输出数组。所有下标从 0 开始。
+
+| 函数 | 这个例子给定的条件 | GPU 输出 |
+| --- | --- | --- |
+| [FindIf](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.cu#L72) | 输入 0～15，找首个大于 9 的元素 | `{10}` |
+| [LowerBound](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.cu#L126) | 在 `{0,2,4,6,8}` 中分别找 1、3、5、7 的下界 | `{1,2,3,4}` |
+| [LowerBound 和 UpperBound](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.cu#L191) | 在 `{0,2,2,4,6,8}` 中独立查询两次 2 | 下界 `{1,1}`，上界 `{3,3}` |
+
+### 一次查询字节数，一次真正搜索
+
+[第 66～82 行](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.cu#L66)的 `is_greater_than_t predicate{9}` 把阈值放进一个函数对象。`predicate(10)` 调用它的 `operator()`，得到 `10 > 9`。`__host__ __device__` 让这段判断能在 CPU 和 GPU 编译。原例 CPU 参考值另外使用 `std::find_if` 和等价的 lambda。
+
+1. [第 89 行](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.cu#L89)只把临时存储指针设为 `nullptr`。`temp_bytes` 是主机端 `size_t`，CUB 通过引用写出需要的字节数。输入、输出迭代器照传。临时实验把 `d_out[0]` 预填为 −77，查询后仍为 −77。
+2. [第 93～103 行](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.cu#L93)使用 `device_vector<char>` 管理设备上的临时空间。`sizeof(char) = 1`，所以元素个数等于字节数。`raw_pointer_cast(temp.data())` 取得原始设备指针，数据留在显存。再次调用提交搜索，省略流参数时使用默认流。临时空间由调用者持有，要保留到 GPU 用完。
+3. [第 106～118 行](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.cu#L106)主机线程等待当前设备先前提交的工作完成，读取 `d_out[0]`。临时跟踪版中块 0 的线程 9 判断 9 得假、线程 10 判断 10 得真。线程分工取决于库实现，接口保证的是满足条件的最小输入下标。主机减去起始迭代器，得到相同的下标。各局部向量在函数退出时释放自己管理的存储。
+
+**实测字节数**　CCCL 3.3.3 本例的 `FindIf` 查询到 511 字节。[分配请求](https://github.com/NVIDIA/cccl/blob/v3.3.3/cub/cub/device/dispatch/dispatch_find.cuh#L145-L159)计入一个位置变量，[对齐计算](https://github.com/NVIDIA/cccl/blob/v3.3.3/cub/cub/util_temporary_storage.cuh#L55-L71)把大小向上取整到 256，再预留最多 255 字节供首地址对齐。两种边界查询各得到 1 字节，这版 [ForEachN](https://github.com/NVIDIA/cccl/blob/v3.3.3/cub/cub/device/device_for.cuh#L264-L279) 用这个值维持两次调用的约定。实际开发按查询值分配。相同配置反复执行，可以在循环外准备空间，确保同一时刻没有其他任务占用它。
+
+**乱序对照**　临时程序用 5 个图像分块的亮度值 `{48,212,75,240,50}`。第一个大于 200 的值是 212，输出下标 1。改查大于 250 的值时输出 5。按 [DeviceFind 接口约定](https://github.com/NVIDIA/cccl/blob/v3.3.3/cub/cub/device/device_find.cuh#L29-L34)，无匹配时写入输入长度，取值前要检查 `index < num_items`。
+
+### 两个边界怎样圈出重复值
+
+[第 131～161 行](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.cu#L131)用 `d_range` 存有序数据，用 `d_values` 存待查的值。每个查询都有独立的结果，所以分配 `d_values.size()` 个输出位置。这里的 `cuda::std::less{}` 对应升序。比如 `d_values[2] = 5`，在偶数表中第一个大于等于 5 的值是 6，故 `d_out[2] = 3`。该版本的[边界查找实现](https://github.com/NVIDIA/cccl/blob/v3.3.3/cub/cub/device/device_find.cuh#L185-L209)把查询值和输出位置配对，并行处理多项查询，每一项在同一张表中二分查找。
+
+[第 200～203 行](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.cu#L200)换成带重复值的有序表。下界 LB 找第一个 `≥ x` 的下标，上界 UB 找第一个 `> x` 的下标。相等元素位于 `[LB,UB)`，数量为 `UB - LB`。
+
+```text
+下标     0  1  2  3  4  5   6
+值       0  2  2  4  6  8  end
+查 2        ↑     ↑
+           LB    UB
+```
+
+| 查找值 | LB | UB | 解释 |
+| ---: | ---: | ---: | --- |
+| 2 | 1 | 3 | 下标 1、2 等于 2，下标 3 已指向 4 |
+| 3 | 3 | 3 | 3 不存在，可以插在原下标 3 的 4 前面 |
+| 8 | 5 | 6 | 8 位于最后一格，上界为数组长度 |
+| 9 | 6 | 6 | 两个边界都在末尾，没有可读元素 |
+
+在工程里，如果按时间戳升序保存相机帧，查找时间段 `[t0,t1)` 可以各求一次下界，取 `[LB(t0),LB(t1))`。要包含恰好等于 `t1` 的所有帧，右端换成 `UB(t1)`。
+
+### 与 cuBLAS 和 cuDNN 怎样配合
+
+以视觉推理为例，可以用 [cuDNN](https://docs.nvidia.com/cudnn/overview) 做卷积，用 [cuBLAS](https://docs.nvidia.com/cuda/cublas/index.html) 做全连接层的矩阵乘法，再用 [CUB](https://github.com/NVIDIA/cccl) 在设备上处理候选框。查首个超过阈值的结果可用 `FindIf`，要保留全部命中项可用 `DeviceSelect::If`。各库的功能有重叠，例如 cuDNN 也支持矩阵乘法。衔接时确认数据类型和布局一致，按流的顺序或用事件保证前一步已经写完，临时空间保留到最后一次使用结束。
+
+**复现**　T400、CUDA 13.2.51、CCCL 3.3.3。系统工具包所带 CUB 3.2 缺少此头文件，本次在忽略的 `build/deps` 下保留了 [CMake 指定的版本](../cpp/4_CUDA_Libraries/cubDeviceFind/CMakeLists.txt#L25)。在当前工作区直接运行 `./build/cubDeviceFind/cubDeviceFind`，三组均为 `OK`，结尾为 `Done`。其他机器从仓库根目录构建时，可让 CMake 拉取固定版本，或在配置时指定 `-DCCCL_SOURCE_DIR` 指向本地 CCCL 源码。显卡架构 75 对应这里的 T400。
+
+```bash
+cmake -S cpp/4_CUDA_Libraries/cubDeviceFind -B build/cubDeviceFind -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/cubDeviceFind --parallel 2
+./build/cubDeviceFind/cubDeviceFind
+```
