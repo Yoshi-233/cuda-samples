@@ -2174,6 +2174,35 @@ Warp 2 的 lane 0 首先写入该 Warp 的 62 个右上点的计数。Warp 1 负
 
 </details>
 
+## 谁在等旋转完成
+
+打开[时序图的第 3 步](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.html#wait)。线程 B 已通过 `m_condVar.wait`。此时能否删除流中的 `cudaWaitExternalSemaphoresAsync`？反过来，能否让 B 在线程 A 调用 Signal 之前就拿刚分配的 fence 提交 Wait？
+
+<details>
+<summary>分清谁等提交和谁等执行</summary>
+
+A 提交 Signal，提供本轮 fence，随后设置谓词并通知 B。B 通过条件变量后可提交针对该 fence 的 Wait。生产者的 GPU 指令可能仍在执行，只有流 B 的 Wait 完成，后面的灰度核函数才能安全读取彩色结果。本例没有预先构造可等待的确定性 fence。两处等待都保留。[同一幅图的两次等待](knowledge.md#同一幅图的两次等待)
+
+</details>
+
+看[共享对象](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.html#buffers)。旋转端与灰度端都叫 `d_outputBuf`，它们的数值一定相同吗？灰度端会不会读取 `imageBufObj`？为什么它申请了读写权限？
+
+<details>
+<summary>沿着偏移 2099200 跟踪一次访问</summary>
+
+两端分别映射同一个 `rawBufObj`，指针数值无须相同。对 1024 列的图，坐标 (512,512) 在线性区的像素下标是 524800，字节偏移 2099200。灰度线程在本端映射中读取该处原值并原地覆盖，所以要读写权限。只有旋转端把 `imageBufObj` 映射成输入纹理。[跟踪同一像素](knowledge.md#从纹理到线性缓冲区的同一个像素)
+
+</details>
+
+在[像素图](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.html#pixel)中点 (333,256)。哪两个线程分别写了这个像素？如果显示模块还要同时读取彩色版本，原地改成灰度会有什么风险？
+
+<details>
+<summary>对照二维和一维线程，再检查缓冲区复用</summary>
+
+旋转端是块 (41,32) 的线程 (5,0)，写入下标 262477，字节偏移 1049908。灰度端是块 256 的线程 333。普通 CUDA 对照得到 `(81,76,57,0) → (75,75,75,0)`。若其他使用方仍需要彩色版本，要保护它读完再覆盖，或给灰度结果另设输出区。只等生产者完成写入不能说明所有读者都已用完。
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

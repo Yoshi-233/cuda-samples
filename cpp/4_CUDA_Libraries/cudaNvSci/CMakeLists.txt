@@ -14,12 +14,14 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# 查找 cmake/Modules/FindNVSCI.cmake 规定的 NvSciBuf 和 NvSciSync 头文件及库。只有 CUDA Toolkit 仍可能缺少它们。
 find_package(NVSCI)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "QNX")
     if(NVSCI_FOUND)
         message(STATUS "FOUND NVSCI libs: ${NVSCIBUF_LIB} ${NVSCISYNC_LIB}")
         message(STATUS "Using NVSCI headers path: ${NVSCIBUF_INCLUDE_DIR} ${NVSCIBUF_INCLUDE_DIR}")
+        # main.cpp 载图并创建应用，cudaNvSci.cpp 协调共享与同步，imageKernels.cu 实现两个 CUDA 计算步骤。
         add_executable(cudaNvSci imageKernels.cu cudaNvSci.cpp main.cpp)
         target_compile_options(cudaNvSci PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(cudaNvSci PRIVATE cxx_std_17 cuda_std_17)
@@ -43,6 +45,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "QNX")
         include(InstallSamples)
         setup_samples_install()
     else()
+        # 这是配置阶段跳过创建目标，尚未执行 main 的设备筛选。可单独用普通 CUDA 数组和 Event 对照图像计算，见学习笔记。
         message(STATUS "NvSCI not found - will not build sample 'cudaNvSci'")
     endif()
 else()

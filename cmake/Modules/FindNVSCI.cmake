@@ -8,6 +8,7 @@
 #  NVSCISYNC_LIBRARY  - NVSCI sync library
 
 # Find the libraries
+# 两个库分别管理缓冲区和同步对象。CUDA Runtime 提供导入接口，工具包本身未必包含这两个平台库。
 find_library(NVSCIBUF_LIBRARY
     NAMES nvscibuf libnvscibuf
     PATHS 
@@ -40,6 +41,7 @@ find_path(NVSCISYNC_INCLUDE_DIR
 )
 
 include(FindPackageHandleStandardArgs)
+# 库和头文件共四项都查到才会设置 NVSCI_FOUND 为真。上层示例根据这个结果决定是否创建构建目标。
 find_package_handle_standard_args(NVSCI
     REQUIRED_VARS 
         NVSCIBUF_LIBRARY

@@ -5764,3 +5764,136 @@ echo "$?"
 - **原规模**　将 x 预填成 1 代表旧值，让两个 rank 在同一张卡上分阶段执行原例的行循环和 SpMV。先初始化一组并乘，再初始化另一组并乘，交换次序后重做。两种次序各有 3413 个分界行非零。rank 0 先乘时，`Ax[6143] ≈ 0.20377953`。两组都初始化后再乘，则所有输出为零。按后一个顺序用同一张卡分阶段调用原例的向量、乘法与点积函数，8 轮累计 17 次点积，最终残差范数约 7.16×10⁻⁶，原方程最大绝对差约 3.58×10⁻⁷。
 - **1024 行小矩阵**　主对角为 10，两侧为 1，两个 512 线程的块分别模拟两组，各有独立的部分和，沿用锁页标志协议。轮流延迟一组初始化。只等本组时 48 次首轮乘法各有一行出错，延迟 rank 0 影响第 512 行，延迟 rank 1 影响第 511 行。改成两组会合后 48 次全为零。
 - **独立验算**　在上述小矩阵上再跑完整循环，每种延迟方向各测 12 次。若首轮错误地用旧值 1 替代了相邻的 0，受影响行的残差就从 1 变成 0，相当于改了右端向量。迭代沿着这个错误的起点继续，递推残差范数仍能降到 2.73×10⁻⁶，但代回原方程最大绝对差约 1。跨组等待后，最大绝对差约为 9.09×10⁻⁷。原例最终打印的 [err](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L908) 和决定通过的 [sqrt(r1)](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.cu#L909) 检查的量不同。
+
+## 同一幅图的两次等待
+
+[对象关系](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.html#buffers) · [六步时序图](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.html#wait) · [可选像素](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.html#pixel) · [单卡复现](#用普通-cuda-对照两个核函数) · [自测](questions.md#谁在等旋转完成)
+
+从 [main.cpp](../cpp/4_CUDA_Libraries/cudaNvSci/main.cpp#L112) 进入 [runCudaNvSci](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L627)。两个 CPU 线程分别向各自的非阻塞 CUDA 流提交工作。[构造函数](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L600)在一张合格卡时让两端使用同一设备，有多张时选择前两张。示例在一个进程中处理一幅图。可以把它和[之前的 DMA-BUF 导入](#从-drm-prime-到-cuda-外部内存)对照。Linux 的 DMA-BUF 负责共享存储，dma_fence 表达异步操作的完成点。这里拿到的是 NvSci 对象，没有传 DMA-BUF fd。[Linux 缓冲区与同步](https://docs.kernel.org/driver-api/dma-buf.html)
+
+### 两个缓冲区和一次交接
+
+| 对象 | 使用者 | 怎样进入 CUDA |
+| --- | --- | --- |
+| [imageBufObj](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L643) | 旋转端 | 图像分配 → 外部内存 → [一层 mipmapped array](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L354) → [第 0 层](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L361) → 绑定为输入纹理。 |
+| [rawBufObj](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L637) | 旋转端写，灰度端读写 | 同一对象两次分别导入。两端各映射为自己的 [d_outputBuf](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L298)，[消费者的映射](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L571)也从字节偏移 0 开始。 |
+| [syncObj](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L654) | 发信号端和等待端 | 分别导入为 [signalSem](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L250) 和 [waitSem](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L523)，表示两个角色使用同一个同步对象。 |
+| [fence](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L623) | 两端 CPU 线程共享它的存储 | 一次 Signal 提供本次完成点，随后为这次完成点提交 Wait。它与常驻的同步对象用途不同。 |
+
+**先约定要求，再分配。** 两端通过各自的属性列表说明大小、权限、GPU UUID 等，主线程把列表交给 `NvSciBufAttrListReconcile`，再调用 `NvSciBufObjAlloc`。图像输入[只有一份要求](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L687)，线性中间区[需要两份](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L677)。灰度端也要写结果，因此申请 ReadWrite。这里的 RawBuffer 表示线性存储，与相机传感器 RAW 格式无关。同步对象也要协调[信号端](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L104)和[等待端](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L441)的要求。[NvSciBuf 属性协商与分配](https://developer.nvidia.com/docs/drive/drive-os/6.0.10/public/drive-os-linux-sdk/api_reference/group__nvscibuf__obj__api.html)
+
+**再导入和映射。** [导入](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L289)得到 `cudaExternalMemory_t`，映射后才有指针可做下标运算。两端的指针数值可以不同。1024 × 1024 × 4 = 4194304 字节即 4 MiB，是线性交接区的大小。输入图像另有 [BlockLinear 布局和留白](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L175)，实际存储大小应查询属性。它在 [H2D](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L365) 中接收 1024 行，CPU 源行距和复制的有效行宽均为 4096 字节。两步计算间共享中间结果，省去显式搬运，读入和保存文件仍有 H2D 和 D2H。
+
+### 一次等提交一次等执行
+
+```text
+CPU A  提交上传、旋转和 Signal，得到本次 fence → workSubmitted = true → 通知
+CPU B  条件变量等谓词为真 → 提交 Wait、灰度与回拷 → 等流 B 完成 → 存盘
+
+流 A   上传 image → 纹理采样并写 raw → Signal
+                                        ↓  本轮 fence 满足
+流 B                              Wait 通过 → 原地灰度 → D2H
+```
+
+1. [线程 A](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L576) 持锁提交 Signal，准备好本次 fence 后再设谓词、发通知。若[线程 B](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L595)先到，它在等条件变量时释放互斥锁。收到通知后还要重新取得锁并检查谓词。A 先通知也可以，B 进来先查谓词。
+2. [cudaSignalExternalSemaphoresAsync](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L266) 令本例的 Signal 排在旋转之后，传入的 fence 供后续 Wait 使用。CPU 调用返回时，旋转可能仍在运行。[cudaWaitExternalSemaphoresAsync](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L540) 把等待排在流 B，后面的灰度操作必须等对应信号满足才能访问 raw。两个调用都传入一个信号量，flags 为 0，保留默认的 NvSciBuf 内存同步。[CUDA 与 NvSci 的互操作](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/graphics-interop.html) · [CUDA 13.2 外部资源 API](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-runtime-api/group__CUDART__EXTRES__INTEROP.html)
+3. [cudaStreamSynchronize](../cpp/4_CUDA_Libraries/cudaNvSci/imageKernels.cu#L120) 让 CPU 线程 B 等回拷完成，之后文件助手才可以从锁页数组读数据。[join](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L670) 等两个 CPU 线程退出。若改成连续视频，生产者重用同一缓冲区前还要知道下游已读完，或使用多份缓冲区并跟踪每份的完成点。
+
+### 从纹理到线性缓冲区的同一个像素
+
+[旋转入口](../cpp/4_CUDA_Libraries/cudaNvSci/imageKernels.cu#L141)使用 128 × 128 个块，每块 8 × 8。下标从 0 开始，输出列 x、行 y 都为 512 时，块 (64,64) 的线程 (0,0) 减去图像中心后得到 (0,0)，所以 0.5 弧度旋转后仍采样 UV (0.5,0.5)。[线性过滤](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L389)下，纹素坐标为 `0.5 × 1024 - 0.5 = 511.5`，恰落在四个纹素之间。[CUDA 纹理线性过滤](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-c-programming-guide/index.html#linear-filtering)
+
+| 原图坐标 (x,y) | R | G | B |
+| --- | ---: | ---: | ---: |
+| (511,511) | 194 | 197 | 190 |
+| (512,511) | 192 | 194 | 186 |
+| (511,512) | 195 | 198 | 189 |
+| (512,512) | 196 | 197 | 189 |
+| 四个值等权平均 | 194.25 | 196.5 | 188.5 |
+
+- [读纹理](../cpp/4_CUDA_Libraries/cudaNvSci/imageKernels.cu#L75)返回归一化 float4，按通道乘 255 再转整数。原图由 [sdkLoadPPM4](../Common/helper_image.h#L265) 补第四字节 0。对照中[打包写入](../cpp/4_CUDA_Libraries/cudaNvSci/imageKernels.cu#L78) `0x00BCC4C2`，在小端机器上依次为 (194,196,188,0)。
+- 像素下标 `512 × 1024 + 512 = 524800`，字节偏移 `524800 × 4 = 2099200`。因为灰度核函数每块有 1024 个线程，同一像素对应[一维块 512 的线程 512](../cpp/4_CUDA_Libraries/cudaNvSci/imageKernels.cu#L85)。换成 `uchar4*` 后元素仍为 4 字节。
+- [灰度](../cpp/4_CUDA_Libraries/cudaNvSci/imageKernels.cu#L94)按 `194 × 0.30 + 196 × 0.59 + 188 × 0.11 = 194.52` 得到 194。在原偏移写回 (194,194,194,0)，[sdkSavePPM4ub](../Common/helper_image.h#L348) 保存前三个分量。换一个位置 (640,512) 可看到采样移动到 UV 约 (0.609698,0.559928)，旋转结果为 (183,183,170,0)，灰度为 181。
+
+**移植时检查。** 默认图宽高是 8 的倍数，[旋转网格](../cpp/4_CUDA_Libraries/cudaNvSci/imageKernels.cu#L143)直接整除，无越界守卫。处理任意分辨率时要同时考虑向上取整和边界保护。读取[图像返回属性](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L318)时要核对 SDK 类型和长度，例如 DRIVE OS 6.0.10 的宽高属性为 uint32_t 数组，示例中统一用 uint64_t 解引用不宜照抄。[NvSciBuf 图像属性键](https://developer.nvidia.com/docs/drive/drive-os/6.0.10/public/drive-os-linux-sdk/api_reference/group__nvscibuf__attr__key.html)
+
+**回收顺序。** 先确认设备工作结束，销毁纹理等使用者，线性映射用 `cudaFree`，数组映射用 `cudaFreeMipmappedArray`，再释放导入的外部内存、信号量等句柄。原 NvSci 对象仍由应用管理。阅读[旋转端](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L109)和[灰度端](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.cpp#L445)析构时要留意原例的先后顺序。长期服务还应补上属性列表、fence、NvSci 对象和模块以及主机输入内存的清理。
+
+### 用普通 CUDA 对照两个核函数
+
+当前 T400 只有 CUDA Toolkit，未找到 NvSciBuf、NvSciSync 的开发头和库。[查找模块](../cmake/Modules/FindNVSCI.cmake#L45)需要四项都满足，否则[跳过创建原目标](../cpp/4_CUDA_Libraries/cudaNvSci/CMakeLists.txt#L49)。下面用普通 CUDA 数组、同一设备缓冲区和 Event 复用原例的两个核函数及纹理参数。只验证数据计算与流依赖，没有执行 NvSci 对象协商、导入、外部信号量和跨设备访问。
+
+<details>
+<summary>从仓库根目录构建对照程序并保存输出，目标为本机 SM 7.5</summary>
+
+```bash
+set -e
+sample=cpp/4_CUDA_Libraries/cudaNvSci
+out=build/cudaNvSci/event
+mkdir -p "$out"
+cp "$sample/teapot1024.ppm" "$out/"
+cat > "$out/event.cu" <<'CUDA_EXAMPLE'
+#include <string>
+#include "imageKernels.cu"
+#define OK(x) checkCudaErrors(x)
+
+int main() {
+    constexpr int W = 1024, H = 1024;
+    constexpr size_t bytes = size_t(W) * H * sizeof(uchar4);
+    unsigned int w = 0, h = 0;
+    unsigned char *host = nullptr;
+    if (!sdkLoadPPM4("teapot1024.ppm", &host, &w, &h) || w != W || h != H) return 1;
+    cudaStream_t a, b;
+    cudaEvent_t ready;
+    OK(cudaStreamCreateWithFlags(&a, cudaStreamNonBlocking));
+    OK(cudaStreamCreateWithFlags(&b, cudaStreamNonBlocking));
+    OK(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming));
+    cudaArray_t img;
+    auto fmt = cudaCreateChannelDesc<uchar4>();
+    OK(cudaMallocArray(&img, &fmt, W, H));
+    unsigned int *raw;
+    OK(cudaMalloc(&raw, bytes));
+    cudaResourceDesc res{};
+    res.resType = cudaResourceTypeArray;
+    res.res.array.array = img;
+    cudaTextureDesc desc{};
+    desc.normalizedCoords = true;
+    desc.addressMode[0] = desc.addressMode[1] = cudaAddressModeWrap;
+    desc.filterMode = cudaFilterModeLinear;
+    desc.readMode = cudaReadModeNormalizedFloat;
+    cudaTextureObject_t tex;
+    OK(cudaCreateTextureObject(&tex, &res, &desc, nullptr));
+
+    uchar4 *center;
+    OK(cudaMallocHost(&center, sizeof(uchar4)));
+    constexpr int i = 512 * W + 512;
+    OK(cudaMemcpy2DToArrayAsync(img, 0, 0, host, W * 4, W * 4, H, cudaMemcpyHostToDevice, a));
+    rotateKernel(tex, 0.5f, raw, W, H, a);
+    OK(cudaGetLastError());
+    // 在灰度覆盖之前把这 4 个字节留作观察。
+    OK(cudaMemcpyAsync(center, raw + i, 4, cudaMemcpyDeviceToHost, a));
+    OK(cudaEventRecord(ready, a));
+    OK(cudaStreamWaitEvent(b, ready, 0));
+    launchGrayScaleKernel(raw, "teapot1024.ppm", W, H, b);
+    // 上面的助手已等待流 b 的回拷完成。
+    uchar4 gray{};
+    OK(cudaMemcpy(&gray, raw + i, 4, cudaMemcpyDeviceToHost));
+    printf("(%d,%d,%d,%d) -> (%d,%d,%d,%d)\n",
+           center->x, center->y, center->z, center->w, gray.x, gray.y, gray.z, gray.w);
+    OK(cudaDestroyTextureObject(tex));
+    OK(cudaFreeArray(img));
+    OK(cudaFree(raw));
+    OK(cudaFreeHost(center));
+    OK(cudaEventDestroy(ready));
+    OK(cudaStreamDestroy(a));
+    OK(cudaStreamDestroy(b));
+    free(host);
+}
+CUDA_EXAMPLE
+nvcc -std=c++17 -O3 -arch=sm_75 -ICommon -I"$sample" "$out/event.cu" -o "$out/event"
+(cd "$out" && ./event)
+```
+
+</details>
+
+本机 CUDA 13.2.51 输出 `(194,196,188,0) -> (194,194,194,0)`，生成 `build/cudaNvSci/event/teapot1024_out.ppm`。另一个临时跟踪程序用两条 CPU 线程，在旋转执行前人为暂停生产流。此时已提交记录和等待，事件与消费者流的查询均返回 `cudaErrorNotReady`。放行后，原核函数产生的 1048576 个像素均满足 R=G=B，输出文件与上方单线程提交的对照逐字节相同。交互图取其中 96 × 96 个位置的实测数据。

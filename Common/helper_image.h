@@ -336,7 +336,7 @@ inline bool sdkSavePGM(const char *file, T *data, unsigned int w,
 inline bool sdkSavePPM4ub(const char *file, unsigned char *data, unsigned int w,
                           unsigned int h) {
   // strip 4th component
-  int size = w * h;
+  int size = w * h;  // 像素数。cudaNvSci 的输入数组每像素占 4 字节，写入 PPM 时只保留 RGB 三字节。
   unsigned char *ndata =
       (unsigned char *)malloc(sizeof(unsigned char) * size * 3);
   unsigned char *ptr = ndata;
@@ -345,11 +345,11 @@ inline bool sdkSavePPM4ub(const char *file, unsigned char *data, unsigned int w,
     *ptr++ = *data++;
     *ptr++ = *data++;
     *ptr++ = *data++;
-    data++;
+    data++;  // 跳过第 4 个分量。即使它是 0，文件中的灰度像素仍按前三个分量显示。
   }
 
   bool result = __savePPM(file, ndata, w, h, 3);
-  free(ndata);
+  free(ndata);  // 这里只释放临时 RGB 数组，调用者仍持有传入的四通道缓冲区。
   return result;
 }
 
