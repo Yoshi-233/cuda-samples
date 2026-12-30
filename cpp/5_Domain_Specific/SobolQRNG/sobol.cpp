@@ -90,6 +90,8 @@ int main(int argc, char *argv[])
     bool ok = true;
 
     // We will generate n_vectors vectors of n_dimensions numbers
+    // 默认生成 100000 个 100 维点，共 1000 万个 float。适合先假设 --vectors=8 --dimensions=3，
+    // 看成三行各八个数。第 2 号点的三维坐标分散在下标 2、10、18，和 randomFog 的 Sobol 布局一致。
     int n_vectors    = 100000;
     int n_dimensions = 100;
 
@@ -158,6 +160,8 @@ int main(int argc, char *argv[])
     float        *h_outputGPU  = 0;
 
     try {
+        // 方向表的行宽始终是 n_directions=32，输出数组行宽才是 n_vectors。
+        // 用上面的 8 点例子，方向表有 96 个 unsigned int，输出只有 24 个 float。
         h_directions = new unsigned int[n_dimensions * n_directions];
         h_outputCPU  = new float[n_vectors * n_dimensions];
         h_outputGPU  = new float[n_vectors * n_dimensions];
@@ -198,6 +202,7 @@ int main(int argc, char *argv[])
 
     // Initialize the direction numbers (done on the host)
     std::cout << "Initializing direction numbers..." << std::endl;
+    // 方向数先在 CPU 生成。GPU 并行版本和稍后的 CPU 串行版本共用这份表，比较的是两种生成顺序。
     initSobolDirectionVectors(n_dimensions, h_directions);
 
     // Copy the direction numbers to the device
@@ -210,6 +215,7 @@ int main(int argc, char *argv[])
     std::cout << "Executing QRNG on GPU..." << std::endl;
     sdkResetTimer(&hTimer);
     sdkStartTimer(&hTimer);
+    // GPU 按编号直接定位各线程的起点，核函数入口在 sobol_gpu.cu。CPU 版从每维的第 0 项依次向后推。
     sobolGPU(n_vectors, n_dimensions, d_directions, d_output);
     checkCudaErrors(cudaDeviceSynchronize());
     sdkStopTimer(&hTimer);
@@ -253,6 +259,7 @@ int main(int argc, char *argv[])
     float l1error;
 
     // Special case if n_vectors is 1, when the vector should be exactly 0
+    // 首个向量各维均为 0，仅有这一项时相对误差的分母为零，所以这里直接累加绝对误差。
     if (n_vectors == 1) {
         for (int d = 0, v = 0; d < n_dimensions; d++) {
             float ref = h_outputCPU[d * n_vectors + v];

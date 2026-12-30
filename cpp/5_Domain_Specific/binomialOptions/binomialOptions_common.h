@@ -46,6 +46,8 @@ typedef struct
 // Global parameters
 ////////////////////////////////////////////////////////////////////////////////
 // Number of time steps
+// NUM_STEPS 是单棵树从根到期的步数，末层有 NUM_STEPS+1 个节点。
+// MAX_OPTIONS 是这一批最多有多少棵树，限制设备符号数组容量。两个量对应不同的并行层次。
 #define NUM_STEPS 2048
 // Max option batch size
 #define MAX_OPTIONS 1024

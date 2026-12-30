@@ -73,6 +73,7 @@ void Renderbuffer::Bind() { glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, m_bufId);
 
 void Renderbuffer::Unbind() { glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, 0); }
 
+// 这里给渲染缓冲设置图像格式和尺寸。把哪个缓冲挂到哪个帧缓冲的操作在 framebufferObject.cpp。
 void Renderbuffer::Set(GLenum internalFormat, int width, int height)
 {
     int maxSize = Renderbuffer::GetMaxSize();
@@ -84,6 +85,8 @@ void Renderbuffer::Set(GLenum internalFormat, int width, int height)
     }
 
     // Guarded bind
+    // 临时记住当前绑定。glRenderbufferStorageEXT 作用于调用时绑定的对象，
+    // 所以配置完 m_bufId 后要恢复原对象，避免影响调用者的下一条 GL 命令。
     GLint savedId = 0;
     glGetIntegerv(GL_RENDERBUFFER_BINDING_EXT, &savedId);
 

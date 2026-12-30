@@ -66,6 +66,7 @@ struct integrate_functor
     {
     }
 
+    // 单个粒子的更新相当于一个核函数里的线程工作。元组第 2、3 项提供旧记录，第 0、1 项接收新记录。
     template <typename Tuple> __device__ void operator()(Tuple t)
     {
         volatile float4 posData = cuda::std::get<2>(t);
@@ -75,6 +76,7 @@ struct integrate_functor
         float3 vel = make_float3(velData.x, velData.y, velData.z);
 
         // update particle age
+        // 两个 w 各有用途。年龄随时间增加，寿命保持不变，渲染时可以用二者之比调整透明度。
         float age      = posData.w;
         float lifetime = velData.w;
 
@@ -86,6 +88,8 @@ struct integrate_functor
         }
 
         // apply accelerations
+        // 按代码顺序先加重力和噪声，再更新位置，最后给下一帧的速度乘阻尼。
+        // 噪声坐标随位置和时间一起变化，noiseFreq 控空间变化，noiseSpeed 控随时间移动，noiseAmp 控强度。
         vel += cudaParams.gravity * deltaTime;
 
         // apply procedural noise
@@ -98,6 +102,7 @@ struct integrate_functor
         vel *= cudaParams.globalDamping;
 
         // store new position and velocity
+        // zip 迭代器中的输出元素指向底层数组，给元组分量赋值就把新记录写回了对应编号。
         cuda::std::get<0>(t) = make_float4(pos, age);
         cuda::std::get<1>(t) = make_float4(vel, velData.w);
     }
@@ -115,6 +120,7 @@ struct calcDepth_functor
     template <typename Tuple> __host__ __device__ void operator()(Tuple t)
     {
         volatile float4 p    = cuda::std::get<0>(t);
+        // 负点积把沿排序轴投影较大的粒子放到升序结果前面。排序轴由 SmokeRenderer::calcVectors 给出。
         float           key  = -dot(make_float3(p.x, p.y, p.z),
                          sortVector); // project onto sort vector
         cuda::std::get<1>(t) = key;

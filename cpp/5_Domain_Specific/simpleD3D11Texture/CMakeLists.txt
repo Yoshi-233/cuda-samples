@@ -15,6 +15,7 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# Windows 下把三个 CUDA 纹理生成器编进同一目标。对应 HLSL 在 simpleD3D11Texture.cpp 内，由 D3D 编译器处理。
 if(WIN32)
     add_executable(simpleD3D11Texture
         simpleD3D11Texture.cpp

@@ -64,6 +64,8 @@ public:
     virtual T   *getArray(BodyArray array);
     virtual void setArray(BodyArray array, const T *data);
 
+    // 该接口返回可交给渲染器的 GL 缓冲编号。m_currentRead 标识上一次更新后的整组位置，
+    // 需要在 update 交换读写编号之后重新查询，不能在启动时只记住第一份。
     virtual unsigned int getCurrentReadBuffer() const { return m_pbo[m_currentRead]; }
 
     virtual unsigned int getNumBodies() const { return m_numBodies; }

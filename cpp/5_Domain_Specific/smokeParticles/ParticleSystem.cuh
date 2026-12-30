@@ -33,9 +33,13 @@ extern "C"
     void setParameters(SimParams *hostParams);
     void createNoiseTexture(int w, int h, int d);
 
+    // 声明的参数顺序是旧位置、新位置、旧速度、新速度。实现中的 zip_iterator 把两个输出排在前面，
+    // 所以在 integrate_functor 里取第 0、1 项写回，第 2、3 项读旧值。
     void
     integrateSystem(float4 *oldPos, float4 *newPos, float4 *oldVel, float4 *newVel, float deltaTime, int numParticles);
 
+    // calcDepth 产生深度键和从 0 开始的编号。sortParticles 将键和编号配对排序，
+    // 没有接收位置或速度指针。绘制阶段用排好的编号从旧地址取顶点。
     void calcDepth(float4 *pos,
                    float  *keys,    // output
                    uint   *indices, // output

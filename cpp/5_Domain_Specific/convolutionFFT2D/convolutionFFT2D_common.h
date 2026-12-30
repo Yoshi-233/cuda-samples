@@ -30,6 +30,7 @@
 
 typedef unsigned int uint;
 
+// 编译 .cu 时用 float2，普通 C++ 文件里用含 x、y 的两个 float。两处约定 x 为实部、y 为虚部。
 #ifdef __CUDACC__
 typedef float2 fComplex;
 #else
@@ -44,6 +45,7 @@ typedef struct
 // Helper functions
 ////////////////////////////////////////////////////////////////////////////////
 // Round a / b to nearest higher integer value
+// iDivUp 返回需要几组，iAlignUp 返回补齐后总共有多少项。例取 a=17、b=16，前者为 2，后者为 32。
 inline int iDivUp(int a, int b) { return (a % b != 0) ? (a / b + 1) : (a / b); }
 
 // Align a to nearest higher multiple of b

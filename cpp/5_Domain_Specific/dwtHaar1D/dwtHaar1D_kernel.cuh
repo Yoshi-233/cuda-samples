@@ -119,6 +119,7 @@ __global__ void initValue(float *od, float value)
 //!                            global memory
 //! @param bdim  block dimension
 ////////////////////////////////////////////////////////////////////////////////
+// 和求和归约对照。每次配对既保留和，也保存差。和代表粗尺度信息继续向上，差代表这一层丢下的细节。
 __global__ void dwtHaar1D(float             *id,
                           float             *od,
                           float             *approx_final,
@@ -139,6 +140,7 @@ __global__ void dwtHaar1D(float             *id,
     const int tid = threadIdx.x;
 
     // global thread id (w.r.t. to total data set)
+    // 第 0 块线程 0 先搬输入 [0] 和 [512]，线程 1 搬 [1] 和 [513]。相邻线程在每次装载时读连续位置。
     const int    tid_global = (bid * bdim) + tid;
     unsigned int idata      = (bid * (2 * bdim)) + tid;
 
@@ -150,16 +152,20 @@ __global__ void dwtHaar1D(float             *id,
     // this operation has a two way bank conflicts for all threads, this are two
     // additional cycles for each warp -- all alternatives to avoid this bank
     // conflict are more expensive than the one cycle introduced by serialization
+    // 块同步后线程 0 改取共享下标 0、1 进行配对。第二次同步确保大家都读完，随后才能复用原空间写近似值。
     float data0 = shared[2 * tid];
     float data1 = shared[(2 * tid) + 1];
     cg::sync(cta);
 
     // detail coefficient, not further referenced so directly store in
     // global memory
+    // signal.dat 前两项约为 0.95012929、0.23113851。差除以 √2 约 0.508403，
+    // 写 od[2048]。和除以 √2 约 0.835282，写 shared[0] 留给下一层。
     od[tid_global + slength_step_half] = (data0 - data1) * INV_SQRT_2;
 
     // offset to avoid bank conflicts
     // see the scan example for a more detailed description
+    // 逻辑下标 15、16、17 分别映到共享下标 15、17、18。下方两个读地址也要使用同一规则。
     unsigned int atid = tid + (tid >> LOG_NUM_BANKS);
 
     // approximation coefficient
@@ -191,6 +197,8 @@ __global__ void dwtHaar1D(float             *id,
         unsigned int idata0 = tid * 2;
 
         // offset levels to make the loop more efficient
+        // 第一轮循环合并相邻的近似值。下一轮间距从 1 翻到 2，因为上轮的和保存在每对的左侧。
+        // 参与计算的线程减半，但其余线程也要到达循环末尾的块同步，才能安全进入下一层。
         for (unsigned int i = 1; i < dlevels; ++i) {
             // Non-coalesced writes occur if the number of active threads becomes
             // less than 16 for a block because the start address for the first
@@ -206,6 +214,7 @@ __global__ void dwtHaar1D(float             *id,
                 unsigned int idata1 = idata0 + offset_neighbor;
 
                 // position of write into global memory
+                // 默认第二层每块 256 个细节，4 块合计 1024 项。第 0 块从 od[1024] 写起，第 1 块从 od[1280] 写起。
                 unsigned int g_wpos = (num_threads * gdim) + (bid * num_threads) + tid;
 
                 // compute wavelet decomposition step
@@ -238,6 +247,7 @@ __global__ void dwtHaar1D(float             *id,
 
         // write the top most level element for the next decomposition steps
         // which are performed after an interlock synchronization on host side
+        // 最后的和落在共享下标 0，只有线程 0 负责写本块的结果。不同块之间的合并由主机再次发起核函数。
         if (0 == tid) {
             approx_final[bid] = shared[0];
         }

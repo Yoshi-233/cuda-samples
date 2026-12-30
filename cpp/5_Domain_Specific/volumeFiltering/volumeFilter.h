@@ -28,6 +28,7 @@
 #ifndef _VOLUMEFILTER_KERNEL_H_
 #define _VOLUMEFILTER_KERNEL_H_
 
+// 常量表容量能放 5³ 个权重。当前主机只传 3³ 个，实际循环次数看 numWeights。
 #define VOLUMEFILTER_MAXWEIGHTS 125
 
 #include <cuda_runtime.h>
@@ -36,6 +37,7 @@
 
 extern "C"
 {
+    // 返回值指向输入或两份输出中的一份。调用方要用这个指针选取最新结果，无需再分配第四个卷。
     Volume *VolumeFilter_runFilter(Volume *input,
                                    Volume *output0,
                                    Volume *output1,

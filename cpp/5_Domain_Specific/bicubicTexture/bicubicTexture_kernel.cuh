@@ -41,6 +41,8 @@ enum Mode { MODE_NEAREST, MODE_BILINEAR, MODE_BICUBIC, MODE_FAST_BICUBIC, MODE_C
 cudaTextureObject_t texObjPoint, texObjLinear;
 
 // w0, w1, w2, and w3 are the four cubic B-spline basis functions
+// 先看一维。四个相邻样本的 B 样条权重由小数位置 a 决定，和为 1。
+// a=0 时依次为 (1,4,1,0)/6，中心样本也会受邻居影响。a=0.5 时变为 (1,23,23,1)/48。
 __host__ __device__ float w0(float a)
 {
     //    return (1.0f/6.0f)*(-a*a*a + 3.0f*a*a - 3.0f*a + 1.0f);
@@ -62,6 +64,8 @@ __host__ __device__ float w2(float a)
 __host__ __device__ float w3(float a) { return (1.0f / 6.0f) * (a * a * a); }
 
 // g0 and g1 are the two amplitude functions
+// 相邻两项合并。g0 是左边这对样本的总权重，h0 里的 w1/g0 是向右移动的比例。
+// 线性采样得到 (1-t)c0+t*c1，再乘 g0 就还原 w0*c0+w1*c1。右边一对同理。
 __device__ float g0(float a) { return w0(a) + w1(a); }
 
 __device__ float g1(float a) { return w2(a) + w3(a); }
@@ -87,6 +91,8 @@ template <class T> __device__ T cubicFilter(float x, T c0, T c1, T c2, T c3)
 }
 
 // slow but precise bicubic lookup using 16 texture lookups
+// 假设采样位置 (10.75,20.5)，先减半个纹素，得到基准格 (10,20) 和小数 (0.25,0)。
+// 所需列为 9～12，行为 19～22。四行各做一次水平加权，四个行结果再沿竖直方向加权。
 template <class T, class R> // texture data type, return type
 __device__ R tex2DBicubic(const cudaTextureObject_t tex, float x, float y)
 {
@@ -97,6 +103,7 @@ __device__ R tex2DBicubic(const cudaTextureObject_t tex, float x, float y)
     float fx = x - px;
     float fy = y - py;
 
+    // 最外层第一个参数是 fy，内层四次调用才使用 fx。普通实现共发出 16 次点采样。
     return cubicFilter<R>(
         fy,
         cubicFilter<R>(fx,
@@ -120,6 +127,8 @@ __device__ R tex2DBicubic(const cudaTextureObject_t tex, float x, float y)
 
 // fast bicubic texture lookup using 4 bilinear lookups
 // assumes texture is set to non-normalized coordinates, point sampling
+// 快速实现的覆盖区域仍然是 4×4。横纵各把四项合成两组，组合出四个双线性采样位置。
+// 例如 fx=0.5 时 g0=g1=0.5，左组混合比例 23/24，右组 1/24。h 中的 +0.5 回到纹素中心。
 template <class T, class R> // texture data type, return type
 __device__ R tex2DFastBicubic(const cudaTextureObject_t tex, float x, float y)
 {
@@ -139,6 +148,8 @@ __device__ R tex2DFastBicubic(const cudaTextureObject_t tex, float x, float y)
     float h0y = h0(fy);
     float h1y = h1(fy);
 
+    // 四次 tex2D 各自插值 2×2 个纹素，外层再乘横纵组权重。这里数的是采样调用次数，
+    // 实际显存流量还受缓存和线程间复用影响。比较结果也要考虑硬件插值精度。
     R r = g0(fy) * (g0x * tex2D<R>(tex, px + h0x, py + h0y) + g1x * tex2D<R>(tex, px + h1x, py + h0y))
         + g1(fy) * (g0x * tex2D<R>(tex, px + h0x, py + h1y) + g1x * tex2D<R>(tex, px + h1x, py + h1y));
     return r;
@@ -198,6 +209,8 @@ __device__ float tex2DBilinearGather(const cudaTextureObject_t tex, float x, flo
 
 // Catmull-Rom interpolation
 
+// 同样取四个样本，Catmull-Rom 在 a=0 时权重为 (0,1,0,0)，准确经过原样本。
+// a=0.5 时为 (-1,9,9,-1)/16，边缘可能出现过冲，不能照搬上面的非负权重分组。
 __host__ __device__ float catrom_w0(float a)
 {
     // return -0.5f*a + a*a - 0.5f*a*a*a;
@@ -281,6 +294,7 @@ __global__ void d_render(uchar4             *d_output,
     uint y = __umul24(blockIdx.y, blockDim.y) + threadIdx.y;
     uint i = __umul24(y, width) + x;
 
+    // 按输出像素反查输入，先减中心、缩放、加回中心，再平移。写回地址 i 始终由屏幕的 y 和 x 决定。
     float u = (x - cx) * scale + cx + tx;
     float v = (y - cy) * scale + cy + ty;
 

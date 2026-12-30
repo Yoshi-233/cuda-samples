@@ -64,6 +64,8 @@ namespace cg = cooperative_groups;
 
 #define k_2powneg32 2.3283064E-10F
 
+// 网格 y 轴选择维度，x 轴切分同一维里的点。这里的 x、y 是任务分工轴，
+// 不像图像处理中那样直接代表屏幕坐标。一个线程本次只写一个点的一个分量。
 __global__ void sobolGPU_kernel(unsigned n_vectors, unsigned n_dimensions, unsigned *d_directions, float *d_output)
 {
     // Handle to thread block group
@@ -72,12 +74,14 @@ __global__ void sobolGPU_kernel(unsigned n_vectors, unsigned n_dimensions, unsig
 
     // Offset into the correct dimension as specified by the
     // block y coordinate
+    // 假设 8 个三维点，块 (0,2) 对应第 2 维。方向表从 2×32=64 开始，输出从 2×8=16 开始。
     d_directions = d_directions + n_directions * blockIdx.y;
     d_output     = d_output + n_vectors * blockIdx.y;
 
     // Copy the direction numbers for this dimension into shared
     // memory - there are only 32 direction numbers so only the
     // first 32 (n_directions) threads need participate.
+    // 一块有 64 线程，前 32 个各搬一个方向数，全部线程都参与同步，后半块也会读取这张表。
     if (threadIdx.x < n_directions) {
         v[threadIdx.x] = d_directions[threadIdx.x];
     }
@@ -93,6 +97,8 @@ __global__ void sobolGPU_kernel(unsigned n_vectors, unsigned n_dimensions, unsig
     // Get the gray code of the index
     // c.f. Numerical Recipes in C, chapter 20
     // http://www.nrbook.com/a/bookcpdf/c20-2.pdf
+    // 线程 2 可以直接算出第 2 号点。二进制 10 与右移后的 01 异或得到格雷码 11，
+    // 需要合并 v[0] 和 v[1]。它不必等线程 1 先写出第 1 号点。
     unsigned int g = i0 ^ (i0 >> 1);
 
     // Initialisation for first point x[i0]
@@ -107,11 +113,14 @@ __global__ void sobolGPU_kernel(unsigned n_vectors, unsigned n_dimensions, unsig
         // We do this by setting a mask with all bits equal to
         // g_k. In reality we keep shifting g so that g_k is the
         // LSB of g. This way we avoid multiplication.
+        // 最低位为 0 时掩码全 0，为 1 时掩码全 1。按位与就能选择要不要把当前方向数异或进 X。
         mask = -(g & 1);
         X ^= mask & v[k];
         g = g >> 1;
     }
 
+    // 对上面第 2 维的例子，0x80000000 异或 0xc0000000 等于 0x40000000，
+    // 缩放后把 0.25 写入输出下标 16+2=18。三维合在一起得到 (0.75,0.25,0.25)。
     if (i0 < n_vectors) {
         d_output[i0] = (float)X * k_2powneg32;
     }
@@ -140,6 +149,8 @@ __global__ void sobolGPU_kernel(unsigned n_vectors, unsigned n_dimensions, unsig
     // Note that all these indices count from 1, so we need to
     // subtract 1 from them all to account for C arrays counting
     // from zero.
+    // 另取 gridDim.x=1、每维有至少 67 个点的情况。线程 2 下次写第 66 项，步距 64。
+    // 跨过 64 次连续更新时，偶数次异或互相抵消。此次只需把 v[5] 和 v[6] 异或进旧 X。
     unsigned int v_log2stridem1 = v[__ffs(stride) - 2];
     unsigned int v_stridemask   = stride - 1;
 
@@ -195,6 +206,7 @@ extern "C" void sobolGPU(int n_vectors, int n_dimensions, unsigned int *d_direct
 
     // Round up to a power of two, required for the algorithm so that
     // stride is a power of two.
+    // x 方向块数向上取 2 的幂，配合块长 64 使 stride 也是 2 的幂，满足上面的跳步公式。
     unsigned int targetDimGridX = dimGrid.x;
 
     for (dimGrid.x = 1; dimGrid.x < targetDimGridX; dimGrid.x *= 2)

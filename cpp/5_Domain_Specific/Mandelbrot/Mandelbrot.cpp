@@ -107,6 +107,8 @@ uchar4 *d_dst = NULL;
 int imageW = 800, imageH = 600;
 
 // Starting iteration limit
+// crunch 限制单个采样点允许的迭代预算，pass 记录图像累积了多少轮子像素采样。
+// 提高前者能进一步分辨慢逃逸区域，提高后者主要改善边缘锯齿，两者控制不同的循环。
 int crunch = 512;
 
 // Starting position and scale
@@ -249,6 +251,7 @@ void GetSample(int sampleIndex, float &x, float &y)
 } // GetSample
 
 // render Mandelbrot image using CUDA or CPU
+// 一帧可执行多轮采样，按时间预算决定是否继续，pass 上限为 128。先看下面的 GPU 分支。
 void renderImage(bool bUseOpenGL, bool fp64, int mode)
 {
 #if RUN_TIMING
@@ -369,15 +372,20 @@ void renderImage(bool bUseOpenGL, bool fp64, int mode)
                 float xs, ys;
 
                 // Get the anti-alias sub-pixel sample location
+                // 从表中选取当前轮在一个像素内的偏移。整幅图共用这一对小数，不用为每个像素生成随机数。
                 GetSample(pass & 127, xs, ys);
 
                 // Get the pixel scale and offset
+                // 图像宽度覆盖复平面宽度 scale。若宽为 512 且 scale=3.2，相邻列横坐标相差 0.00625。
+                // 放大后这个差越来越小，若加到较大的 xOff 上发生舍入，相邻像素就可能落在同一个数上。
                 double s = scale / (float)imageW;
                 double x = (xs - (double)imageW * 0.5f) * s + xOff;
                 double y = (ys - (double)imageH * 0.5f) * s + yOff;
 
                 // Run the mandelbrot generator
                 // Use the adaptive sampling version when animating.
+                // 看清 startPass 是进入本次循环时的 pass。只有从第 0 轮开始的那一批里，后续轮才会走
+                // RunMandelbrot1 的边缘判断。其他情况走 RunMandelbrot0，不能仅由 pass>0 推断路径。
                 if (pass && !startPass)
                     RunMandelbrot1(d_dst,
                                    imageW,

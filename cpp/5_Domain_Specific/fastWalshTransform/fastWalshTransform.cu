@@ -59,6 +59,8 @@ extern "C" void dyadicConvolutionCPU(float *h_Result, float *h_Data, float *h_Ke
 ////////////////////////////////////////////////////////////////////////////////
 // Data configuration
 ////////////////////////////////////////////////////////////////////////////////
+// 本例做按异或配对的卷积。数据有 2²³=8388608 项，核只有 2⁷=128 项。
+// 可先看 fastWalshTransform_gold.cpp 中的 i ^ j，再回来看为什么两份数据都需要做同样长度的变换。
 const int log2Kernel = 7;
 const int log2Data   = 23;
 
@@ -114,6 +116,7 @@ int main(int argc, char *argv[])
         h_Data[i] = (float)rand() / (float)RAND_MAX;
     }
 
+    // d_Kernel 也分配 DATA_SIZE 字节，先全清零，再把 128 个有效系数写到开头。
     checkCudaErrors(cudaMemset(d_Kernel, 0, DATA_SIZE));
     checkCudaErrors(cudaMemcpy(d_Kernel, h_Kernel, KERNEL_SIZE, cudaMemcpyHostToDevice));
     checkCudaErrors(cudaMemcpy(d_Data, h_Data, DATA_SIZE, cudaMemcpyHostToDevice));
@@ -122,6 +125,8 @@ int main(int argc, char *argv[])
     checkCudaErrors(cudaDeviceSynchronize());
     sdkResetTimer(&hTimer);
     sdkStartTimer(&hTimer);
+    // 两个输入各做一次 Walsh–Hadamard 变换，逐项相乘并除以长度，最后再变换一次。
+    // 同一套加减蝶形连续做两次会得到 N 倍原信号，所以归一化放在中间的乘法里即可。
     fwtBatchGPU(d_Data, 1, log2Data);
     fwtBatchGPU(d_Kernel, 1, log2Data);
     modulateGPU(d_Data, d_Kernel, dataN);

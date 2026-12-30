@@ -36,6 +36,8 @@ namespace cg = cooperative_groups;
 
 // Use power method to find the first eigenvector.
 // https://en.wikipedia.org/wiki/Power_iteration
+// RGB 的对称矩阵只需保留六个独立分量。从 (1,1,1) 开始反复做矩阵向量乘法并缩放，
+// 得到颜色主方向的近似值。下游只看投影的相对次序。
 inline __device__ __host__ float3 firstEigenVector(float matrix[6])
 {
     // 8 iterations seems to be more than enough.
@@ -54,6 +56,8 @@ inline __device__ __host__ float3 firstEigenVector(float matrix[6])
     return v;
 }
 
+// 16 个参与者按异或 8、4、2、1 找搭档。沿线程 0 看，第一步先合入 8，
+// 下一步再合入 4 那一组。调用方使用 sums[0] 来求平均颜色。
 inline __device__ void colorSums(const float3 *colors, float3 *sums, cg::thread_group tile)
 {
     const int idx = threadIdx.x;
@@ -69,6 +73,8 @@ inline __device__ void colorSums(const float3 *colors, float3 *sums, cg::thread_
     sums[idx] += sums[idx ^ 1];
 }
 
+// 每个像素先减去 16 个颜色的均值，再提供 xx、xy、xz、yy、yz、zz 六项。
+// 对各分量分别归约，最终共享数组开头的六项供上面的函数估计主方向。
 inline __device__ float3 bestFitLine(const float3 *colors, float3 color_sum, cg::thread_group tile)
 {
     // Compute covariance matrix of the given colors.

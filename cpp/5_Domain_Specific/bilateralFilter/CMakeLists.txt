@@ -31,6 +31,7 @@ find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # BMP 装载、CPU 对照、窗口控制和 CUDA 核函数分别在四个文件中。调参先看 bilateralFilter.cpp。
         add_executable(bilateralFilter bilateralFilter.cpp bilateralFilter_cpu.cpp bilateral_kernel.cu bmploader.cpp)
         target_compile_options(bilateralFilter PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(bilateralFilter PRIVATE cxx_std_17 cuda_std_17)

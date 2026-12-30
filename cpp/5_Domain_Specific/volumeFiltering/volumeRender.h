@@ -39,6 +39,8 @@ extern "C"
 
     void VolumeRender_setPreIntegrated(int state);
     void VolumeRender_setTextureFilterMode(bool bLinearFilter, Volume *volume);
+    // d_output 是二维屏幕像素缓冲，imageW、imageH 描述它的分辨率。最后的 tex 才指定被观察的三维体。
+    // 追踪滤波是否参与显示，要到 volumeFiltering.cpp 核对这个实参和滤波函数返回值的关系。
     void VolumeRender_render(dim3                gridSize,
                              dim3                blockSize,
                              uint               *d_output,

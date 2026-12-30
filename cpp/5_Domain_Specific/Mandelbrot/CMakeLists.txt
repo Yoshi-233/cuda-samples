@@ -31,6 +31,7 @@ find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # 对比两端时，CPU 先看 Mandelbrot_gold.cpp 中的短循环，GPU 从 Mandelbrot_cuda.cu 跟到 Mandelbrot_kernel.cuh 中的展开版本。
         add_executable(Mandelbrot Mandelbrot_cuda.cu Mandelbrot_gold.cpp Mandelbrot.cpp)
         target_compile_options(Mandelbrot PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(Mandelbrot PRIVATE cxx_std_17 cuda_std_17)

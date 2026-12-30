@@ -15,6 +15,7 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# 压缩核与 CPU 端 DXT1 解码校验都在 dxtc.cu。需要的 PPM 原图和 DDS 参考文件随 data 一起复制。
 add_executable(dxtc dxtc.cu)
 
 target_compile_options(dxtc PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)

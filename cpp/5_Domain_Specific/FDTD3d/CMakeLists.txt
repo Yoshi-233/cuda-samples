@@ -15,6 +15,7 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# 三个源文件分别负责输入与比较、GPU 时间步、CPU 参考。下面还将 inc 加入搜索路径，实际模板计算在其中的 .cuh。
 add_executable(FDTD3d src/FDTD3d.cpp src/FDTD3dGPU.cu src/FDTD3dReference.cpp)
 
 target_compile_options(FDTD3d PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)

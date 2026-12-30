@@ -61,6 +61,8 @@ static void BlackScholesBodyCPU(float &callResult,
                                 float  Vf  // Volatility rate
 )
 {
+    // CPU 参考按一组一个循环处理，中间运算提升到 double，返回前转换为 float。
+    // 和设备快速数学函数逐项比较时允许舍入差异，因此主机测试看误差比例。
     double S = Sf, X = Xf, T = Tf, R = Rf, V = Vf;
 
     double sqrtT = sqrt(T);

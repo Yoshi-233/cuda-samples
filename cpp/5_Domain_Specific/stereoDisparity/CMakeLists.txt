@@ -15,6 +15,7 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# 主机的 runTest 与设备端的匹配代码一起编译。核函数和 CPU 对照在被包含的 stereoDisparity_kernel.cuh 里。
 add_executable(stereoDisparity stereoDisparity.cu)
 
 target_compile_options(stereoDisparity PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)

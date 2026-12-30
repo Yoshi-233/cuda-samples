@@ -201,6 +201,8 @@ public:
         m_singleton->m_nbody->setDamping(activeParams.m_damping);
     }
 
+    // 窗口里推进一个时间步的入口。m_nbody 选择 CPU 或 GPU 实现。GPU 路径接着读
+    // bodysystemcuda_impl.h 的 update，再到 bodysystemcuda.cu 的 integrateNbodySystem。
     static void updateSimulation() { m_singleton->m_nbody->update(activeParams.m_timestep); }
 
     static void display()
@@ -323,6 +325,7 @@ private:
             m_nbodyCuda = 0;
         }
         else {
+            // 构造阶段决定位置放在 GL 缓冲、普通设备内存还是映射的主机内存中。计算公式共用，资源交接方式不同。
             m_nbodyCuda = new BodySystemCUDA<T>(numBodies, numDevices, blockSize, bUsePBO, useHostMem, useP2P, devID);
             m_nbody     = m_nbodyCuda;
             m_nbodyCpu  = 0;
@@ -407,6 +410,7 @@ private:
 
         bool passed = true;
 
+        // 对照路径只推进一小步。比较两个实现时要从同一份初始位置和速度开始，避免多轮累积误差掩盖第一处差异。
         m_nbody->update(0.001f);
 
         {
@@ -1205,6 +1209,8 @@ int main(int argc, char **argv)
         numBodies = 4096;
 #endif
     else if (numDevsRequested == 1) {
+        // 单卡与 CPU 对照时默认 4096 个粒子，块大小 256 时有 16 个目标块。
+        // 普通运行的粒子数还会随 SM 数量变化，不能把 4096 当作所有模式的固定规模。
         numBodies = compareToCPU ? 4096 : blockSize * 4 * props.multiProcessorCount;
     }
     else {
@@ -1227,6 +1233,8 @@ int main(int argc, char **argv)
             exit(bTestResults ? EXIT_SUCCESS : EXIT_FAILURE);
         }
         else if (numBodies % blockSize) {
+            // 例如手动指定 1000 个、每块 256 个，会补到 1024 个。注意核中按整块加载源粒子，
+            // 只检查目标 index 仍不足以保护末尾不完整的源分块，换用其他数据源也应核对此约束。
             int newNumBodies = ((numBodies / blockSize) + 1) * blockSize;
             printf("Warning: \"number of bodies\" specified %d is not a multiple of "
                    "%d.\n",

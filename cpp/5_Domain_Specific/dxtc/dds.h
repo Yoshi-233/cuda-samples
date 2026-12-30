@@ -57,6 +57,8 @@ struct DDSCaps
 };
 
 /// DDS file header.
+// DDS 文件开头描述尺寸和压缩格式，真正的 DXT1 小块跟在头部后面。
+// 主程序读取参考文件时跳过 sizeof(DDSHeader)，再按每 4×4 像素 8 字节定位数据。
 struct DDSHeader
 {
     uint           fourcc;

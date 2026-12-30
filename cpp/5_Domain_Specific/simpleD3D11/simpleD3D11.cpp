@@ -70,6 +70,8 @@ ID3D11VertexShader     *g_pVertexShader;
 ID3D11PixelShader      *g_pPixelShader;
 ID3D11InputLayout      *g_pLayout;
 ID3D11Buffer           *g_VertexBuffer;
+// 先分开两件事。g_VertexBuffer 与 d_VertexBufPtr 对应同一份顶点数据，
+// g_pKeyedMutex11 与 extSemaphore 协调两端何时能访问它。拿到地址之后仍然要等交接。
 IDXGIKeyedMutex        *g_pKeyedMutex11;
 
 Vertex                 *d_VertexBufPtr = NULL;
@@ -79,6 +81,8 @@ cudaExternalSemaphore_t extSemaphore;
 //
 // Vertex and Pixel shaders here : VSMain() & PSMain()
 //
+// 内嵌 HLSL。VSMain 接收 POSITION 和 COLOR，给三维位置补 w=1 后送到裁剪坐标，
+// PSMain 把插值后的颜色交给渲染目标。波面高度已经由 CUDA 算好。
 static const char g_simpleShaders[] = "struct PSInput\n"
                                       "{ \n"
                                       "    float4 position : SV_POSITION;\n"
@@ -177,6 +181,8 @@ bool findDXDevice(char *dev_name)
 
         // Query to see if there exists a corresponding compute device
         int cuDevice;
+        // 从 DXGI 适配器查到对应的 CUDA 序号，保留这块适配器给 D3D11 创建设备。
+        // 两套 API 的设备枚举顺序未必相同，不能仅凭两边列表中的序号配对。
         cuStatus = cudaD3D11GetDevice(&cuDevice, pAdapter);
         printLastCudaError("cudaD3D11GetDevice failed"); // This prints and resets the cudaError to cudaSuccess
 
@@ -477,6 +483,8 @@ HRESULT InitD3D(HWND hWnd)
         g_pd3dDeviceContext->PSSetShader(g_pPixelShader, NULL, 0);
     }
 
+    // 每个顶点含 3 个位置 float 和 4 个颜色 float。720×720 个顶点按每个 28 字节算，
+    // 缓冲共有 14515200 字节。BindFlags 用于顶点输入，MiscFlags 请求带键互斥的共享方式。
     D3D11_BUFFER_DESC bufferDesc;
     bufferDesc.Usage          = D3D11_USAGE_DEFAULT;
     bufferDesc.ByteWidth      = sizeof(Vertex) * g_WindowWidth * g_WindowHeight;
@@ -491,6 +499,9 @@ HRESULT InitD3D(HWND hWnd)
 
     AssertOrQuit(SUCCEEDED(hr));
 
+    // 看描述符时分清输入槽和字节偏移。这里 POSITION 是槽 0 偏移 0，COLOR 是槽 1 偏移 12。
+    // 下方 DrawScene 的 IASetVertexBuffers(0,1,...) 只绑定了槽 0。若排查颜色为何没按预期显示，
+    // 要先核对槽号，即便 CUDA 已把颜色写在每条记录的第 12 字节，槽 1 也不会因此自动绑定。
     D3D11_INPUT_ELEMENT_DESC inputElementDescs[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 12, D3D11_INPUT_PER_VERTEX_DATA, 0}};
@@ -506,6 +517,8 @@ HRESULT InitD3D(HWND hWnd)
     IDXGIResource1 *pResource;
     HANDLE          sharedHandle;
     g_VertexBuffer->QueryInterface(__uuidof(IDXGIResource1), (void **)&pResource);
+    // 取资源的共享句柄，进入 sinewave_cuda.cu 的 cudaImportVertexBuffer。先导入外部内存，
+    // 再映射出 Vertex*。初始化完成后，每帧都可以复用这个地址。
     hr = pResource->GetSharedHandle(&sharedHandle);
     if (!SUCCEEDED(hr)) {
         std::cout << "Failed GetSharedHandle hr= " << hr << std::endl;
@@ -514,6 +527,7 @@ HRESULT InitD3D(HWND hWnd)
     d_VertexBufPtr = cudaImportVertexBuffer(sharedHandle, extMemory, g_WindowWidth, g_WindowHeight);
     pResource->Release();
 
+    // 同一资源还关联一个 keyed mutex。CUDA 端为它创建同步对象，等待与释放操作使用这个对象。
     g_pKeyedMutex11->QueryInterface(__uuidof(IDXGIResource1), (void **)&pResource);
     pResource->GetSharedHandle(&sharedHandle);
     // Import the D3D11 Keyed Mutex into CUDA
@@ -550,6 +564,8 @@ bool DrawScene(uint64_t &key)
 
     g_pd3dDeviceContext->ClearRenderTargetView(g_pSwapChainRTV, ClearColor);
 
+    // 第一帧到此时 key 已经是 1。AcquireSync 使用旧值 1，后置自增让后面的 ReleaseSync 发布 2。
+    // D3D11 在两次调用之间把共享缓冲作为点列表绘制，下一轮 CUDA 需要先等到键 2。
     hr = g_pKeyedMutex11->AcquireSync(key++, INFINITE);
     AssertOrQuit(SUCCEEDED(hr));
     UINT stride = sizeof(Vertex);
@@ -571,6 +587,7 @@ bool DrawScene(uint64_t &key)
 //-----------------------------------------------------------------------------
 void Cleanup()
 {
+    // 映射指针、外部内存和外部同步对象各有对应的释放调用，D3D11 侧还保留自己的 COM 资源引用。
     checkCudaErrors(cudaFree(d_VertexBufPtr));
     checkCudaErrors(cudaDestroyExternalMemory(extMemory));
     checkCudaErrors(cudaDestroyExternalSemaphore(extSemaphore));
@@ -611,11 +628,15 @@ void Cleanup()
 // Name: Render()
 // Desc: Launches the CUDA kernels to fill in the vertex buffer
 //-----------------------------------------------------------------------------
+// 一帧的交接顺序从这里读最清楚。key 为静态变量，由两个函数按引用更新。
+// 第 0 帧 CUDA 等 0 → 写顶点 → 交出 1，D3D 等 1 → 绘制 → 交出 2。第 1 帧从 2 继续。
+// 键表示本次交接的约定值。CPU 上自增变量只是准备下一次参数，真正的同步还要靠两端的等待和释放。
 void Render()
 {
     static uint64_t key = 0;
 
     // Launch cuda kernel to generate sinewave in vertex buffer
+    // 当前网格是正方形，所以两次传入 g_WindowWidth 恰好匹配分配大小。若改成长方形要核对第二个尺寸。
     RunSineWaveKernel(extSemaphore, key, INFINITE, g_WindowWidth, g_WindowWidth, d_VertexBufPtr, cuda_stream);
 
     // Draw the scene using them

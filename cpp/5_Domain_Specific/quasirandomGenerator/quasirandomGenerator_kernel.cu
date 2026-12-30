@@ -40,10 +40,14 @@
 ////////////////////////////////////////////////////////////////////////////////
 // Niederreiter quasirandom number generation kernel
 ////////////////////////////////////////////////////////////////////////////////
+// 常量表的第一维选输出坐标，第二维选编号中的某一位。一个线程块有 128×3 个线程，
+// 同一个 threadIdx.y 的一排线程共享一行表，各自处理不同的样本编号。
 static __constant__ unsigned int c_Table[QRNG_DIMENSIONS][QRNG_RESOLUTION];
 
 static __global__ void quasirandomGeneratorKernel(float *d_Output, unsigned int seed, unsigned int N)
 {
+    // 例如块 0、线程 (5,2)，首项 pos=5，取第 2 维。128 个块乘每排 128 线程，
+    // 下一项 pos=16389。默认每线程在所选维度上处理 64 项。
     unsigned int *dimBase = &c_Table[threadIdx.y][0];
     unsigned int  tid     = MUL(blockDim.x, blockIdx.x) + threadIdx.x;
     unsigned int  threadN = MUL(blockDim.x, gridDim.x);
@@ -52,11 +56,15 @@ static __global__ void quasirandomGeneratorKernel(float *d_Output, unsigned int 
         unsigned int result = 0;
         unsigned int data   = seed + pos;
 
+        // 若 seed=0、pos=5，二进制 101 只选择 dimBase[0] 和 dimBase[2]。
+        // 与 SobolQRNG 的首项计算对照，本例直接检查 seed+pos 的比特，没有先转成格雷码。
         for (int bit = 0; bit < QRNG_RESOLUTION; bit++, data >>= 1)
             if (data & 1) {
                 result ^= dimBase[bit];
             }
 
+        // 三个维度分开存放。上例的第一次写入落在 2×1048576+5=2097157。
+        // 加 1 后再乘尺度，编号 0 的初值也会变成一个很小的正数。
         d_Output[MUL(threadIdx.y, N) + pos] = (float)(result + 1) * INT_SCALE;
     }
 }
@@ -78,6 +86,8 @@ extern "C" void quasirandomGeneratorGPU(float *d_Output, unsigned int seed, unsi
 ////////////////////////////////////////////////////////////////////////////////
 // Moro's Inverse Cumulative Normal Distribution function approximation
 ////////////////////////////////////////////////////////////////////////////////
+// 逆累积分布把分位点映射到标准正态变量。中心附近接近 0，左右两侧满足符号对称。
+// 先把输入折到同一半边，末尾再恢复符号，靠近中心与靠近尾部各用一段近似。
 __device__ inline float MoroInvCNDgpu(unsigned int x)
 {
     const float a1 = 2.50662823884f;
@@ -143,6 +153,7 @@ __device__ inline float MoroInvCNDgpu(unsigned int x)
 // Main kernel. Choose between transforming
 // input sequence and uniform ascending (0, 1) sequence
 ////////////////////////////////////////////////////////////////////////////////
+// 支持两种测试。传入非空 d_Input 时逐项读无符号整数，本例的空指针路径按位置生成整数。
 static __global__ void inverseCNDKernel(float *d_Output, unsigned int *d_Input, unsigned int pathN)
 {
     unsigned int distance = ((unsigned int)-1) / (pathN + 1);
@@ -160,6 +171,7 @@ static __global__ void inverseCNDKernel(float *d_Output, unsigned int *d_Input, 
     // and write to destination
     else {
         for (unsigned int pos = tid; pos < pathN; pos += threadN) {
+            // (pos+1) 从 1 开始，配合 pathN+1 计算的间距避免直接把两个端点喂给尾部公式。
             unsigned int d = (pos + 1) * distance;
             d_Output[pos]  = (float)MoroInvCNDgpu(d);
         }

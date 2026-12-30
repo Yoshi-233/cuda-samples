@@ -96,6 +96,8 @@ void read_tipsy_file(vector<real4>     &bodyPositions,
 
 
     // Read tipsy header
+    // 此读取器用头中的数量字段区分粒子。下方循环只有 dark 和 star 两种读取分支，
+    // 使用其他数据文件时先核对布局，尤其要注意 h.nsph 虽被记录，却没有单独的读取分支。
     NTotal  = h.nbodies;
     NFirst  = h.ndark;
     NSecond = h.nstar;
@@ -110,6 +112,8 @@ void read_tipsy_file(vector<real4>     &bodyPositions,
     for (int i = 0; i < NTotal; i++) {
         if (i < NFirst) {
             inputFile.read((char *)&d, sizeof(d));
+            // 文件中质量和三维坐标是不同字段，装入后位置的 w 存质量，速度的 w 存 eps。
+            // 算相互作用时用的是源位置的 w，全局软化系数另从设备常量取得。
             velocity.w  = d.eps;
             positions.w = d.mass;
             positions.x = d.pos[0];
@@ -143,6 +147,8 @@ void read_tipsy_file(vector<real4>     &bodyPositions,
     // round up to a multiple of 256 bodies since our kernel only supports that...
     int newTotal = NTotal;
 
+    // 这条加载路径固定按 256 补齐。若 1000 个粒子，则追加 24 个质量为 0 的位置。
+    // 调用者另选计算块大小时，仍需检查新总量是否能被新的块大小整除。
     if (NTotal % 256) {
         newTotal = ((NTotal / 256) + 1) * 256;
     }

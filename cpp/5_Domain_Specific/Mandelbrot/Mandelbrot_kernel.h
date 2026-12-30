@@ -30,6 +30,8 @@
 
 #include <vector_types.h>
 
+// RunMandelbrot0 计算整幅图，RunMandelbrot1 先查邻居颜色再决定是否细化。
+// 两者都从 Mandelbrot.cpp 收到同一类参数。frame 用于合并采样结果，animationFrame 用于移动色带。
 extern "C" void RunMandelbrot0(uchar4      *dst,
                                const int    imageW,
                                const int    imageH,

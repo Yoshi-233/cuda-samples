@@ -64,6 +64,8 @@ float RandFloat(float low, float high)
 ////////////////////////////////////////////////////////////////////////////////
 // Data configuration
 ////////////////////////////////////////////////////////////////////////////////
+// 每份输入都有现价、执行价、剩余时间三个数。利率与波动率由全批共用，每份输入同时产生看涨和看跌两个值。
+// 这里的 400 万是输入组数，512 是计时重复次数，全部重复使用同一组输入和输出地址。
 const int OPT_N          = 4000000;
 const int NUM_ITERATIONS = 512;
 
@@ -149,6 +151,8 @@ int main(int argc, char **argv)
     sdkResetTimer(&hTimer);
     sdkStartTimer(&hTimer);
 
+    // 输入在显存里仍是连续的 float。转换为 float2* 后一个线程处理相邻两组输入，
+    // 因而启动 2000000 个线程，每块 128 个，恰好是 15625 个块。外部先后同步，取每次启动的平均耗时。
     for (i = 0; i < NUM_ITERATIONS; i++) {
         BlackScholesGPU<<<DIV_UP((OPT_N / 2), 128), 128 /*480, 128*/>>>((float2 *)d_CallResult,
                                                                         (float2 *)d_PutResult,
@@ -166,6 +170,8 @@ int main(int argc, char **argv)
     gpuTime = sdkGetTimerValue(&hTimer) / NUM_ITERATIONS;
 
     // Both call and put is calculated
+    // 打印 800 万是因为每组输入有两个输出。有效带宽按每组读 3 个、写 2 个 float 估计，
+    // 合计每次 80000000 字节。这个数描述逻辑数据量，不能直接当显存控制器的实测流量。
     printf("Options count             : %i     \n", 2 * OPT_N);
     printf("BlackScholesGPU() time    : %f msec\n", gpuTime);
     printf("Effective memory bandwidth: %f GB/s\n", ((double)(5 * OPT_N * sizeof(float)) * 1E-9) / (gpuTime * 1E-3));
@@ -197,6 +203,7 @@ int main(int argc, char **argv)
     sum_ref   = 0;
     max_delta = 0;
 
+    // 上面把两份结果都拷回来了，但这段 L1 检查只比较 Call 数组。复用时想验证 Put 需要另外核对。
     for (i = 0; i < OPT_N; i++) {
         ref   = h_CallResultCPU[i];
         delta = fabs(h_CallResultCPU[i] - h_CallResultGPU[i]);

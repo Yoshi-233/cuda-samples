@@ -6,9 +6,11 @@
 
 **每个新示例先报学习预期。** 给出重要程度、预计讲几次和当前是第几次，点明哪里值得精读、哪里可以略读。以 `reduction` 的精读投入为 100% 参照，结合已经学过的内容、知识的通用性和学习目标给出建议，简述理由。追问单独答，不计入预计次数。保持原有的具体线程和数值推演方式。
 
-**2026-12-30 · 第 4 章 randomFog，第 1/1 讲。** 建议投入 65%。本章最后一个示例。已从 [createCube](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L105) 追到 [getNextU01](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L188)、[按批生成与回拷](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L156)、[Sobol 按维度取数](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L206)、[球内采样](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L170)和 [GL_POINTS](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L279)。T400 原例通过 `-qatest`，另在 Xvfb 软件 GL 窗口验证按键。待确认为何三维 Sobol 第 2 号点要读 2、33335、66668，以及 20 万个点为何多用一批。[点云对照](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#cloud) · [逐项查表](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#memory) · [球内样本统计](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#sphere) · [笔记](knowledge.md#从一批随机数到一片点云) · [自测](questions.md#连取三个数就是三维点吗)。
+**接续位置**　2026-12-30 · 第 5 章按[第五章选读顺序](#第五章选读顺序)讲 10 例。下次从第 1/10 讲 [NV12toBGRandResize](../cpp/5_Domain_Specific/NV12toBGRandResize/resize_convert_main.cpp#L437) 开始，建议投入 90%，预计一讲。对照[先缩放](../cpp/5_Domain_Specific/NV12toBGRandResize/resize_convert_main.cpp#L465)和[先转三平面 BGR](../cpp/5_Domain_Specific/NV12toBGRandResize/resize_convert_main.cpp#L469)的中间缓冲，再跟[转换核](../cpp/5_Domain_Specific/NV12toBGRandResize/nv12_to_bgr_planar.cu#L44)中的一个线程，看 4×2 个像素如何共用两对 UV，分清 pitch 的单位与三个输出平面的起点。
 
-**接续位置**　追问优先停在所问语句。继续时进入第 5 章 [SobelFilter](../cpp/5_Domain_Specific/SobelFilter/SobelFilter_kernels.cu#L63)。学习者熟悉 ISP，可从 [ComputeSobel](../cpp/5_Domain_Specific/SobelFilter/SobelFilter_kernels.cu#L63) 的一个像素进入，沿 [sobelFilter](../cpp/5_Domain_Specific/SobelFilter/SobelFilter_kernels.cu#L247) 对比 [SobelTex](../cpp/5_Domain_Specific/SobelFilter/SobelFilter_kernels.cu#L190) 与 [SobelShared](../cpp/5_Domain_Specific/SobelFilter/SobelFilter_kernels.cu#L88) 的邻域读取和复用。注意区分上例 Sobol 采样序列和本例 Sobel 边缘算子。
+**本次整理**　其余 [22 个示例](knowledge.md#第五章按问题查源码)已补注释，按需回查。未逐例讲解或编译运行，不计为已掌握。D3D 专门安排一讲 [simpleD3D12](../cpp/5_Domain_Specific/simpleD3D12/simpleD3D12.cpp)，与 OpenGL、Vulkan 的波面示例对照。
+
+**上一讲 · 2026-12-30 · 第 4 章 randomFog，第 1/1 讲。** 建议投入 65%。本章最后一个示例。已从 [createCube](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L105) 追到 [getNextU01](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L188)、[按批生成与回拷](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L156)、[Sobol 按维度取数](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L206)、[球内采样](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L170)和 [GL_POINTS](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L279)。T400 原例通过 `-qatest`，另在 Xvfb 软件 GL 窗口验证按键。待确认为何三维 Sobol 第 2 号点要读 2、33335、66668，以及 20 万个点为何多用一批。[点云对照](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#cloud) · [逐项查表](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#memory) · [球内样本统计](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#sphere) · [笔记](knowledge.md#从一批随机数到一片点云) · [自测](questions.md#连取三个数就是三维点吗)。
 
 **前几例复习**　[从频谱到海面像素](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.html#trace) · [仰角与前缀最大值](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.html#trace) · [运行时链接和内联](../cpp/4_CUDA_Libraries/jitLto/jitLto.html#link) · [共享缓冲与两次等待](../cpp/4_CUDA_Libraries/cudaNvSci/cudaNvSci.html#wait) · [多卡分工与握手](../cpp/4_CUDA_Libraries/conjugateGradientMultiDeviceCG/conjugateGradientMultiDeviceCG.html#sync) · [单卡多块协作](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.html#sync) · [共轭梯度首轮](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.html#csr) · [图的捕获和回放](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.html#replay) · [随机采样中的线程 2](../cpp/4_CUDA_Libraries/libcuxxRandom/libcuxxRandom.html#thread) · [mdspan 的转置和步长](knowledge.md#libcuxxmdspan-从一维显存到二维视图) · [Transform 的多路输入输出](knowledge.md#cubdevicetransform-同一位置的输入和输出) · [移动 Scan 的分段边界](knowledge.md#cubdevicesegmentedscan-从哪里重新开始) · [CUB 的查找与上下界](knowledge.md#cubdevicefind-返回哪个下标) · [四叉树从父节点到叶子](knowledge.md#cdpquadtree-从父节点到叶子) · [根节点分区](knowledge.md#cdpquadtree-一个点写到哪里) · [贝塞尔曲线的父线程和子顶点](knowledge.md#cdpbeziertessellation-一条曲线如何分给一个-warp) · [高级快排的环形记录与双调排序](knowledge.md#cdpadvancedquicksort-怎样收尾) · [递归的缓冲区交换](knowledge.md#cdpadvancedquicksort-谁启动下一轮) · [单线程分区与递归树](knowledge.md#cdpsimplequicksort-如何确定子区间) · [父线程怎样启动子网格](knowledge.md#cdpsimpleprint-谁启动了子网格) · [CFT 收发和标志](knowledge.md#cftunicastput-的发送与接收) · [CFT 计数模式](knowledge.md#cftunicastput-的两处计数) · [局部域和连续虚拟地址](knowledge.md#localitydomainsdrv-的连续虚拟地址) · [计算与显存的配对](knowledge.md#localitydomains-如何配对计算与显存) · [PRIME 与 DMA-BUF](knowledge.md#从-drm-prime-到-cuda-外部内存) · [多进程轮换写入](knowledge.md#哪个进程最后写入) · [cudaCompressibleMemory 分配与回收](../cpp/3_CUDA_Features/cudaCompressibleMemory/cudaCompressibleMemory.html#vmm) · [SAXPY 下标](../cpp/3_CUDA_Features/cudaCompressibleMemory/cudaCompressibleMemory.html#stride) · [bindlessTexture 两次采样](../cpp/3_CUDA_Features/bindlessTexture/bindlessTexture.html#sample) · [ptxjit 的 PTX 与 SASS](../cpp/3_CUDA_Features/ptxjit/ptxjit.html#thread) · [newdelete 对象和存储](knowledge.md#newdelete-的对象和存储) · [五个 GEMM 的乘加位置](knowledge.md#前四个-gemm-也用-tensor-core-吗) · [TF32 输入舍入](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.html#precision) · [IMMA 的整数系数与零点](../cpp/3_CUDA_Features/immaTensorCoreGemm/immaTensorCoreGemm.html#math) · [DMMA 逐线程与整组复制](../cpp/3_CUDA_Features/dmmaTensorCoreGemm/dmmaTensorCoreGemm.html) · [两个 double 怎样交给 warp 2](knowledge.md#谁把两个-double-交给-warp-2) · [BF16 从复制到乘加](knowledge.md#提交后为什么可以推进指针) · [换步和换批的区别](knowledge.md#换步和换批的区别) · [BF16 简版的 B 起点](knowledge.md#简版-b-的小块起点) · [FP16 三讲](knowledge.md#按注释分段读矩阵乘法) · [大块 33 的九步 WebGL](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.webgl.html#copy) · [实际项目如何选库](knowledge.md#实际项目如何选择矩阵乘法实现)。
 
@@ -19,6 +21,25 @@
 **后续示例**　遇到多版本、跨线程传值等需要反复推演的例子，配同目录的离线 HTML，把课堂算例和源码对应起来。学习者说“继续”时，先整理上一讲的详细中文注释、笔记和配套图，提交并推送到 `origin/notes-zh`，核对远端后直接讲下一讲。追问先回答问题，按本次明确要求调整。上游 PR 只考虑能复现的 bug 或影响明显的重要改进，普通注释、格式调整和零散小优化留在学习分支。确有必要时先查已有 issue 和 PR，再从干净的上游分支单独提英文 PR。
 
 **注释范围**　源码注释要便于日后单独复习。围绕关键语句写清调用关系、参数单位、数据归属和这么写的原因，保留课堂中具体线程的读写下标与中间数值。讲解时跟进了哪些仓库源码，写注释时就一起覆盖对应段落。包括主程序、核函数、实际读过的公共头文件和构建规则。例如从 `vectorAdd.cpp` 进入 `Common/nvrtc_helper.h` 后，调用处写清输入和返回值，辅助函数内解释实现、资源归属和回到主程序的位置。保留原逻辑，按需校正笔记的源码行号，保持示例索引不变。
+
+## 第五章选读顺序
+
+从 [32 个示例](README.md#5_domain_specific)里选 10 个，每例暂排 1 讲。百分比以 `reduction` 的精读投入为 100%。已经熟悉的接口点到为止，复杂的共享与等待按一帧追踪。其余 [22 个示例](knowledge.md#第五章按问题查源码)只留源码注释，按需查阅。
+
+| 讲次 | 源码入口 | 建议投入 | 读完要能回答的问题 |
+| --- | --- | --- | --- |
+| 1 | [NV12toBGRandResize](../cpp/5_Domain_Specific/NV12toBGRandResize/resize_convert_main.cpp) | 90% | 1920×1080 缩到 640×480，先缩放和先转 BGR 分别读写多大的中间缓冲？ |
+| 2 | [HSOpticalFlow](../cpp/5_Domain_Specific/HSOpticalFlow/flowCUDA.cu) | 75% | 两帧图像如何逐层对齐？粗层估出的位移放大到细层时怎样换算？ |
+| 3 | [marchingCubes](../cpp/5_Domain_Specific/marchingCubes/marchingCubes.cpp) | 85% | 每个网格单元输出的顶点数量不同，两次 Scan 分别解决什么问题？ |
+| 4 | [volumeRender](../cpp/5_Domain_Specific/volumeRender/volumeRender_kernel.cu) | 85% | 一个屏幕像素怎样沿射线采样三维纹理，何时可以停止合成？ |
+| 5 | [simpleGL](../cpp/5_Domain_Specific/simpleGL/simpleGL.cu) | 75% | CUDA 把波面写进哪份 VBO？GL 从什么时候可以绘制？ |
+| 6 | [postProcessGL](../cpp/5_Domain_Specific/postProcessGL/main.cpp) | 75% | 画完的图如何作为 CUDA 输入，输出又怎样回到 GL？ |
+| 7 | [simpleD3D12](../cpp/5_Domain_Specific/simpleD3D12/simpleD3D12.cpp) | 80% | 命令列表如何提交到队列？D3D12 和 CUDA 分别在何处等待或更新共享 fence？ |
+| 8 | [simpleVulkan](../cpp/5_Domain_Specific/simpleVulkan/main.cpp) | 95% | Vulkan 分配的高度缓冲怎样交给 CUDA？二值与时间线信号量如何交接？ |
+| 9 | [simpleVulkanMMAP](../cpp/5_Domain_Specific/simpleVulkanMMAP/MonteCarloPi.cu) | 95% | 改由 CUDA 分配后，导出句柄、本地虚拟地址和 Vulkan 顶点缓冲有什么关系？ |
+| 10 | [vulkanImageCUDA](../cpp/5_Domain_Specific/vulkanImageCUDA/vulkanImageCUDA.cu) | 95% | 换成图像后，CUDA 如何访问各级 mip、做两遍滤波并把结果交还 Vulkan？ |
+
+第 5、7、8 讲都用波面作对照。画图时标明谁分配、共享哪些字段、谁先读写、哪一次等待保护哪份数据。D3D 选 Windows 上的 D3D12，先读调用顺序，D3D11 的两种接口按需回看。第 10 讲之后接第 6 章 [transpose](../cpp/6_Performance/transpose/transpose.cu)。
 
 ## 已有记录
 
@@ -124,6 +145,7 @@
 | 一讲已讲解并加注释，原例和独立修复版已运行 | [lineOfSight](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L121) 从[串行维护最高仰角](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L372)到[三个阶段](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.cu#L268)，用[共线的两个点](../cpp/4_CUDA_Libraries/lineOfSight/lineOfSight.html#scan)区分追平和严格创新高。[知识笔记](knowledge.md#从仰角到地形可见性) |
 | 一讲已讲解并加注释，原例及独立测试已运行 | [oceanFFT](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L203) 将[随机初始谱](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L423)按时间更新，用 [cuFFT](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L471) 合成海面，借[两份 VBO](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L475) 给 [GLSL](../cpp/4_CUDA_Libraries/oceanFFT/data/ocean.vert#L15) 传高度与坡度。[单波实验](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.html#check)检查原文件测试漏过的错误。 |
 | 一讲已讲解并加注释，原例及独立修复版已运行 | [randomFog](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L694) 对比 XORWOW、Sobol 与扰乱版 Sobol。从[按维度取数](../cpp/4_CUDA_Libraries/randomFog/rng.cpp#L206)到[球内均匀采样](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L184)，再由[主机顶点数组](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L784)画点。[离线图](../cpp/4_CUDA_Libraries/randomFog/randomFog.html#memory)可改变维数、顺读方式和取样间隔。 |
+| 已加注释，未单独讲解 | 第 5 章 [22 个备查示例](knowledge.md#第五章按问题查源码)，涵盖图像、变换、模拟、采样和 D3D11。[三个可选自测](questions.md#第五章查代码时先看哪里)。 |
 | 可穿插复习 | [simpleStreams](../cpp/0_Introduction/simpleStreams/simpleStreams.cu) 已在 T400 运行过，可回顾流间依赖。 |
 
 ## 最近的运行验证

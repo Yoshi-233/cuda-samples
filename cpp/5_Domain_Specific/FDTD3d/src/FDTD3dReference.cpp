@@ -94,6 +94,7 @@ bool fdtdReference(float       *output,
     intermediate = (float *)calloc(volumeSize, sizeof(float));
 
     // Decide which buffer to use first (result should end up in output)
+    // 选择第一次写入的数组，使奇数步或偶数步处理完后都恰好落在 output。
     if ((timesteps % 2) == 0) {
         bufsrc     = input;
         bufdst     = intermediate;
@@ -119,6 +120,7 @@ bool fdtdReference(float       *output,
                     if (ix >= 0 && ix < dimx && iy >= 0 && iy < dimy && iz >= 0 && iz < dimz) {
                         float value = (*src) * coeff[0];
 
+                        // CPU 按线性下标直接取六个邻居。和 GPU 计算式逐项对照，区别在于后者把数据提前搬到共享平面和私有窗口。
                         for (int ir = 1; ir <= radius; ir++) {
                             value += coeff[ir] * (*(src + ir) + *(src - ir));                       // horizontal
                             value += coeff[ir] * (*(src + ir * stride_y) + *(src - ir * stride_y)); // vertical
@@ -128,6 +130,7 @@ bool fdtdReference(float       *output,
                         *dst = value;
                     }
                     else {
+                        // 外围点每轮原样保留。GPU 版预先初始化两份缓冲并限制只写内部点，达到同一目的。
                         *dst = *src;
                     }
 

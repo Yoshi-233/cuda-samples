@@ -95,6 +95,8 @@ template <typename T> void BodySystemCUDA<T>::_initialize(int numBodies)
     m_deviceData = new DeviceData<T>[m_numDevices];
 
     // divide up the workload amongst Devices
+    // 先按各卡 SM 数和代码给出的权重估计工作份额，再算 offset、numBodies。
+    // 划分的是本卡负责写回的目标范围，每个目标计算时仍要读到全部源粒子。
     float *weights = new float[m_numDevices];
     int   *numSms  = new int[m_numDevices];
     float  total   = 0;
@@ -146,6 +148,7 @@ template <typename T> void BodySystemCUDA<T>::_initialize(int numBodies)
     delete[] numSms;
 
     if (m_bUseSysMem) {
+        // 映射主机内存路径让设备取得锁页主机数组的可访问地址。两组位置轮换，速度只留一份。
         checkCudaErrors(cudaHostAlloc((void **)&m_hPos[0], memSize, cudaHostAllocMapped | cudaHostAllocPortable));
         checkCudaErrors(cudaHostAlloc((void **)&m_hPos[1], memSize, cudaHostAllocMapped | cudaHostAllocPortable));
         checkCudaErrors(cudaHostAlloc((void **)&m_hVel, memSize, cudaHostAllocMapped | cudaHostAllocPortable));
@@ -210,6 +213,7 @@ template <typename T> void BodySystemCUDA<T>::_initialize(int numBodies)
         checkCudaErrors(cudaMalloc((void **)&m_deviceData[0].dVel, memSize));
 
         // At this point we already know P2P is supported
+        // P2P 路径让从卡访问设备 0。每张从卡另有存旧位置的 dReadScratch，避免内层循环反复跨卡读同一位置。
         if (m_bUseP2P) {
             for (unsigned int i = 1; i < m_numDevices; i++) {
                 int         access = 0;
@@ -249,6 +253,7 @@ template <typename T> void BodySystemCUDA<T>::_initialize(int numBodies)
     m_bInitialized = true;
 }
 
+// 根据初始化路径成对清理。GL 资源解除注册，自己分配的设备空间才用 cudaFree，跨卡别名不重复释放。
 template <typename T> void BodySystemCUDA<T>::_finalize()
 {
     assert(m_bInitialized);
@@ -327,6 +332,7 @@ template <typename T> void BodySystemCUDA<T>::loadTipsyFile(const std::string &f
     setArray(BODYSYSTEM_VELOCITY, (T *)&velocities[0]);
 }
 
+// 主机端先平方，再为参与计算的每张设备更新本地常量符号。内层循环直接把这个数加到距离平方。
 template <typename T> void BodySystemCUDA<T>::setSoftening(T softening)
 {
     T softeningSq = softening * softening;
@@ -347,6 +353,8 @@ template <typename T> void BodySystemCUDA<T>::setSoftening(T softening)
 
 template <typename T> void BodySystemCUDA<T>::setDamping(T damping) { m_damping = damping; }
 
+// 先取当前读缓冲的编号提交一步计算，再互换读写编号。下一步从本次写入的位置开始，
+// 交换的是两个编号，粒子坐标并没有在两个数组之间整批搬一次。
 template <typename T> void BodySystemCUDA<T>::update(T deltaTime)
 {
     assert(m_bInitialized);

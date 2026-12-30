@@ -57,6 +57,8 @@
 #define SOBOL_H
 
 // Number of direction vectors is fixed to 32
+// 每个维度有 32 个方向数，用来处理编号的各个二进制位。请求 8 个三维点时，
+// 输出有 8×3 个数，方向表仍有 32×3 项。两份数组都按维度分段，但段长不同。
 #define n_directions 32
 
 #endif

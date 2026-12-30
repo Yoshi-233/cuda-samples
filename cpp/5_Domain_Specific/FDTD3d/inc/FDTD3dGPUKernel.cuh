@@ -36,6 +36,8 @@ namespace cg = cooperative_groups;
 
 __constant__ float stencil[RADIUS + 1];
 
+// 每个线程固定一对内部坐标 (x,y)，遍历所有 z 层。一个输出只用中心和三条坐标轴上的邻居。
+// 同层的 x、y 邻居由全块共享，跨层的 z 邻居留在该线程自己的滑动窗口里。
 __global__ void
 FiniteDifferencesKernel(float *output, const float *input, const int dimx, const int dimy, const int dimz)
 {
@@ -51,6 +53,9 @@ FiniteDifferencesKernel(float *output, const float *input, const int dimx, const
     cg::thread_block cta = cg::this_thread_block();
     __shared__ float tile[k_blockDimMaxY + 2 * RADIUS][k_blockDimX + 2 * RADIUS];
 
+    // 以内部 248³ 为例，跨行加 256，跨层加 65536。内部原点在外层的 (4,4,4)，
+    // 相对传入指针的下标为 4×65536+4×256+4=263172。下方 inputIndex 起初只加 x、y 边界，
+    // 所以原点线程从第 1028 项开始预读，再随窗口推进 4 层，才会到达第 263172 项。
     const int stride_y = dimx + 2 * RADIUS;
     const int stride_z = stride_y * (dimy + 2 * RADIUS);
 
@@ -71,6 +76,7 @@ FiniteDifferencesKernel(float *output, const float *input, const int dimx, const
     const int ty = ltidy + RADIUS;
 
     // Check in bounds
+    // validr 包含可读的正向边界，validw 只含内部点。末块部分线程不写结果，仍需协助装载并参加块同步。
     if ((gtidx >= dimx + RADIUS) || (gtidy >= dimy + RADIUS))
         validr = false;
 
@@ -78,6 +84,8 @@ FiniteDifferencesKernel(float *output, const float *input, const int dimx, const
         validw = false;
 
     // Preload the "infront" and "behind" data
+    // 进入循环前预读外层 z=0～7，current 对应 3。第一次循环先移动窗口，
+    // 把 current 推到 4，后方为 3、2、1、0，前方为 5、6、7、8，正好覆盖内部 z=0 的邻域。
     for (int i = RADIUS - 2; i >= 0; i--) {
         if (validr)
             behind[i] = input[inputIndex];
@@ -101,6 +109,7 @@ FiniteDifferencesKernel(float *output, const float *input, const int dimx, const
 // Step through the xy-planes
 #pragma unroll 9
 
+    // 下一层复用窗口中已读的八个数，只增加一个新的最前方样本。沿 z 的循环是空间移动，时间步在主机端。
     for (int iz = 0; iz < dimz; iz++) {
         // Advance the slice (move the thread-front)
         for (int i = RADIUS - 1; i > 0; i--)
@@ -118,6 +127,7 @@ FiniteDifferencesKernel(float *output, const float *input, const int dimx, const
 
         inputIndex += stride_z;
         outputIndex += stride_z;
+        // 等其他线程读完上一层的共享平面，才能往 tile 写新层。当前线程私有的窗口可以在屏障前移动。
         cg::sync(cta);
 
         // Note that for the work items on the boundary of the problem, the
@@ -129,6 +139,7 @@ FiniteDifferencesKernel(float *output, const float *input, const int dimx, const
 
         // Update the data slice in the local tile
         // Halo above & below
+        // 前四行线程补上下边带，前四列线程补左右边带。因为只读轴向邻居，无需填四个角。
         if (ltidy < RADIUS) {
             tile[ltidy][tx]                  = input[outputIndex - RADIUS * stride_y];
             tile[ltidy + worky + RADIUS][tx] = input[outputIndex + worky * stride_y];
@@ -141,12 +152,15 @@ FiniteDifferencesKernel(float *output, const float *input, const int dimx, const
         }
 
         tile[ty][tx] = current;
+        // 等中心及边带全写好，确保随后的横向和纵向读能看到其他线程装入的值。
         cg::sync(cta);
 
         // Compute the output value
         float value = stencil[0] * current;
 #pragma unroll 4
 
+        // 距离 i 在三个轴上分别取正负两项。i=1 时 z 用 infront[0]、behind[0]，其余四项从 tile 获取。
+        // 半径 4 时共 1+6×4=25 个点，无需遍历 9×9×9 整个立方体。
         for (int i = 1; i <= RADIUS; i++) {
             value += stencil[i]
                    * (infront[i - 1] + behind[i - 1] + tile[ty - i][tx] + tile[ty + i][tx] + tile[ty][tx - i]

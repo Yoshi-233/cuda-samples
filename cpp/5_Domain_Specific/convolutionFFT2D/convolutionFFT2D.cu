@@ -40,6 +40,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 /// Position convolution kernel center at (0, 0) in the image
 ////////////////////////////////////////////////////////////////////////////////
+// 对照下面 padDataClampToBorder 的网格。摆放系数只遍历小核，填图像边界才遍历整个 FFT 平面。
 extern "C" void
 padKernel(float *d_Dst, float *d_Src, int fftH, int fftW, int kernelH, int kernelW, int kernelY, int kernelX)
 {
@@ -154,6 +155,8 @@ extern "C" void padDataClampToBorder(float *d_Dst,
 // Modulate Fourier image of padded data by Fourier image of padded kernel
 // and normalize by FFT size
 ////////////////////////////////////////////////////////////////////////////////
+// padding 按复数元素计。test0 每行使用 2048/2+1=1025 项，test1 将行跨度加到 1040 项。
+// 逆变换所需缩放仍按原变换尺寸取 1/(2048×2048)，与实际分配的行跨度无关。
 extern "C" void modulateAndNormalize(fComplex *d_Dst, fComplex *d_Src, int fftH, int fftW, int padding)
 {
     assert(fftW % 2 == 0);
@@ -169,6 +172,7 @@ extern "C" void modulateAndNormalize(fComplex *d_Dst, fComplex *d_Src, int fftH,
 static const double PI       = 3.1415926535897932384626433832795;
 static const uint   BLOCKDIM = 256;
 
+// DX 是打包后的宽度。按频率成对读数据，每个线程可同时产生两个输出，零频附近另行处理。
 extern "C" void spPostprocess2D(void *d_Dst, void *d_Src, uint DY, uint DX, uint padding, int dir)
 {
     assert(d_Src != d_Dst);
@@ -281,6 +285,8 @@ extern "C" void spPreprocess2D(void *d_Dst, void *d_Src, uint DY, uint DX, uint 
 ////////////////////////////////////////////////////////////////////////////////
 // Combined spPostprocess2D + modulateAndNormalize + spPreprocess2D
 ////////////////////////////////////////////////////////////////////////////////
+// 合并版把两份打包频谱作为输入。POWER_OF_TWO 分支要求两个维度可完全分解为 2 的幂，
+// 修改图像大小时要同时核对这里的假设与主机端 snapTransformSize 的结果。
 extern "C" void spProcess2D(void *d_Dst, void *d_SrcA, void *d_SrcB, uint DY, uint DX, int dir)
 {
     assert(DY % 2 == 0);

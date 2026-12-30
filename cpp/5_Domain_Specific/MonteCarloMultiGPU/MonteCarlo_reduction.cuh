@@ -39,6 +39,7 @@ namespace cg = cooperative_groups;
 // to medium path counts.
 ////////////////////////////////////////////////////////////////////////////////
 
+// 256 个元素分成 8 个 warp。每个 warp 同时合并两条数列，避免为了第二个统计量再启动一次内核。
 template <class T, int SUM_N, int blockSize>
 __device__ void
 sumReduce(T *sum, T *sum2, cg::thread_block &cta, cg::thread_block_tile<32> &tile32, __TOptionValue *d_CallValue)
@@ -50,6 +51,8 @@ sumReduce(T *sum, T *sum2, cg::thread_block &cta, cg::thread_block_tile<32> &til
     T beta2 = sum2[tid];
     T temp, temp2;
 
+    // lane 编号决定谁参与加法，tid 决定在整个块的表中读哪里。第二个 warp 的 lane 0 是线程 32，
+    // 它先读 48，再读 40、36、34、33。每次读到的右侧值已经包含上一轮的小计。
     for (int i = VEC / 2; i > 0; i >>= 1) {
         if (tile32.thread_rank() < i) {
             temp  = sum[tid + i];
@@ -61,11 +64,13 @@ sumReduce(T *sum, T *sum2, cg::thread_block &cta, cg::thread_block_tile<32> &til
         }
         cg::sync(tile32);
     }
+    // 组内同步只能保护各自的 32 项。下面线程 0 需要读其他七组的结果，因此还得等整个块。
     cg::sync(cta);
 
     if (tid == 0) {
         beta  = 0;
         beta2 = 0;
+        // 两张表各取下标 0、32、64、96、128、160、192、224。最终只有线程 0 写这一份统计量。
         for (int i = 0; i < blockDim.x; i += VEC) {
             beta += sum[i];
             beta2 += sum2[i];
@@ -73,6 +78,7 @@ sumReduce(T *sum, T *sum2, cg::thread_block &cta, cg::thread_block_tile<32> &til
         __TOptionValue t = {beta, beta2};
         *d_CallValue     = t;
     }
+    // 防止其他 warp 先进入下一个 optionIndex，把线程 0 还在用的共享槽覆盖。
     cg::sync(cta);
 }
 

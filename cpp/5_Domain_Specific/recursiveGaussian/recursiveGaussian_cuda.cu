@@ -88,15 +88,19 @@ extern "C" void transpose(uint *d_src, uint *d_dest, uint width, int height)
 */
 
 // 8-bit RGBA version
+// 二维滤波的执行顺序为 原图 → 列滤波 → 转置 → 列滤波 → 转置复原。
+// 转置把原来的行变成列，两遍可以复用同一个核函数。读完四处调用再回来看系数。
 extern "C" void
 gaussianFilterRGBA(uint *d_src, uint *d_dest, uint *d_temp, int width, int height, float sigma, int order, int nthreads)
 {
     // compute filter coefficients
+    // 主机每次调用算一组系数，所有列共用。sigma 下限设为 0.1，改变平滑尺度无需扩大线程里的循环窗口。
     const float nsigma = sigma < 0.1f ? 0.1f : sigma, alpha = 1.695f / nsigma, ema = (float)std::exp(-alpha),
                 ema2 = (float)std::exp(-2 * alpha), b1 = -2 * ema, b2 = ema2;
 
     float a0 = 0, a1 = 0, a2 = 0, a3 = 0, coefp = 0, coefn = 0;
 
+    // order=0 平滑，1、2 选择相应导数的系数。coefp、coefn 用于初始化两个扫描方向的边缘状态。
     switch (order) {
     case 0: {
         const float k = (1 - ema) * (1 - ema) / (1 + 2 * alpha * ema - ema2);
@@ -131,6 +135,7 @@ gaussianFilterRGBA(uint *d_src, uint *d_dest, uint *d_temp, int width, int heigh
     coefn = (a2 + a3) / (1 + b1 + b2);
 
 // process columns
+// 默认 USE_SIMPLE_FILTER=0。宽 512、每块 64 个线程时，第一遍只需 8 个块，每线程沿一整列递推。
 #if USE_SIMPLE_FILTER
     d_simpleRecursive_rgba<<<iDivUp(width, nthreads), nthreads>>>(d_src, d_temp, width, height, ema);
 #else
@@ -139,6 +144,7 @@ gaussianFilterRGBA(uint *d_src, uint *d_dest, uint *d_temp, int width, int heigh
 #endif
     getLastCudaError("Kernel execution failed");
 
+    // 假设原图宽 4 高 3，(2,1) 的下标是 6。转置后宽 3 高 4，位置 (1,2) 的下标为 7。
     transpose(d_temp, d_dest, width, height);
     getLastCudaError("transpose: Kernel execution failed");
 
@@ -146,6 +152,7 @@ gaussianFilterRGBA(uint *d_src, uint *d_dest, uint *d_temp, int width, int heigh
 #if USE_SIMPLE_FILTER
     d_simpleRecursive_rgba<<<iDivUp(height, nthreads), nthreads>>>(d_dest, d_temp, height, width, ema);
 #else
+    // 这里宽高参数已经互换。新图第 1 列正是原图第 1 行，最后再转置回原布局。
     d_recursiveGaussian_rgba<<<iDivUp(height, nthreads), nthreads>>>(
         d_dest, d_temp, height, width, a0, a1, a2, a3, b1, b2, coefp, coefn);
 #endif

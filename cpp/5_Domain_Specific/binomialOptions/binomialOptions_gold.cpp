@@ -112,6 +112,8 @@ extern "C" void binomialOptionsCPU(real &callResult, TOptionData optionData)
     // if S(T) is greater than X, or zero otherwise.
     // The computation is similar for put options.
     ///////////////////////////////////////////////////////////////////////
+    // 先算 2049 项到期值，再把同一个数组从左向右逐层覆盖。第一轮只留下 2048 项，最后剩 Call[0]。
+    // 例如只看 2 步的小树，末层 3 项，第一次合并相邻两项得到 2 项，第二次再合成根。
     for (int i = 0; i <= NUM_STEPS; i++)
         Call[i] = expiryCallValue(S, X, vDt, i);
 

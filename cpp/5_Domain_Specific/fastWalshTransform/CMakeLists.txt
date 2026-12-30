@@ -15,6 +15,7 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# .cu 包含蝶形计算的 .cuh。另编译的 fastWalshTransform_gold.cpp 直接按异或下标计算参照值，不依赖 cuFFT。
 add_executable(fastWalshTransform fastWalshTransform.cu fastWalshTransform_gold.cpp)
 
 target_compile_options(fastWalshTransform PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)

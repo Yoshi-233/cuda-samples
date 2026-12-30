@@ -81,6 +81,8 @@ bool fdtdGPU(float       *output,
     dim3         dimGrid;
 
     // Ensure that the inner data starts on a 128B boundary
+    // 在整份数组最前面多留 28 个 float，配合左边 4 个边界点共 32 项，即 128 字节。
+    // 这个 padding 只加一次，行步长仍是 outerDimx。后面传给内核的指针已越过这 28 项。
     const int    padding          = (128 / sizeof(float)) - radius;
     const size_t paddedVolumeSize = volumeSize + padding;
 
@@ -137,6 +139,7 @@ bool fdtdGPU(float       *output,
     userBlockSize = MIN(userBlockSize, funcAttrib.maxThreadsPerBlock);
 
     // Set the block size
+    // 最多用 32×16 个线程。网格只平铺 x、y，每个线程再沿 z 前进。z 的循环在核函数里。
     dimBlock.x = k_blockDimX;
     // Visual Studio 2005 does not like std::min
     //    dimBlock.y = std::min<size_t>(userBlockSize / k_blockDimX,
@@ -155,12 +158,14 @@ bool fdtdGPU(float       *output,
     }
 
     // Copy the input to the device input buffer
+    // 两份缓冲都复制初值，因为内核只更新内部点。交换读写角色后边界必须仍然有效。
     checkCudaErrors(cudaMemcpy(bufferIn + padding, input, volumeSize * sizeof(float), cudaMemcpyHostToDevice));
 
     // Copy the input to the device output buffer (actually only need the halo)
     checkCudaErrors(cudaMemcpy(bufferOut + padding, input, volumeSize * sizeof(float), cudaMemcpyHostToDevice));
 
     // Copy the coefficients to the device coefficient buffer
+    // 五个系数共 20 字节。各线程在相同距离 i 读取同一常量项，用它乘六个方向的值之和。
     checkCudaErrors(cudaMemcpyToSymbol(stencil, (void *)coeff, (radius + 1) * sizeof(float)));
 
 #ifdef GPU_PROFILING
@@ -181,6 +186,7 @@ bool fdtdGPU(float       *output,
     checkCudaErrors(cudaEventRecord(profileStart, 0));
 #endif
 
+    // 外层循环每次表示推进一个时间步，默认 5 次。同一流中的下一次启动会用上一次的完整结果。
     for (int it = 0; it < timesteps; it++) {
         printf("\tt = %d ", it);
 
@@ -191,6 +197,7 @@ bool fdtdGPU(float       *output,
         // Toggle the buffers
         // Visual Studio 2005 does not like std::swap
         //    std::swap<float *>(bufferSrc, bufferDst);
+        // 写完后把目标换成下次的来源。无论次数是奇数还是偶数，循环结束都从 bufferSrc 拷回。
         float *tmp = bufferDst;
         bufferDst  = bufferSrc;
         bufferSrc  = tmp;

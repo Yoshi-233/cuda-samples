@@ -30,6 +30,8 @@
 
 #include <helper_cuda.h> // assert
 
+// 排序后只枚举连续分段的索引分配。这样所有图像块可以共用一份候选表，
+// 实际的端点仍由本块的颜色决定。每 2 位编码一个像素，16 个编号正好装进一个 uint。
 static void computePermutations(uint permutations[1024])
 {
     int indices[16];
@@ -71,6 +73,7 @@ static void computePermutations(uint permutations[1024])
         }
     }
 
+    // 三色部分得到 151 项，再用 9 个填充值补到 160。评估核函数会把这 160 项放到共享内存。
     assert(num == 151);
 
     for (int i = 0; i < 9; i++) {
@@ -121,6 +124,7 @@ static void computePermutations(uint permutations[1024])
                         hasThree = true;
                 }
 
+                // 不含编号 3 的划分已在前半部分出现。末尾继续填到 1024 项，注意 GPU 四色循环的实际上界是 992。
                 if (hasThree) {
                     permutations[num] = permutation;
                     num++;

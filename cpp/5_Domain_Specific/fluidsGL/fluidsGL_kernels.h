@@ -29,6 +29,8 @@
 #define __STABLEFLUIDS_KERNELS_CUH_
 
 // Vector data type used to velocity and force fields
+// 主程序包含这份声明，设备实现包含同目录的 .cuh。cData 每项有两个 float，
+// 在格点速度场里是两个速度分量，进入频域后每个分量各有一张实部和虚部组成的表。
 typedef float2 cData;
 
 void setupTexture(int x, int y);

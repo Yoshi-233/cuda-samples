@@ -41,6 +41,7 @@ public:
 
     virtual void update(T deltaTime);
 
+    // 这里存的是平方，传入 0.1 后参与距离平方计算的是 0.01。GPU 版在设置设备常量前做同样的平方。
     virtual void setSoftening(T softening) { m_softeningSquared = softening * softening; }
     virtual void setDamping(T damping) { m_damping = damping; }
 
@@ -64,6 +65,8 @@ protected: // data
     int  m_numBodies;
     bool m_bInitialized;
 
+    // m_pos 与 m_vel 每个粒子各占 4 项，m_force 每个粒子占 3 项。
+    // 例如粒子 2 的坐标从下标 8 开始，累积量从下标 6 开始。计算时不要共用同一个步长。
     T *m_pos;
     T *m_vel;
     T *m_force;

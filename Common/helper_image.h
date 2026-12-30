@@ -856,6 +856,9 @@ inline bool sdkLoadPPMub(const char *file, unsigned char **data,
   return __loadPPM(file, data, w, h, &channels);
 }
 
+// stereoDisparity 和 dxtc 用这个入口把连续 RGB 三字节扩为四字节像素。
+// 例如第二个像素从文件数据的偏移 3 开始，转换后从输出偏移 4 开始。
+// 第四个分量固定补 0，两张图按四字节计算差值时这一项相消。
 inline bool sdkLoadPPM4ub(const char *file, unsigned char **data,
                           unsigned int *w, unsigned int *h) {
   unsigned char *idata = 0;
@@ -869,6 +872,7 @@ inline bool sdkLoadPPM4ub(const char *file, unsigned char **data,
     *data = (unsigned char *)malloc(sizeof(unsigned char) * size * 4);
     unsigned char *ptr = *data;
 
+    // 循环会移动两端指针，保留原始地址才能释放临时输入。输出交给调用方用 free 释放。
     for (int i = 0; i < size; i++) {
       *ptr++ = *idata++;
       *ptr++ = *idata++;

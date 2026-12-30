@@ -77,6 +77,7 @@ int main(int argc, char **argv)
 
     int devID = findCudaDevice(argc, (const char **)argv);
 
+    // 1024 组独立输入各建一棵二叉树。同一组输入用解析近似、CPU 递推、GPU 递推得到三份结果。
     const int OPT_N = MAX_OPTIONS;
 
     TOptionData optionData[MAX_OPTIONS];
@@ -107,6 +108,7 @@ int main(int argc, char **argv)
     sdkResetTimer(&hTimer);
     sdkStartTimer(&hTimer);
 
+    // 从主机看只有一次函数调用，内部还包含参数预处理、写入常量符号、核函数启动和读取输出符号。
     binomialOptionsGPU(callValueGPU, optionData, OPT_N);
 
     checkCudaErrors(cudaDeviceSynchronize());
@@ -128,6 +130,7 @@ int main(int argc, char **argv)
     sumRef   = 0;
     printf("GPU binomial vs. Black-Scholes\n");
 
+    // 前两组比较看有限步递推与 Black-Scholes 参考的差异。最后一组直接对比同一递推的 CPU 和 GPU 结果。
     for (i = 0; i < OPT_N; i++) {
         sumDelta += fabs(callValueBS[i] - callValueGPU[i]);
         sumRef += fabs(callValueBS[i]);

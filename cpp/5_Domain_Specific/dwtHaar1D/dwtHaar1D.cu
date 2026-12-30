@@ -96,6 +96,7 @@ decomposition.
 
 // constants which are used in host and device code
 #define INV_SQRT_2 0.70710678118654752440f;
+// 这是样例给共享数组留空位时采用的分组常量。这里固定每 16 项插一个空位，不能据此判断当前设备的 bank 数。
 const unsigned int LOG_NUM_BANKS = 4;
 const unsigned int NUM_BANKS     = 16;
 
@@ -189,6 +190,8 @@ void runTest(int argc, char **argv)
     }
 
     // get the number of decompositions necessary to perform a full decomposition
+    // 自带 signal.dat 有 4096 个数，getLevels 匹配到 2 的 12 次方，需要做 12 层。
+    // 每层留下半数近似系数给下一层，另一半细节系数直接存进最终数组。
     unsigned int dlevels_complete = 0;
 
     if (true != getLevels(slength, &dlevels_complete)) {
@@ -237,6 +240,8 @@ void runTest(int argc, char **argv)
     // if less or equal 1k elements, then the data can be processed in one block,
     // this avoids the Wait-For-Idle (WFI) on host side which is necessary if the
     // computation is split across multiple SM's if enough input data
+    // 一个块最多用 512 个线程处理 1024 个数，能在块内做完 10 层。默认首次启动 4 个块，
+    // 每块产生 1 个近似值和 1023 个细节值。还剩的 4 个近似值交给第二次启动。
     if (dlevels_complete <= 10) {
         // decomposition can be performed at once
         block_size.x    = num_threads_total_left;
@@ -260,6 +265,7 @@ void runTest(int argc, char **argv)
     // do until full decomposition is accomplished
     while (0 != num_threads_total_left) {
         // double the number of threads as bytes
+        // 首次申请 (1024+64)×4=4352 字节动态共享内存。这里的大小只属于单个块。
         unsigned int mem_shared = (2 * block_size.x) * sizeof(float);
         // extra memory requirements to avoid bank conflicts
         mem_shared += ((2 * block_size.x) / NUM_BANKS) * sizeof(float);
@@ -269,6 +275,8 @@ void runTest(int argc, char **argv)
             d_idata, d_odata, approx_final, dlevels_step, num_threads_total_left, block_size.x);
 
         // Copy approx_final to appropriate location
+        // 首轮把 4 个近似值复制到 d_idata 开头，作为下一轮输入，已写入 d_odata 的细节区不动。
+        // 末轮由 2 个线程完成 2 层，三个细节填到 [2,3] 和 [1]，最后把唯一的近似值复制到 [0]。
         if (approx_is_input) {
             checkCudaErrors(cudaMemcpy(d_idata, approx_final, grid_size.x * 4, cudaMemcpyDeviceToDevice));
         }
@@ -288,9 +296,12 @@ void runTest(int argc, char **argv)
 
         // after each step only half the threads are used any longer
         // therefore after 10 steps 2^10 less threads
+        // 每做满 10 层，剩余输入个数及所需线程数均缩小 1024 倍。默认 2048 个线程变为 2 个。
         num_threads_total_left = num_threads_total_left >> 10;
 
         // update block and grid size
+        // 注意条件运算符优先级。这里先计算加法，然后按结果是否为零选 1 或 0。
+        // 本例 getLevels 只接受指数小于 20 的长度，首轮之后的有效工作最多只需一个块。
         grid_size.x = (num_threads_total_left / 512) + (0 != (num_threads_total_left % 512)) ? 1 : 0;
 
         if (grid_size.x <= 1) {

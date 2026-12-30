@@ -80,6 +80,8 @@ __device__ inline double endCallValue(double S, double X, double r, double MuByT
 // per option. It is fastest when the number of thread blocks times the work per
 // block is high enough to keep the GPU busy.
 ////////////////////////////////////////////////////////////////////////////////
+// 一次由一个块合作处理一份输入。暂存两个统计量，分别是所有样本的和与平方和。
+// 局部累积 → 两张共享表 → 每个 warp 两个小计 → 整块两个总计。无需保存 262144 个样本。
 static __global__ void MonteCarloOneBlockPerOption(curandState *__restrict rngStates,
                                                    const __TOptionData *__restrict d_OptionData,
                                                    __TOptionValue *__restrict d_CallValue,
@@ -98,7 +100,10 @@ static __global__ void MonteCarloOneBlockPerOption(curandState *__restrict rngSt
     int tid = threadIdx.x + blockIdx.x * blockDim.x;
 
     // Copy random number state to local memory for efficiency
+    // 每线程取一次自己的随机状态。若同一块又接一份输入，就沿用已经前进的 localState。
+    // 这里没有把局部状态写回 rngStates，下一次独立启动不能假设会自动接上上次序列。
     curandState localState = rngStates[tid];
+    // 例如网格有 160 个块，块 3 依次处理卡内的 3、163、323 等编号。块内线程针对的是同一份输入。
     for (int optionIndex = blockIdx.x; optionIndex < optionN; optionIndex += gridDim.x) {
         const real S        = d_OptionData[optionIndex].S;
         const real X        = d_OptionData[optionIndex].X;
@@ -112,9 +117,12 @@ static __global__ void MonteCarloOneBlockPerOption(curandState *__restrict rngSt
             __TOptionValue sumCall = {0, 0};
 
 #pragma unroll 8
+            // 一块 256 线程。线程 7 负责路径 7、263、519……默认每组输入恰好让它累积 1024 个样本。
+            // 每条路径仅抽一个正态变量来算终点值，内层没有保存或逐时刻推进一条完整轨迹。
             for (int i = iSum; i < pathN; i += SUM_N) {
                 real r         = curand_normal(&localState);
                 real callValue = endCallValue(S, X, r, MuByT, VBySqrtT);
+                // 注意临时字段的含义。Expected 此时还没有除以路径数，Confidence 里存的是平方和。
                 sumCall.Expected += callValue;
                 sumCall.Confidence += callValue * callValue;
             }
@@ -125,6 +133,7 @@ static __global__ void MonteCarloOneBlockPerOption(curandState *__restrict rngSt
 
         // Reduce shared memory accumulators
         // and write final result to global memory
+        // 等所有线程填好两张共享表，再到 MonteCarlo_reduction.cuh 归约。下轮处理下一组输入时复用表。
         cg::sync(cta);
         sumReduce<real, SUM_N, THREAD_N>(s_SumCall, s_Sum2Call, cta, tile32, &d_CallValue[optionIndex]);
     }
@@ -136,6 +145,8 @@ static __global__ void rngSetupStates(curandState *rngState, int device_id)
     int tid = threadIdx.x + blockIdx.x * blockDim.x;
     // Each threadblock gets different seed,
     // Threads within a threadblock get different sequence numbers
+    // 三个数依次是种子、子序列编号、偏移。种子含块号和设备编号，块内用线程号区分子序列。
+    // 例如设备 1、gridDim.x=160 的块 3 线程 7 使用 (163,7,0)，在本卡状态数组下标 775。
     curand_init(blockIdx.x + gridDim.x * device_id, threadIdx.x, 0, &rngState[tid]);
 }
 
@@ -143,6 +154,8 @@ static __global__ void rngSetupStates(curandState *rngState, int device_id)
 // Host-side interface to GPU Monte Carlo
 ////////////////////////////////////////////////////////////////////////////////
 
+// 每卡按输入份数分配参数和结果，随机状态按实际启动线程数分配。带 h_ 的临时区用 cudaMallocHost，
+// 供同一流异步拷贝。closeMonteCarloGPU 配对释放锁页内存和设备内存。
 extern "C" void initMonteCarloGPU(TOptionPlan *plan)
 {
     checkCudaErrors(cudaMalloc(&plan->d_OptionData, sizeof(__TOptionData) * (plan->optionCount)));
@@ -160,6 +173,8 @@ extern "C" void initMonteCarloGPU(TOptionPlan *plan)
 }
 
 // Compute statistics and deallocate internal device memory
+// 回拷结束后，CPU 先由总和求均值并折现，再用平方和算样本标准差。
+// 最终 Confidence 才是公式中的区间半宽。要从临时值还原结果，需要知道该卡的 pathN。
 extern "C" void closeMonteCarloGPU(TOptionPlan *plan)
 {
     for (int i = 0; i < plan->optionCount; i++) {
@@ -195,6 +210,7 @@ extern "C" void MonteCarloGPU(TOptionPlan *plan, cudaStream_t stream)
 
     __TOptionData *h_OptionData = (__TOptionData *)plan->h_OptionData;
 
+    // 同一组路径共用的漂移与尺度在 CPU 上一次算好，避免每个抽样线程反复计算根号等表达式。
     for (int i = 0; i < plan->optionCount; i++) {
         const double T           = plan->optionData[i].T;
         const double R           = plan->optionData[i].R;
@@ -207,6 +223,7 @@ extern "C" void MonteCarloGPU(TOptionPlan *plan, cudaStream_t stream)
         h_OptionData[i].VBySqrtT = (real)VBySqrtT;
     }
 
+    // 参数拷入、计算、结果拷回都提交到调用方给出的同一条流，函数返回时 CPU 还需等待完成点才能读结果。
     checkCudaErrors(cudaMemcpyAsync(
         plan->d_OptionData, h_OptionData, plan->optionCount * sizeof(__TOptionData), cudaMemcpyHostToDevice, stream));
 

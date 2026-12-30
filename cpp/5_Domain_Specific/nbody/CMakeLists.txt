@@ -31,6 +31,7 @@ find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # nbody.cpp 使用模板类组织模拟，主机实现从 bodysystemcuda.h 引入，设备计算由 bodysystemcuda.cu 编译。
         add_executable(nbody bodysystemcuda.cu render_particles.cpp nbody.cpp)
         target_compile_options(nbody PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(nbody PRIVATE cxx_std_17 cuda_std_17)

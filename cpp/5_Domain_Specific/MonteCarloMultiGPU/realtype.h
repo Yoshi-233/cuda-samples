@@ -30,6 +30,8 @@
 
 // #define DOUBLE_PRECISION
 
+// real 决定设备累加和中间统计量的精度。对照 MonteCarlo_common.h，
+// 最终 TOptionValue 里两个字段仍为 float，不能由内部精度直接推断主机结果的元素大小。
 #ifndef DOUBLE_PRECISION
 typedef float real;
 #else

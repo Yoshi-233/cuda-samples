@@ -31,6 +31,7 @@ find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # volume.cpp 创建三维资源，两个 .cu 分别负责改体素和生成屏幕图，主机在 volumeFiltering.cpp 选择输入。
         add_executable(volumeFiltering volume.cpp volumeFilter_kernel.cu volumeFiltering.cpp volumeRender_kernel.cu)
         target_compile_options(volumeFiltering PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(volumeFiltering PRIVATE cxx_std_17 cuda_std_17)

@@ -31,6 +31,7 @@ find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # 两次滤波和两次转置的调度在 .cu，递推历史怎样更新要打开它包含的 recursiveGaussian_kernel.cuh。
         add_executable(recursiveGaussian recursiveGaussian_cuda.cu recursiveGaussian.cpp)
         target_compile_options(recursiveGaussian PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(recursiveGaussian PRIVATE cxx_std_17 cuda_std_17)

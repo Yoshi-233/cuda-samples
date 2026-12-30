@@ -28,6 +28,8 @@
 #ifndef DEFINES_H
 #define DEFINES_H
 
+// DIM 是边长，DS=512×512 是格点数。原地实数 FFT 的每行需要容纳 257 个复数，
+// 因此同一行按 float 看要留 514 项。PDS=512×257 按复数计，最后两项实数空间用于布局填充。
 #define DIM   512                 // Square size of solver domain
 #define DS    (DIM * DIM)         // Total domain size
 #define CPADW (DIM / 2 + 1)       // Padded width for real->complex in-place FFT
@@ -39,6 +41,7 @@
 #define FORCE (5.8f * DIM) // Force scale factor
 #define FR    4            // Force update radius
 
+// TILE 表示一个块覆盖的格点区域，TIDS 表示实际的线程排列。64×4 个线程分担 64×64 个格点。
 #define TILEX 64 // Tile width
 #define TILEY 64 // Tile height
 #define TIDSX 64 // Tids in X

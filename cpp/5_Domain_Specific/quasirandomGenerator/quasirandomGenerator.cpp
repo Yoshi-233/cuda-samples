@@ -51,6 +51,8 @@ extern "C" void initTableGPU(unsigned int tableCPU[QRNG_DIMENSIONS][QRNG_RESOLUT
 extern "C" void quasirandomGeneratorGPU(float *d_Output, unsigned int seed, unsigned int N);
 extern "C" void inverseCNDgpu(float *d_Output, unsigned int *d_Input, unsigned int N);
 
+// 两段独立的校验共用输出缓冲。第一段生成 Niederreiter 序列，第二段检查正态分布逆累积函数。
+// 每维 N=1048576，三维共 3145728 个 float，单份输出占 12 MiB。
 const int N = 1048576;
 
 int main(int argc, char **argv)
@@ -81,6 +83,7 @@ int main(int argc, char **argv)
     h_OutputGPU = (float *)malloc(QRNG_DIMENSIONS * N * sizeof(float));
 
     printf("Initializing QRNG tables...\n\n");
+    // CPU 先生成表，initTableGPU 复制精简后的 3×31 个整数到常量内存，随后多次启动都能复用。
     initQuasirandomGenerator(tableCPU);
 
     initTableGPU(tableCPU);
@@ -96,6 +99,7 @@ int main(int argc, char **argv)
             sdkStartTimer(&hTimer);
         }
 
+        // 每次 seed 都传 0，同一批点生成多次用于计时。要继续生成不同点，需要另选起始编号。
         quasirandomGeneratorGPU(d_Output, 0, N);
     }
 
@@ -119,6 +123,7 @@ int main(int argc, char **argv)
 
     for (dim = 0; dim < QRNG_DIMENSIONS; dim++)
         for (pos = 0; pos < N; pos++) {
+            // CPU 用 63 位表算参考值，GPU 用 31 位表和 float 输出。按维度分段比较，允许数值精度差异。
             ref   = getQuasirandomValue63(pos, dim);
             delta = (double)h_OutputGPU[dim * N + pos] - ref;
             sumDelta += fabs(delta);
@@ -128,6 +133,8 @@ int main(int argc, char **argv)
     printf("L1 norm: %E\n", sumDelta / sumRef);
 
     printf("\nTesting inverseCNDgpu()...\n\n");
+    // 清空的是第一段使用过的 d_Output。下面的 inverseCNDgpu 传入空的输入指针，
+    // 因此它自己构造等间隔测试值，并没有把第一段生成的浮点数直接当成输入。
     checkCudaErrors(cudaMemset(d_Output, 0, QRNG_DIMENSIONS * N * sizeof(float)));
 
     for (int i = -1; i < numIterations; i++) {
@@ -157,6 +164,7 @@ int main(int argc, char **argv)
     printf("\nComparing to the CPU results...\n");
     sumDelta              = 0;
     sumRef                = 0;
+    // GPU 和 CPU 用同样的无符号整数步长 1365。第 0、1、2 项分别把 1365、2730、4095 传给近似函数。
     unsigned int distance = ((unsigned int)-1) / (QRNG_DIMENSIONS * N + 1);
 
     for (pos = 0; pos < QRNG_DIMENSIONS * N; pos++) {
@@ -174,5 +182,6 @@ int main(int argc, char **argv)
     free(h_OutputGPU);
     checkCudaErrors(cudaFree(d_Output));
 
+    // 退出状态用第二段赋给 L1norm 的值。第一段误差单独打印，核对两段结果要分别看两行输出。
     exit(L1norm < 1e-6 ? EXIT_SUCCESS : EXIT_FAILURE);
 }

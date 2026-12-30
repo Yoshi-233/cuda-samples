@@ -63,6 +63,7 @@ double CND(double d)
 }
 
 // Black-Scholes formula for call value
+// 主程序直接拿这个解析近似和 GPU 的抽样估计对照。它与下面的 CPU 抽样函数是两条参照路径。
 extern "C" void BlackScholesCall(float &callValue, TOptionData optionData)
 {
     double S = optionData.S;
@@ -90,6 +91,7 @@ static double endCallValue(double S, double X, double r, double MuByT, double VB
     return (callValue > 0) ? callValue : 0;
 }
 
+// CPU 抽样版可以使用调用方提供的正态样本。若传空指针则自己分配并生成，结束时也只释放自己分配的样本。
 extern "C" void MonteCarloCPU(TOptionValue &callValue, TOptionData optionData, float *h_Samples, int pathN)
 {
     const double S        = optionData.S;

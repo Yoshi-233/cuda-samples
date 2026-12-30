@@ -130,6 +130,7 @@ __device__ uint rgbaFloatToInt(float4 rgba)
     return (uint(rgba.w * 255) << 24) | (uint(rgba.z * 255) << 16) | (uint(rgba.y * 255) << 8) | uint(rgba.x * 255);
 }
 
+// 这段负责把传进来的三维标量场画成二维图。先按屏幕像素构造射线，求与包围盒的交段，再沿段采样。
 template <int TFMODE>
 __device__ void d_render(uint               *d_output,
                          uint                imageW,
@@ -189,6 +190,7 @@ __device__ void d_render(uint               *d_output,
     for (int i = 0; i < maxSteps; i++) {
         // read from 3D texture
         // remap position to [0, 1] coordinates
+        // 模型的包围盒是 [-1,1]³。中心 (0,0,0) 映到纹理 (0.5,0.5,0.5)，这与 Volume_init 的归一化坐标匹配。
         float3 coord  = make_float3(pos.x * 0.5f + 0.5f, pos.y * 0.5f + 0.5f, pos.z * 0.5f + 0.5f);
         float  sample = tex3D<float>(volumeTex, coord.x, coord.y, coord.z);
         // sample = (sample-transferOffset)*transferScale;
@@ -198,6 +200,8 @@ __device__ void d_render(uint               *d_output,
         float4 col;
         int    tfid = (pos.x < 0);
 
+        // 预积分路径按当前值和上次值查二维表，关闭预积分时两个坐标都用当前值。
+        // tfid 根据 x 所在半空间选择传递函数所在层，表的输出是颜色与不透明度。
         if (TFMODE != TF_SINGLE_1D) {
             col = tex2DLayered<float4>(
                 transferLayerPreintTex, sample, TFMODE == TF_LAYERED_2D ? sample : lastsample, tfid);
@@ -213,6 +217,7 @@ __device__ void d_render(uint               *d_output,
         // sum = lerp(sum, col, col.w);
 
         // pre-multiply alpha
+        // 先将颜色乘本段不透明度，再乘前面仍透过的比例。若 sum.w=0.75，本段最多贡献剩余的 25%。
         col.x *= col.w;
         col.y *= col.w;
         col.z *= col.w;
@@ -686,6 +691,7 @@ void VolumeRender_deinit()
 
 void VolumeRender_setPreIntegrated(int state) { usePreInt = !!state; }
 
+// 预积分开关只决定发射哪个渲染核函数。究竟看到原始卷还是处理后的卷，由主机传入的 volumeTex 决定。
 void VolumeRender_render(dim3                gridSize,
                          dim3                blockSize,
                          uint               *d_output,

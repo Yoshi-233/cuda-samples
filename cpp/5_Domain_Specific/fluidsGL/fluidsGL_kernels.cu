@@ -77,6 +77,7 @@ void setupTexture(int x, int y)
     checkCudaErrors(cudaCreateTextureObject(&texObj, &texRes, &texDescr, NULL));
 }
 
+// 从带 pitch 的速度数组复制有效列到 CUDA array。源行跨度 pitch 和每行实际拷贝宽度 wib 都按字节计。
 void updateTexture(cData *data, size_t wib, size_t h, size_t pitch)
 {
     checkCudaErrors(cudaMemcpy2DToArray(array, 0, 0, data, pitch, wib, h, cudaMemcpyDeviceToDevice));
@@ -103,6 +104,8 @@ __global__ void addForces_k(cData *v, int dx, int dy, int spx, int spy, float fx
 {
     int    tx = threadIdx.x;
     int    ty = threadIdx.y;
+    // 线程 (4,4) 在默认半径 4 时对应受力中心，减去 r 后的偏移为零，因子为 1。
+    // 向右一格偏移 (1,0) 时因子变成 1/2。pitch 先加到字节指针上，列号再按 cData 加。
     cData *fj = (cData *)((char *)v + (ty + spy) * pitch) + tx + spx;
 
     cData vterm = *fj;
@@ -128,6 +131,8 @@ __global__ void advectVelocity_k(cData              *v,
                                  int                 lb,
                                  cudaTextureObject_t texObject)
 {
+    // 默认 lb=64/4=16。块 (0,0) 的线程 (3,1) 固定列 3，依次处理行 16～31。
+    // 第一项写入 vx、vy 的下标为 16×514+3=8227。相邻线程仍对应相邻列。
     int gtidx = blockIdx.x * blockDim.x + threadIdx.x;
     int gtidy = blockIdx.y * (lb * blockDim.y) + threadIdx.y * lb;
     int p;
@@ -143,6 +148,8 @@ __global__ void advectVelocity_k(cData              *v,
 
             if (fi < dy) {
                 int fj = fi * pdx + gtidx;
+                // 第一次采样取回溯用的速度，第二次在上一时刻的位置做线性采样。若速度为 (0.1,0)，
+                // dt=0.09 时向左回溯 0.09×0.1×512=4.608 格。这里从当前格点中心减去位移。
                 vterm  = tex2D<cData>(texObject, (float)gtidx, (float)fi);
                 ploc.x = (gtidx + 0.5f) - (dt * vterm.x * dx);
                 ploc.y = (fi + 0.5f) - (dt * vterm.y * dy);
@@ -164,6 +171,8 @@ __global__ void advectVelocity_k(cData              *v,
 // and k is the wavenumber. The projection step forces the Fourier
 // velocity vectors to be orthogonal to the vectors for each
 // wavenumber: v(k,t) = v(k,t) - ((k dot v(k,t) * k) / k^2.
+// 现在 vx、vy 各是一张复数频谱。xterm 代表水平速度分量的一个频点，
+// xterm.x 和 xterm.y 分别为其实部与虚部。此处 dx 已切换为频谱宽度 257。
 __global__ void diffuseProject_k(cData *vx, cData *vy, int dx, int dy, float dt, float visc, int lb)
 {
     int gtidx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -185,6 +194,7 @@ __global__ void diffuseProject_k(cData *vx, cData *vy, int dx, int dy, float dt,
 
                 // Compute the index of the wavenumber based on the
                 // data order produced by a standard NN FFT.
+                // 例如行 511 表示纵向频率 -1。波数平方越大，diff 越小，细碎变化受到的衰减越强。
                 int iix = gtidx;
                 int iiy = (fi > dy / 2) ? (fi - (dy)) : fi;
 
@@ -197,6 +207,8 @@ __global__ void diffuseProject_k(cData *vx, cData *vy, int dx, int dy, float dt,
                 yterm.y *= diff;
 
                 // Velocity projection
+                // 扣除速度沿波矢的投影，使剩余速度与波矢正交。波矢 (1,0) 会去掉 x 分量，保留 y 分量。
+                // 实部和虚部分开做同样的投影，零频跳过除法，避免除以 0。
                 if (kk > 0.f) {
                     float rkk = 1.f / kk;
                     // Real portion of velocity projection
@@ -235,6 +247,8 @@ __global__ void updateVelocity_k(cData *v, float *vx, float *vy, int dx, int pdx
             int fi = gtidy + p;
 
             if (fi < dy) {
+                // 从跨度为 514 个 float 的两张实数表读取分量，除以 512×512 补偿逆变换的尺度，
+                // 再写回按 pitch 字节跨行的二维速度场。不要用带填充的 514 算归一化系数。
                 int fjr = fi * pdx + gtidx;
                 vxterm  = vx[fjr];
                 vyterm  = vy[fjr];
@@ -269,6 +283,7 @@ __global__ void advectParticles_k(cData *part, cData *v, int dx, int dy, float d
             int fi = gtidy + p;
 
             if (fi < dy) {
+                // fj 是粒子编号。粒子移动后，所在格点需要由 pterm 重新计算，例如 (0.25,0.5) 对应 (128,256)。
                 int fj = fi * dx + gtidx;
                 pterm  = part[fj];
 
@@ -276,6 +291,8 @@ __global__ void advectParticles_k(cData *part, cData *v, int dx, int dy, float d
                 int yvi = ((int)(pterm.y * dy));
                 vterm   = *((cData *)((char *)v + yvi * pitch) + xvi);
 
+                // 这一步沿速度向前推进，与前面的回溯采样方向相反。随后两次取小数部分并在中间加 1，
+                // 让 -0.1 回到约 0.9，让 1.1 回到约 0.1，粒子从画面另一侧重新出现。
                 pterm.x += dt * vterm.x;
                 pterm.x = pterm.x - (int)pterm.x;
                 pterm.x += 1.f;
@@ -316,6 +333,7 @@ extern "C" void advectVelocity(cData *v, float *vx, float *vy, int dx, int pdx, 
 extern "C" void diffuseProject(cData *vx, cData *vy, int dx, int dy, float dt, float visc)
 {
     // Forward FFT
+    // 同一地址在正变换前按实数行解释，变换后按复数行解释。两份频谱都准备好后才进行联合投影。
     checkCudaErrors(cufftExecR2C(planr2c, (cufftReal *)vx, (cufftComplex *)vx));
     checkCudaErrors(cufftExecR2C(planr2c, (cufftReal *)vy, (cufftComplex *)vy));
 
@@ -345,6 +363,7 @@ extern "C" void advectParticles(GLuint vbo, cData *v, int dx, int dy, float dt)
     dim3 tids(TIDSX, TIDSY);
 
     cData *p;
+    // 只把粒子顶点缓冲映射给 CUDA，速度场仍由 CUDA 管理。写完解除映射，GL 就能按点绘制。
     cudaGraphicsMapResources(1, &cuda_vbo_resource, 0);
     getLastCudaError("cudaGraphicsMapResources failed");
 

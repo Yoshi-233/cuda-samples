@@ -146,6 +146,8 @@ static const char g_simpleEffectSrc[] = "float4 g_vQuadRect; \n"
 //
 // Vertex and Pixel shaders here : VS() & PS()
 //
+// VS 根据顶点编号组装矩形，PS 按 g_UseCase 选纹理。0 用二维坐标，1 用三维坐标，
+// 2～7 用六组方向向量显示立方体各面。传给绘制的模式编号和 CUDA 的 face 下标要分开看。
 static const char g_simpleShaders[] = "cbuffer cbuf \n"
                                       "{ \n"
                                       "  float4 g_vQuadRect; \n"
@@ -512,6 +514,8 @@ int main(int argc, char *argv[])
         // register the Direct3D resources that we'll use
         // we'll read to and write from g_texture_2d, so don't set any special map
         // flags for it
+        // 初始化时注册三份 D3D11 资源，逐帧再统一映射。注册得到 cudaResource，
+        // 这里核函数实际写的是另行分配的 cudaLinearMemory，后面还有设备到设备的拷贝。
         cudaGraphicsD3D11RegisterResource(
             &g_texture_2d.cudaResource, g_texture_2d.pTexture, cudaGraphicsRegisterFlagsNone);
         getLastCudaError("cudaGraphicsD3D11RegisterResource (g_texture_2d) failed");
@@ -519,6 +523,8 @@ int main(int argc, char *argv[])
         // cudaArray and can only be mapped as a texture
         // Create a buffer so that cuda can write into it
         // pixel fmt is DXGI_FORMAT_R32G32B32A32_FLOAT
+        // 二维图每像素 4 个 float，一行有效宽度 256×16=4096 字节。pitch 是实际行跨度。
+        // 下面 cudaMemset 的 1 会填充每个字节，四个 0x01 拼出的浮点位型并非 1.0f。
         cudaMallocPitch(&g_texture_2d.cudaLinearMemory,
                         &g_texture_2d.pitch,
                         g_texture_2d.width * sizeof(float) * 4,
@@ -531,6 +537,7 @@ int main(int argc, char *argv[])
             &g_texture_cube.cudaResource, g_texture_cube.pTexture, cudaGraphicsRegisterFlagsNone);
         getLastCudaError("cudaGraphicsD3D11RegisterResource (g_texture_cube) failed");
         // create the buffer. pixel fmt is DXGI_FORMAT_R8G8B8A8_SNORM
+        // 立方体只申请一个面的临时空间。生成一面就立即复制到对应子资源，再复用这份空间做下一面。
         cudaMallocPitch(
             &g_texture_cube.cudaLinearMemory, &g_texture_cube.pitch, g_texture_cube.size * 4, g_texture_cube.size);
         getLastCudaError("cudaMallocPitch (g_texture_cube) failed");
@@ -544,6 +551,7 @@ int main(int argc, char *argv[])
         // create the buffer. pixel fmt is DXGI_FORMAT_R8G8B8A8_SNORM
         // cudaMallocPitch(&g_texture_3d.cudaLinearMemory, &g_texture_3d.pitch,
         // g_texture_3d.width * 4, g_texture_3d.height * g_texture_3d.depth);
+        // 体数据是紧密排列的 64×64×64 个四字节体素，手工设置行跨度 256 字节。深度方向另算层跨度。
         cudaMalloc(&g_texture_3d.cudaLinearMemory, g_texture_3d.width * 4 * g_texture_3d.height * g_texture_3d.depth);
         g_texture_3d.pitch = g_texture_3d.width * 4;
         getLastCudaError("cudaMallocPitch (g_texture_3d) failed");
@@ -824,6 +832,7 @@ HRESULT InitD3D(HWND hWnd)
 // Name: InitTextures()
 // Desc: Initializes Direct3D Textures (allocation and initialization)
 //-----------------------------------------------------------------------------
+// 在 D3D 侧先创建纹理，再创建着色器资源视图 SRV。纹理持有内容，SRV 描述如何从着色器读取它。
 HRESULT InitTextures()
 {
     //
@@ -873,6 +882,8 @@ HRESULT InitTextures()
         desc.Height    = g_texture_3d.height;
         desc.Depth     = g_texture_3d.depth;
         desc.MipLevels = 1;
+        // 注意三维图用有符号归一化 SNORM，立方体用无符号归一化 UNORM。
+        // 两者在 CUDA 侧都按四个字节写入，同一位型到了着色器却会被解释成不同的值。
         desc.Format    = DXGI_FORMAT_R8G8B8A8_SNORM;
         desc.Usage     = D3D11_USAGE_DEFAULT;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -902,6 +913,7 @@ HRESULT InitTextures()
         desc.Width            = g_texture_cube.size;
         desc.Height           = g_texture_cube.size;
         desc.MipLevels        = 1;
+        // 立方体用六层二维数组保存，并带 TEXTURECUBE 标志。对应的 SRV 让着色器按方向向量采样。
         desc.ArraySize        = 6;
         desc.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
         desc.SampleDesc.Count = 1;
@@ -939,6 +951,7 @@ HRESULT InitTextures()
 ////////////////////////////////////////////////////////////////////////////////
 //! Run the Cuda part of the computation
 ////////////////////////////////////////////////////////////////////////////////
+// 读这段时始终区分临时指针和映射数组。cuArray 只在当前映射期使用，下一帧再次获取。
 void RunKernels()
 {
     static float t = 0.0f;
@@ -946,6 +959,7 @@ void RunKernels()
     // populate the 2d texture
     {
         cudaArray *cuArray;
+        // 最后两个参数分别选数组层和 mip 层。普通二维图都取 0，下面的立方体只改变数组层。
         cudaGraphicsSubResourceGetMappedArray(&cuArray, g_texture_2d.cudaResource, 0, 0);
         getLastCudaError("cudaGraphicsSubResourceGetMappedArray (cuda_texture_2d) failed");
 
@@ -956,6 +970,7 @@ void RunKernels()
 
         // then we want to copy cudaLinearMemory to the D3D texture, via its mapped
         // form : cudaArray
+        // 源跨度用 pitch，实际复制宽度用一行有效字节。两端都在 GPU，图形互操作在这里仍包含一次数据拷贝。
         cudaMemcpy2DToArray(cuArray, // dst array
                             0,
                             0, // offset
@@ -968,6 +983,7 @@ void RunKernels()
     }
     // populate the volume texture
     {
+        // 体纹理的 pitchSlice=256×64=16384 字节。整个体积共 1048576 字节，由三维拷贝一次送入映射数组。
         size_t     pitchSlice = g_texture_3d.pitch * g_texture_3d.height;
         cudaArray *cuArray;
         cudaGraphicsSubResourceGetMappedArray(&cuArray, g_texture_3d.cudaResource, 0, 0);
@@ -992,6 +1008,7 @@ void RunKernels()
         memcpyParams.srcPtr.pitch             = g_texture_3d.pitch;
         memcpyParams.srcPtr.xsize             = g_texture_3d.width;
         memcpyParams.srcPtr.ysize             = g_texture_3d.height;
+        // 目的端是 CUDA array，extent.width 用数组元素数 64。对照二维拷贝的字节宽度和源行跨度 256。
         memcpyParams.extent.width             = g_texture_3d.width;
         memcpyParams.extent.height            = g_texture_3d.height;
         memcpyParams.extent.depth             = g_texture_3d.depth;
@@ -1003,6 +1020,7 @@ void RunKernels()
     // populate the faces of the cube map
     for (int face = 0; face < 6; ++face) {
         cudaArray *cuArray;
+        // face 对应本次映射的立方体子资源。内核只管画一张 64×64 的图，写到哪一面由这里选定。
         cudaGraphicsSubResourceGetMappedArray(&cuArray, g_texture_cube.cudaResource, face, 0);
         getLastCudaError("cudaGraphicsSubResourceGetMappedArray (cuda_texture_cube) failed");
 
@@ -1031,6 +1049,8 @@ void RunKernels()
 ////////////////////////////////////////////////////////////////////////////////
 //! Draw the final result on the screen
 ////////////////////////////////////////////////////////////////////////////////
+// 这里又出现 Map，它更新的是 D3D 的常量缓冲，和 Render 中 CUDA 映射三份纹理是两件事。
+// 每个矩形调用 Draw(4,0)，二维图和三维切片各一次，立方体六次，最后一次 Present。
 bool DrawScene()
 {
     // Clear the backbuffer to a black color
@@ -1118,6 +1138,7 @@ bool DrawScene()
 // Name: Cleanup()
 // Desc: Releases all previously initialized objects
 //-----------------------------------------------------------------------------
+// 注销图形互操作对象，另行释放 CUDA 临时空间。SRV 与原纹理还要在 D3D 一侧分别 Release。
 void Cleanup()
 {
     // unregister the Cuda resources
@@ -1196,6 +1217,8 @@ void Cleanup()
 // Name: Render()
 // Desc: Launches the CUDA kernels to fill in the texture data
 //-----------------------------------------------------------------------------
+// 一帧顺序为 映射三种纹理 → 产生线性像素 → 复制到各个映射数组 → 解除映射 → DrawScene。
+// 映射期由 CUDA 访问。这里使用默认流，解除映射会让后续图形工作等到此前的 CUDA 写入完成。
 void Render()
 {
     //

@@ -31,6 +31,7 @@ find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # 计算入口在 ParticleSystem_cuda.cu。SmokeShaders.cpp 提供嵌入的 GLSL 字符串，由 GL 程序在运行时编译。
         add_executable(smokeParticles GLSLProgram.cpp ParticleSystem.cpp ParticleSystem_cuda.cu SmokeRenderer.cpp SmokeShaders.cpp framebufferObject.cpp particleDemo.cpp renderbuffer.cpp)
         target_compile_options(smokeParticles PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(smokeParticles PRIVATE cxx_std_17 cuda_std_17)

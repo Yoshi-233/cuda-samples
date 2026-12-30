@@ -15,6 +15,7 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# 两段测试都从主程序调用 quasirandomGenerator_kernel.cu 中的函数，quasirandomGenerator_gold.cpp 提供生成表和数值对照。本例自行查表，不需要链接 cuRAND。
 add_executable(quasirandomGenerator quasirandomGenerator.cpp quasirandomGenerator_gold.cpp quasirandomGenerator_kernel.cu)
 
 target_compile_options(quasirandomGenerator PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)

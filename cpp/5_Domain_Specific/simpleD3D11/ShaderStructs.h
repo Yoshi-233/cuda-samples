@@ -35,6 +35,8 @@
 
 using namespace DirectX;
 
+// 两端共享这份布局。position 占前 12 字节，color 接下去占 16 字节。
+// 要同时核对 sizeof(Vertex)、D3D 输入槽及偏移，以及 HLSL 的 POSITION、COLOR 语义。
 struct Vertex
 {
     XMFLOAT3 position;

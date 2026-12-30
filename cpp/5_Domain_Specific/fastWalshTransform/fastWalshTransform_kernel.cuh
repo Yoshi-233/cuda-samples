@@ -40,6 +40,7 @@ namespace cg = cooperative_groups;
 ///////////////////////////////////////////////////////////////////////////////
 #define ELEMENTARY_LOG2SIZE 11
 
+// 每个块收尾一段。默认到达这里时每段 2048 项，512 个线程各搬 4 项，共享内存为 8192 字节。
 __global__ void fwtBatch1Kernel(float *d_Output, float *d_Input, int log2N)
 {
     // Handle to thread block group
@@ -59,6 +60,8 @@ __global__ void fwtBatch1Kernel(float *d_Output, float *d_Input, int log2N)
     // Main radix-4 stages
     const int pos = threadIdx.x;
 
+    // stride 从 N/4 开始，每轮除以 4。若 N=16，线程 1 首轮处理 1、5、9、13，
+    // 下一轮处理 4、5、6、7。两轮的分组变化要求所有线程读下一组前先等上一轮写完。
     for (int stride = N >> 2; stride > 0; stride >>= 2) {
         int lo = pos & (stride - 1);
         int i0 = ((pos - lo) << 2) + lo;
@@ -72,6 +75,8 @@ __global__ void fwtBatch1Kernel(float *d_Output, float *d_Input, int log2N)
         float D2 = s_data[i2];
         float D3 = s_data[i3];
 
+        // 试把四个输入取成 (1,2,3,4)。第一步得到和 4、6 与差 -2、-2，
+        // 再两两相加、相减，四个输出依次为 10、-2、-4、0。每次先保存旧值 T 再覆盖。
         float T;
         T          = D0;
         D0         = D0 + D2;
@@ -88,6 +93,7 @@ __global__ void fwtBatch1Kernel(float *d_Output, float *d_Input, int log2N)
     }
 
     // Do single radix-2 stage for odd power of two
+    // 一轮四点蝶形相当于两层二点蝶形。log2N=11 时做完五轮还剩一层，最后处理相邻的二元组。
     if (log2N & 1) {
         cg::sync(cta);
 
@@ -113,6 +119,7 @@ __global__ void fwtBatch1Kernel(float *d_Output, float *d_Input, int log2N)
 // Single in-global memory radix-4 Fast Walsh Transform pass
 // (for strides exceeding elementary vector size)
 ////////////////////////////////////////////////////////////////////////////////
+// 大跨度时四个位置可跨越很多共享内存块的容量。这里直接对显存做一轮，下一次启动再改变分组。
 __global__ void fwtBatch2Kernel(float *d_Output, float *d_Input, int stride)
 {
     const int pos = blockIdx.x * blockDim.x + threadIdx.x;
@@ -150,6 +157,8 @@ __global__ void fwtBatch2Kernel(float *d_Output, float *d_Input, int stride)
 ////////////////////////////////////////////////////////////////////////////////
 // Put everything together: batched Fast Walsh Transform CPU front-end
 ////////////////////////////////////////////////////////////////////////////////
+// 读入口先看循环条件。log2N 从 23 每次减 2，经过 6 次启动降到 11，
+// 子问题数 M 从 1 变为 4096，每个长度 2048。总元素数不变，大阶段复用最初的 grid。
 void fwtBatchGPU(float *d_Data, int M, int log2N)
 {
     const int THREAD_N = 256;
@@ -162,6 +171,7 @@ void fwtBatchGPU(float *d_Data, int M, int log2N)
         getLastCudaError("fwtBatch2Kernel() execution failed\n");
     }
 
+    // 小阶段一次启动就能把每个子问题做完。这里传入同一指针，线程先取齐数据再原地更新。
     fwtBatch1Kernel<<<M, N / 4, N * sizeof(float)>>>(d_Data, d_Data, log2N);
     getLastCudaError("fwtBatch1Kernel() execution failed\n");
 }
@@ -175,6 +185,7 @@ __global__ void modulateKernel(float *d_A, float *d_B, int N)
     int   numThreads = blockDim.x * gridDim.x;
     float rcpN       = 1.0f / (float)N;
 
+    // 网格一共 32768 个线程，线程 3 依次乘下标 3、32771、65539 等位置，结果覆盖 d_A。
     for (int pos = tid; pos < N; pos += numThreads) {
         d_A[pos] *= d_B[pos] * rcpN;
     }

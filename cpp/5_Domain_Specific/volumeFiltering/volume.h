@@ -30,11 +30,14 @@
 
 #include <cuda_runtime.h>
 
+// 默认每个体素用一个字节保存标量。体纹理描述三维数据，最后投到屏幕上的 RGBA 像素是另一份输出。
 typedef unsigned char VolumeType;
 
 extern "C"
 {
 
+    // content 持有实际的三维数组。volumeTex 供采样，允许写入时另建 volumeSurf 指向同一份数组。
+    // 分清这几个对象后再看 VolumeFilter_runFilter 交换的 Volume 指针，切换角色不需要整卷复制。
     struct Volume
     {
         cudaArray            *content;
@@ -59,6 +62,8 @@ template <typename T> struct VolumeTypeInfo
 {
 };
 
+// 对 8 位体素，纹理读回归一化浮点值，写出前先限制到 [0,1] 再乘 255。
+// 例如 0.5 直接转换会截成 127。每轮都回写字节，因此多轮处理还会引入中间量化。
 template <> struct VolumeTypeInfo<unsigned char>
 {
     static const cudaTextureReadMode           readMode = cudaReadModeNormalizedFloat;

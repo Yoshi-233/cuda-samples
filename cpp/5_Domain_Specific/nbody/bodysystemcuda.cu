@@ -97,6 +97,9 @@ template <typename T> struct DeviceData
     unsigned int numBodies;
 };
 
+// 只算源粒子 bj 对目标 bi 的一次贡献。方向取 bj-bi，bj.w 为源质量。
+// 假设位移是 (3,4,0)、源质量为 2，忽略很小的软化项时，距离为 5，
+// 对三个方向的增量约为 (3,4,0)×2/125，即 (0.048,0.064,0)。
 template <typename T>
 __device__ typename vec3<T>::Type
 bodyBodyInteraction(typename vec3<T>::Type ai, typename vec4<T>::Type bi, typename vec4<T>::Type bj)
@@ -110,6 +113,8 @@ bodyBodyInteraction(typename vec3<T>::Type ai, typename vec4<T>::Type bi, typena
 
     // distSqr = dot(r_ij, r_ij) + EPS^2  [6 FLOPS]
     T distSqr = r.x * r.x + r.y * r.y + r.z * r.z;
+    // 正的软化项限制极近距离的贡献，也让自己与自己配对时得到有限的距离倒数。
+    // 自身位移为零，所以这一次累加仍为零，无需另写跳过自身的分支。
     distSqr += getSofteningSquared<T>();
 
     // invDistCube =1/distSqr^(3/2)  [4 FLOPS (2 mul, 1 sqrt, 1 inv)]
@@ -127,6 +132,8 @@ bodyBodyInteraction(typename vec3<T>::Type ai, typename vec4<T>::Type bi, typena
     return ai;
 }
 
+// 每线程固定一个目标 bodyPos 和一份局部累积 acc，每块共享一批源位置。
+// 以单卡 4096 个粒子、块长 256 为例，块 1 线程 3 的目标是 259，整个循环共搬 16 批。
 template <typename T>
 __device__ typename vec3<T>::Type
 computeBodyAccel(typename vec4<T>::Type bodyPos, typename vec4<T>::Type *positions, int numTiles, cg::thread_block cta)
@@ -136,8 +143,10 @@ computeBodyAccel(typename vec4<T>::Type bodyPos, typename vec4<T>::Type *positio
     typename vec3<T>::Type acc = {0.0f, 0.0f, 0.0f};
 
     for (int tile = 0; tile < numTiles; tile++) {
+        // 第 0 批它搬源 3，第 1 批搬源 259。搬运者只负责一个槽，计算时却要读遍共享数组的 256 个槽。
         sharedPos[threadIdx.x] = positions[tile * blockDim.x + threadIdx.x];
 
+        // 第一次同步等源位置全部写好。256 个目标可以复用同一批 256 个源，完成 65536 次相互作用。
         cg::sync(cta);
 
 // This is the "tile_calculation" from the GPUG3 article.
@@ -147,6 +156,7 @@ computeBodyAccel(typename vec4<T>::Type bodyPos, typename vec4<T>::Type *positio
             acc = bodyBodyInteraction<T>(acc, bodyPos, sharedPos[counter]);
         }
 
+        // 第二次同步等所有目标都用完这一批，防止先完成的线程在下一轮改写仍被读取的 sharedPos。
         cg::sync(cta);
     }
 
@@ -171,6 +181,7 @@ __global__ void integrateBodies(typename vec4<T>::Type *__restrict__ newPos,
         return;
     }
 
+    // deviceOffset 是本卡目标段的起点。内层遍历源时仍从 oldPos 的第 0 项开始。
     typename vec4<T>::Type position = oldPos[deviceOffset + index];
 
     typename vec3<T>::Type accel = computeBodyAccel<T>(position, oldPos, numTiles, cta);
@@ -180,6 +191,8 @@ __global__ void integrateBodies(typename vec4<T>::Type *__restrict__ newPos,
     // note we factor out the body's mass from the equation, here and in
     // bodyBodyInteraction
     // (because they cancel out).  Thus here force == acceleration
+    // 先由加速度改速度，再乘阻尼，最后用更新后的速度推进位置。目标 259 写 newPos[259] 和 vel[259]。
+    // 其他线程只读取它的旧位置，所以速度可以原地改，位置使用两份缓冲。
     typename vec4<T>::Type velocity = vel[deviceOffset + index];
 
     velocity.x += accel.x * deltaTime;
@@ -216,6 +229,7 @@ void integrateNbodySystem(DeviceData<T>         *deviceData,
             checkCudaErrors(cudaSetDevice(0));
         }
 
+        // GL 路径把当前缓冲映射为只读，另一个只写新值。指针按本次映射获取，解除映射后交还给 GL。
         checkCudaErrors(cudaGraphicsResourceSetMapFlags(pgres[currentRead], cudaGraphicsMapFlagsReadOnly));
         checkCudaErrors(cudaGraphicsResourceSetMapFlags(pgres[1 - currentRead], cudaGraphicsMapFlagsWriteDiscard));
         checkCudaErrors(cudaGraphicsMapResources(2, pgres, deviceData[0].stream));
@@ -235,6 +249,8 @@ void integrateNbodySystem(DeviceData<T>         *deviceData,
             cudaSetDevice(dev);
         }
 
+        // numBlocks 由本卡负责的目标数决定。numTiles 由所有设备合计的源数决定。
+        // 每个槽存四个标量，块长 256 时 FP32 要 4096 字节，FP64 要 8192 字节。
         int numBlocks     = (deviceData[dev].numBodies + blockSize - 1) / blockSize;
         int numTiles      = (numBodies + blockSize - 1) / blockSize;
         int sharedMemSize = blockSize * 4 * sizeof(T); // 4 floats for pos
@@ -243,6 +259,8 @@ void integrateNbodySystem(DeviceData<T>         *deviceData,
         // through a pre-map alias. Local scratch is the only per-device buffer.
         T *readPos = deviceData[0].dPos[currentRead];
 
+        // 需要本地副本的卡先复制整份旧位置，同一流随后启动计算。读指针可以本地化，
+        // 写指针仍指向设备 0 的新位置和速度，各卡用不同 offset 避免覆盖。
         if (deviceData[dev].dReadScratch != nullptr) {
             checkCudaErrors(cudaMemcpyPeerAsync(deviceData[dev].dReadScratch,
                                                 dev,
@@ -276,6 +294,7 @@ void integrateNbodySystem(DeviceData<T>         *deviceData,
         // and keeps queuing kernels without a host wait here. Multi-GPU
         // kernels run on per-device non-blocking streams; wait so the next
         // step's peer copy and any PBO unmap see completed writes.
+        // 每张卡在自己的流里记录完成事件。CPU 逐个等待，确保本步各段都结束后再交还 GL 或推进下一步。
         for (unsigned int dev = 0; dev < numDevices; dev++) {
             checkCudaErrors(cudaEventSynchronize(deviceData[dev].event));
         }

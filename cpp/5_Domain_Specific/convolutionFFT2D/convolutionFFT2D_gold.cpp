@@ -46,6 +46,8 @@ extern "C" void convolutionClampToBorderCPU(float *h_Result,
         for (int x = 0; x < dataW; x++) {
             double sum = 0;
 
+            // 从 CPU 公式读懂方向。ky 为 -3～3，kx 为 -1～4。图像加偏移而核减偏移。
+            // 例如 kx=1 时读右邻像素乘核的第 3 列，图像越过右边界就重复末列。GPU 的移核和补边都为实现这条规则。
             for (int ky = -(kernelH - kernelY - 1); ky <= kernelY; ky++)
                 for (int kx = -(kernelW - kernelX - 1); kx <= kernelX; kx++) {
                     int dy = y + ky;

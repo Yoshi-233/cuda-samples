@@ -37,8 +37,10 @@ typedef unsigned int   uint;
 typedef unsigned char  uchar;
 typedef unsigned short ushort;
 
+// 系数表的 xyz 是相对体素偏移，w 是权重。27 个 float4 共 432 字节，所有线程共用。
 __constant__ float4 c_filterData[VOLUMEFILTER_MAXWEIGHTS];
 
+// 滤波阶段一个线程对应一个输出体素。与 volumeRender_kernel.cu 的每线程一条视线分开看。
 __global__ void d_filter_surface3d(int                 filterSize,
                                    float               filter_offset,
                                    cudaExtent          volumeSize,
@@ -56,6 +58,10 @@ __global__ void d_filter_surface3d(int                 filterSize,
     float  filtered  = 0;
     float4 basecoord = make_float4(x, y, z, 0);
 
+    // 以 (3,4,5) 为例，表项 13、14 构造的坐标依次为 (3,4,5)、(4,4,5)。
+    // 要特别核对 volume.cpp 的 normalizedCoords=true 和 Wrap。按这个配置，整数坐标取小数部分后
+    // 都回到 0，不能采到期望的不同邻居。若按归一化坐标采样，宽 32 时第 3、4 列的中心应为
+    // (3+0.5)/32 和 (4+0.5)/32，相差 1/32。这里保留原样，区分预期邻域与实际传参。
     for (int i = 0; i < filterSize; i++) {
         float4 coord = basecoord + c_filterData[i];
         filtered += tex3D<float>(volumeTexIn, coord.x, coord.y, coord.z) * c_filterData[i].w;
@@ -66,6 +72,8 @@ __global__ void d_filter_surface3d(int                 filterSize,
     VolumeType output = VolumeTypeInfo<VolumeType>::convert(filtered);
 
     // surface writes need byte offsets for x!
+    // surface 的 x 按字节，y、z 按行和层。若 VolumeType 改为 unsigned short，
+    // 第 3 列要传 6，写入仍在第 4 行、第 5 层，不能把三个坐标全乘 2。
     surf3Dwrite(output, volumeTexOut, x * sizeof(VolumeType), y, z);
 }
 
@@ -90,6 +98,7 @@ extern "C" Volume *VolumeFilter_runFilter(Volume *input,
 {
     Volume      *swap = 0;
     cudaExtent   size = input->size;
+    // 默认元素 1 字节，线程块为 (32,32,1)。处理 32³ 的卷时网格是 (1,1,32)，块号 z 选切片。
     unsigned int dim  = 32 / sizeof(VolumeType);
     dim3         blockSize(dim, dim, 1);
     dim3 gridSize(iDivUp(size.width, blockSize.x), iDivUp(size.height, blockSize.y), iDivUp(size.depth, blockSize.z));
@@ -97,12 +106,15 @@ extern "C" Volume *VolumeFilter_runFilter(Volume *input,
     // set weights
     checkCudaErrors(cudaMemcpyToSymbol(c_filterData, weights, sizeof(float4) * numWeights));
 
+    // 同一轮读旧卷、写另一卷，避免某线程刚写完就改变邻居本轮的输入。前后启动在同一流里依次执行。
     for (int i = 0; i < iterations; i++) {
         d_filter_surface3d<<<gridSize, blockSize>>>(
             numWeights, postWeightOffset, size, input->volumeTex, output0->volumeSurf);
 
         getLastCudaError("filter kernel failed");
 
+        // 只交换主机侧指针。首轮交换后 output0 暂时指向原始卷，所以下面特地换成 output1，
+        // 保证后续只在两个可写卷间交替。0 轮返回原始卷，奇数轮返回首个工作卷，正偶数轮返回第二个。
         swap    = input;
         input   = output0;
         output0 = swap;

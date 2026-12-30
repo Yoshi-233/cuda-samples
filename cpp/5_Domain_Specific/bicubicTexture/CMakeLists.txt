@@ -31,6 +31,7 @@ find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # 窗口调用 render 选择模式，.cu 准备两种采样器，实际的插值权重在 bicubicTexture_kernel.cuh 中。
         add_executable(bicubicTexture bicubicTexture.cpp bicubicTexture_cuda.cu)
         target_compile_options(bicubicTexture PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda;--expt-relaxed-constexpr>)
         target_compile_features(bicubicTexture PRIVATE cxx_std_17 cuda_std_17)

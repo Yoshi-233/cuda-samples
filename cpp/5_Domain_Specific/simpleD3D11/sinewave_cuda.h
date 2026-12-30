@@ -33,6 +33,7 @@
 #include "ShaderStructs.h"
 #include "helper_cuda.h"
 
+// Render 实际使用这个带外部同步对象和 key 引用的入口。参数里指针指向数据，流负责把等待、写入、释放排好序。
 void    RunSineWaveKernel(cudaExternalSemaphore_t &extSemaphore,
                           uint64_t                &key,
                           unsigned int             timeoutMs,

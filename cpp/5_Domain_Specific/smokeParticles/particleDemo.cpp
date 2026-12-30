@@ -241,6 +241,7 @@ void renderScene()
 }
 
 // main rendering loop
+// 窗口每帧从这里跟。粒子的物理更新和相机相关的排序分开执行，所以暂停运动后仍能改变观察方向。
 void display()
 {
     sdkStartTimer(&timer);
@@ -272,10 +273,12 @@ void display()
         SimParams &p = psystem->getParams();
         p.cursorPos  = make_float3(cursorPosLag.x, cursorPosLag.y, cursorPosLag.z);
 
+        // 发射器先在已有数组里补一批粒子，step 再用统一的时间步推进全部粒子。位置由 CUDA 更新。
         psystem->step(timestep);
         currentTime += timestep;
     }
 
+    // 先用观察方向和光源位置构造排序轴，再让 CUDA 按投影排序。getSortVector 返回 m_halfVector。
     renderer->calcVectors();
     vec3f sortVector = renderer->getSortVector();
 
@@ -292,6 +295,7 @@ void display()
     // draw particles
     if (displayEnabled) {
         // render scene to offscreen buffers to get correct occlusion
+        // 先分别取得从光源和相机看过去的场景深度。随后烟雾切片可以使用相应视角的遮挡关系。
         renderer->beginSceneRender(SmokeRenderer::LIGHT_BUFFER);
         renderScene();
         renderer->endSceneRender(SmokeRenderer::LIGHT_BUFFER);
@@ -300,6 +304,7 @@ void display()
         renderScene();
         renderer->endSceneRender(SmokeRenderer::SCENE_BUFFER);
 
+        // 这里交给渲染器的是三个 GL 缓冲编号。每步会切换位置和速度的读写数组，所以每帧都要取得当前编号。
         renderer->setPositionBuffer(psystem->getPosBuffer());
         renderer->setVelocityBuffer(psystem->getVelBuffer());
         renderer->setIndexBuffer(psystem->getSortedIndexBuffer());
@@ -312,6 +317,7 @@ void display()
         renderer->setLightPosition(lightPos);
         renderer->setColorAttenuation(colorAttenuation);
         renderer->setLightColor(lightColor);
+        // 主程序初值 65536 个粒子、64 个切片，每批 1024 个。只显示部分切片时可观察逐层累积的过程。
         renderer->setNumSlices(numSlices);
         renderer->setNumDisplayedSlices(numDisplayedSlices);
         renderer->setBlurRadius(blurRadius);

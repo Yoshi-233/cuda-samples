@@ -52,6 +52,7 @@ extern "C"
 
     cudaArray *noiseArray;
 
+    // 主机更新一份 SimParams 到设备常量内存。时间、重力、噪声参数在这次粒子更新中共用。
     void setParameters(SimParams *hostParams)
     {
         // copy parameters to constant memory
@@ -71,6 +72,8 @@ extern "C"
     inline float frand() { return rand() / (float)RAND_MAX; }
 
     // create 3D texture containing random values
+    // 每个纹素放四个 [-1,1] 的随机分量。下面开启三线性采样和循环寻址，
+    // 使附近的粒子查询到相关的扰动，noise3D 取前三个分量作为方向增量。
     void createNoiseTexture(int w, int h, int d)
     {
         cudaExtent size     = make_cudaExtent(w, h, d);
@@ -126,6 +129,8 @@ extern "C"
         thrust::device_ptr<float4> d_oldPos(oldPos);
         thrust::device_ptr<float4> d_oldVel(oldVel);
 
+        // zip 只把四个数组的同一下标组合给函数对象，不新建交错排列的粒子数组。
+        // 例如编号 7 得到 (新位置[7],新速度[7],旧位置[7],旧速度[7])，顺序与外层形参有差别。
         thrust::for_each(
             thrust::make_zip_iterator(d_newPos, d_newVel, d_oldPos, d_oldVel),
             thrust::make_zip_iterator(
@@ -143,6 +148,8 @@ extern "C"
         thrust::device_ptr<float>  d_keys(keys);
         thrust::device_ptr<uint>   d_indices(indices);
 
+        // 这里每个元素计算一个键。跟到 particles_kernel_device.cuh 看取负号的点积，
+        // 再看 sequence 将每个键和原始粒子编号配对。
         thrust::for_each(thrust::make_zip_iterator(d_pos, d_keys),
                          thrust::make_zip_iterator(d_pos + numParticles, d_keys + numParticles),
                          calcDepth_functor(sortVector));
@@ -150,6 +157,8 @@ extern "C"
         thrust::sequence(d_indices, d_indices + numParticles);
     }
 
+    // 假设三颗粒子的投影是 2、5、1，键就是 -2、-5、-1。升序排序后索引变成 1、0、2。
+    // GL 按这张索引表取顶点。更换观察方向时只要重新算键和顺序，不必重排完整粒子记录。
     void sortParticles(float *sortKeys, uint *indices, uint numParticles)
     {
         thrust::sort_by_key(thrust::device_ptr<float>(sortKeys),

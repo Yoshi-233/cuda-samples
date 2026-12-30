@@ -45,6 +45,7 @@ __global__ void addForces_k(cData *v, int dx, int dy, int spx, int spy, float fx
 // trace velocity vectors back in time to update each grid cell.
 // That is, v(x,t+1) = v(p(x,-dt),t). Here we perform bilinear
 // interpolation in the velocity space.
+// 读声明时先看 dx 和 pdx 的单位。此处 dx=512 是有效列数，pdx=514 是 vx、vy 实数行的跨度。
 __global__ void
 advectVelocity_k(cData *v, float *vx, float *vy, int dx, int pdx, int dy, float dt, int lb, cudaTextureObject_t tex);
 
@@ -56,11 +57,13 @@ advectVelocity_k(cData *v, float *vx, float *vy, int dx, int pdx, int dy, float 
 // and k is the wavenumber. The projection step forces the Fourier
 // velocity vectors to be orthogonal to the wave wave vectors for each
 // wavenumber: v(k,t) = v(k,t) - ((k dot v(k,t) * k) / k^2.
+// 此处 dx=257，索引每增加 1 跨一个复数。相邻行的字节距离与上面的 514 个 float 相同。
 __global__ void diffuseProject_k(cData *vx, cData *vy, int dx, int dy, float dt, float visc, int lb);
 
 // This method updates the velocity field 'v' using the two complex
 // arrays from the previous step: 'vx' and 'vy'. Here we scale the
 // real components by 1/(dx*dy) to account for an unnormalized FFT.
+// 逆变换后读 vx、vy 又按实数行计数，写回 v 则要按传入的 pitch 字节数跨行。
 __global__ void updateVelocity_k(cData *v, float *vx, float *vy, int dx, int pdx, int dy, int lb, size_t pitch);
 
 // This method updates the particles by moving particle positions

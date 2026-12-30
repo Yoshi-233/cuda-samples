@@ -114,6 +114,7 @@ static int GeneratePolynomials(int buffer[QRNG_DIMENSIONS], bool primitive)
 //      July 1992.",
 //    year = "1992" }
 ////////////////////////////////////////////////////////////////////////////////
+// 这段在主机端预计算各维生成矩阵。只想看线程如何取数时，可以先跳到 initQuasirandomGenerator 的表转换。
 static void GenerateCJ()
 {
     int  buffer[QRNG_DIMENSIONS];
@@ -227,6 +228,7 @@ static void GenerateCJ()
 
 // Generate 63-bit quasirandom number for given index and dimension and
 // normalize
+// CPU 参考取每个编号中为 1 的位，异或对应行的 63 位值。这里数组按 [位号][维度] 排列。
 extern "C" double getQuasirandomValue63(INT64 i, int dim)
 {
     const double INT63_SCALE = (1.0 / (double)0x8000000000000001ULL);
@@ -242,6 +244,7 @@ extern "C" double getQuasirandomValue63(INT64 i, int dim)
 ////////////////////////////////////////////////////////////////////////////////
 // Initialization (table setup)
 ////////////////////////////////////////////////////////////////////////////////
+// 截取高 31 位并交换两个下标的次序，让 GPU 用 [维度][位号] 读取。两个表使用的缩放常数随位数而变。
 extern "C" void initQuasirandomGenerator(unsigned int table[QRNG_DIMENSIONS][QRNG_RESOLUTION])
 {
     GenerateCJ();
@@ -268,6 +271,7 @@ extern "C" float getQuasirandomValue(unsigned int table[QRNG_DIMENSIONS][QRNG_RE
 ////////////////////////////////////////////////////////////////////////////////
 // Moro's Inverse Cumulative Normal Distribution function approximation
 ////////////////////////////////////////////////////////////////////////////////
+// 第二段测试用这个 CPU 函数与 MoroInvCNDgpu 对照，两端输入都是由同一整数步长生成的分位点。
 extern "C" double MoroInvCNDcpu(unsigned int x)
 {
     const double a1 = 2.50662823884;

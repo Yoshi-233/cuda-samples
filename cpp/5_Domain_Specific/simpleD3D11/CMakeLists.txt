@@ -15,6 +15,7 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# 此目标仅在 Windows 创建。D3D11 与 DXGI 负责缓冲和交换链，sinewave_cuda.cu 导入资源并在 CUDA 流中更新顶点。
 if(WIN32)
     add_executable(simpleD3D11
         simpleD3D11.cpp

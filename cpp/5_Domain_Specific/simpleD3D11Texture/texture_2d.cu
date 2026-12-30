@@ -37,6 +37,7 @@
  * writes from the texture, hence why this texture was not mapped
  * as WriteDiscard.
  */
+// 参数 surface 是线性内存的字节指针。它与 CUDA surface 对象不同，复制到真正纹理的代码在 RunKernels。
 __global__ void cuda_kernel_texture_2d(unsigned char *surface, int width, int height, size_t pitch, float t)
 {
     int    x = blockIdx.x * blockDim.x + threadIdx.x;
@@ -50,11 +51,13 @@ __global__ void cuda_kernel_texture_2d(unsigned char *surface, int width, int he
         return;
 
     // get a pointer to the pixel at (x,y)
+    // 像素 (3,2) 先按字节跨两行，再按 float 跨 4×3 项，最终偏移为 2×pitch+48 字节。
     pixel = (float *)(surface + y * pitch) + 4 * x;
 
     // populate it
     float value_x = 0.5f + 0.5f * cos(t + 10.0f * ((2.0f * x) / width - 1.0f));
     float value_y = 0.5f + 0.5f * cos(t + 10.0f * ((2.0f * y) / height - 1.0f));
+    // 红绿通道把旧值与本帧各混一半，形成时间上的平滑。蓝色只依赖相位，alpha 固定为 1。
     pixel[0]      = 0.5 * pixel[0] + 0.5 * pow(value_x, 3.0f); // red
     pixel[1]      = 0.5 * pixel[1] + 0.5 * pow(value_y, 3.0f); // green
     pixel[2]      = 0.5f + 0.5f * cos(t);                      // blue

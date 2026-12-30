@@ -79,6 +79,8 @@ int adjustProblemSize(int GPU_N, int default_nOptions)
     return nOptions;
 }
 
+// 这里用每个 SM 最多分派 40 个网格块的经验上限控制网格规模。同一块可以轮流处理多组输入。
+// 这个数用于估计需要启动多少块，不代表一个 SM 能同时驻留 40 个块。
 int adjustGridSize(int GPUIndex, int defaultGridSize)
 {
     cudaDeviceProp deviceProp;
@@ -101,6 +103,8 @@ extern "C" void BlackScholesCall(float &CallResult, TOptionData optionData);
 // Timer
 StopWatchInterface **hTimer = NULL;
 
+// threaded 路径每个 CPU 工作线程绑定一张卡。先分配本卡临时区并初始化随机状态，
+// 再走默认流。CPU 等这张卡执行完才读回统计量并释放资源，主线程最后再等各工作线程退出。
 static CUT_THREADPROC solverThread(TOptionPlan *plan)
 {
     // Init GPU
@@ -134,6 +138,8 @@ static CUT_THREADPROC solverThread(TOptionPlan *plan)
     CUT_THREADEND;
 }
 
+// streamed 路径只用一个 CPU 线程，每张卡各建一条流和一个事件。
+// 选择设备影响后续 API 的当前设备，streams[i] 和 events[i] 也要配合同一张卡使用。
 static void multiSolver(TOptionPlan *plan, int nPlans)
 {
     // allocate and initialize an array of stream handles
@@ -162,6 +168,7 @@ static void multiSolver(TOptionPlan *plan, int nPlans)
         initMonteCarloGPU(&plan[i]);
     }
 
+    // 逐卡等初始化结束再开始本段计时。对照 solverThread 的启动计时位置，两种模式计入的准备工作不同。
     for (int i = 0; i < nPlans; i++) {
         checkCudaErrors(cudaSetDevice(plan[i].device));
         checkCudaErrors(cudaDeviceSynchronize());
@@ -171,15 +178,18 @@ static void multiSolver(TOptionPlan *plan, int nPlans)
     sdkResetTimer(&hTimer[0]);
     sdkStartTimer(&hTimer[0]);
 
+    // 先遍历所有设备提交，再另起一轮等待。若提交一张就立即等完，后面的卡可能一直等着 CPU 派活。
     for (int i = 0; i < nPlans; i++) {
         checkCudaErrors(cudaSetDevice(plan[i].device));
 
         // Main computations
         MonteCarloGPU(&plan[i], streams[i]);
 
+        // 事件排在本卡结果回拷之后。它标记的是该流此前这段工作，不会自动替另一张卡报完成。
         checkCudaErrors(cudaEventRecord(events[i], streams[i]));
     }
 
+    // CPU 等各卡事件，之后 closeMonteCarloGPU 才能从各自锁页缓冲读取和与平方和。
     for (int i = 0; i < nPlans; i++) {
         checkCudaErrors(cudaSetDevice(plan[i].device));
         cudaEventSynchronize(events[i]);
@@ -241,6 +251,7 @@ int main(int argc, char **argv)
         exit(EXIT_SUCCESS);
     }
 
+    // 追默认行为以这个分支为准。未传 --method 时实际进入 streamed，指定 threaded 才按卡建线程。
     if (multiMethodChoice == NULL) {
         use_threads = false;
     }
@@ -277,6 +288,8 @@ int main(int argc, char **argv)
     nOptions = adjustProblemSize(GPU_N, nOptions);
 
     // select problem size
+    // 若 nOptions=8192、两张卡，strong 仍共 8192 份，每卡 4096 份。weak 则共 16384 份，
+    // 每卡 8192 份。每一份都独立模拟 262144 条路径，卡之间按输入组切分。
     int scale  = (strongScaling) ? 1 : GPU_N;
     int OPT_N  = nOptions * scale;
     int PATH_N = 262144;
@@ -331,6 +344,7 @@ int main(int argc, char **argv)
     printf("main(): starting %i host threads...\n", GPU_N);
 
     // Get option count for each GPU
+    // 假设 10 份分给 3 卡，先每卡 3 份，余数 1 给第 0 卡，得到 4、3、3。
     for (i = 0; i < GPU_N; i++) {
         optionSolver[i].optionCount = OPT_N / GPU_N;
     }
@@ -343,6 +357,8 @@ int main(int argc, char **argv)
     // Assign GPU option ranges
     gpuBase = 0;
 
+    // 以上例继续，gpuBase 依次为 0、4、7。各卡在自己的片段内从 0 编号，
+    // 主机结果指针已经预先移动，所以第 1 卡的本地下标 2 落在全局下标 6，无需跨卡归约。
     for (i = 0; i < GPU_N; i++) {
         optionSolver[i].device     = i;
         optionSolver[i].optionData = optionData + gpuBase;
@@ -352,6 +368,8 @@ int main(int argc, char **argv)
         gpuBase += optionSolver[i].optionCount;
     }
 
+    // qatest 会使两个分支都执行。线程模式用 cutWaitForThreads 等 CPU 工作者结束，
+    // 流模式则由同一线程调用 multiSolver，在里面逐卡等事件。
     if (use_threads || bqatest) {
         // Start CPU thread for each GPU
         for (gpuIndex = 0; gpuIndex < GPU_N; gpuIndex++) {
@@ -478,6 +496,8 @@ int main(int argc, char **argv)
     printf("Average reserve: %f\n", sumReserve);
     printf("\nNOTE: The CUDA Samples are not meant for performance measurements. "
            "Results may vary when GPU Boost is enabled.\n\n");
+    // 这里按平均 reserve 判断是否通过。上面只对误差大于 1e-6 的项累加区间半宽与误差的比，再除以总份数。
+    // 通过这个条件不能保证每一项都落在对应的区间内。
     printf(sumReserve > 1.0f ? "Test passed\n" : "Test failed!\n");
     exit(sumReserve > 1.0f ? EXIT_SUCCESS : EXIT_FAILURE);
 }

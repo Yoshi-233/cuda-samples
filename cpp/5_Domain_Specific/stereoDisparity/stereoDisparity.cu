@@ -87,6 +87,8 @@ void runTest(int argc, char **argv)
     sdkCreateTimer(&timer);
 
     // Search parameters
+    // 已校正的双目图沿同一行搜索，左图中心为 (x,y)，右图候选中心为 (x+d,y)。
+    // 区间两端都包含，共 17 个候选。搜索范围和比较窗口边长恰好都是 17，含义各自独立。
     int minDisp = -16;
     int maxDisp = 0;
 
@@ -113,6 +115,8 @@ void runTest(int argc, char **argv)
     }
 
     dim3         numThreads = dim3(blockSize_x, blockSize_y, 1);
+    // 默认输入 640×533。每块输出 32×8 个中心，向上取整得 20×67 个块。
+    // 右图使用同一套宽高与坐标，比较时须保证两幅输入同尺寸。
     dim3         numBlocks  = dim3(iDivUp(w, numThreads.x), iDivUp(h, numThreads.y));
     unsigned int numData    = w * h;
     unsigned int memSize    = sizeof(int) * numData;
@@ -136,6 +140,8 @@ void runTest(int argc, char **argv)
     checkCudaErrors(cudaMemcpy(d_img1, h_img1, memSize, cudaMemcpyHostToDevice));
     checkCudaErrors(cudaMemcpy(d_odata, h_odata, memSize, cudaMemcpyHostToDevice));
 
+    // sdkLoadPPM4ub 将 RGB 扩成四个字节并补 0。纹理用一个 unsigned int 搬运整个像素。
+    // 两个维度都设为 Clamp，窗口跨过边缘时重复最靠近的像素，对照 CPU 版的坐标限制。
     cudaChannelFormatDesc ca_desc0 = cudaCreateChannelDesc<unsigned int>();
     cudaChannelFormatDesc ca_desc1 = cudaCreateChannelDesc<unsigned int>();
 
@@ -182,6 +188,7 @@ void runTest(int argc, char **argv)
 
     // First run the warmup kernel (which we'll use to get the GPU in the correct
     // max power state
+    // 先用相同参数热身。计算实际从两个纹理对象读取输入，结果写到单独的 d_odata。
     stereoDisparityKernel<<<numBlocks, numThreads>>>(
         d_img0, d_img1, d_odata, w, h, minDisp, maxDisp, tex2Dleft, tex2Dright);
     cudaDeviceSynchronize();
@@ -232,6 +239,7 @@ void runTest(int argc, char **argv)
     printf("GPU Checksum = %u, ", checkSum);
 
     // write out the resulting disparity image.
+    // PGM 为了看清差异又把编码值乘 20，最后只保留一个字节。用显示灰度无法直接恢复有符号位移。
     unsigned char *dispOut  = (unsigned char *)malloc(numData);
     int            mult     = 20;
     const char    *fnameOut = "output_GPU.pgm";
@@ -245,6 +253,7 @@ void runTest(int argc, char **argv)
 
     // compute reference solution
     printf("Computing CPU reference...\n");
+    // CPU 版逐像素、逐候选遍历整个窗口，会重写 h_odata。此时 GPU 的值已汇总成 checkSum。
     cpu_gold_stereo((unsigned int *)h_img0, (unsigned int *)h_img1, (unsigned int *)h_odata, w, h, minDisp, maxDisp);
     unsigned int cpuCheckSum = 0;
 
@@ -281,5 +290,6 @@ void runTest(int argc, char **argv)
 
     sdkDeleteTimer(&timer);
 
+    // 这里比的是两个总和。若想定位哪一个像素不同，需要给两份输出各留一块内存逐项对照。
     exit((checkSum == cpuCheckSum) ? EXIT_SUCCESS : EXIT_FAILURE);
 }

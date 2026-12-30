@@ -54,6 +54,8 @@ namespace cg = cooperative_groups;
 //  "ptx_isa_3.0K.pdf"
 // included in the NVIDIA GPU Computing Toolkit
 ////////////////////////////////////////////////////////////////////////////////
+// 把 A、B 各拆成四个无符号字节，对应通道相减取绝对值，再把四项和加到 C 上。
+// 例如 (20,10,40,0) 与 (21,8,36,0) 的单点代价为 1+2+4+0=7，越小表示越接近。
 __device__ unsigned int __usad4(unsigned int A, unsigned int B, unsigned int C = 0)
 {
     unsigned int result;
@@ -87,6 +89,9 @@ __device__ unsigned int __usad4(unsigned int A, unsigned int B, unsigned int C =
 //! @param minDisparity leftmost search range
 //! @param maxDisparity rightmost search range
 ////////////////////////////////////////////////////////////////////////////////
+// 每个线程寻找一个左图像素的最佳水平位移。以随附两幅 PPM 的 (100,100) 为例，
+// 块 (3,12) 内线程 (4,4) 负责中心，结果写到下标 100×640+100=64100。
+// 共享数组按 [行][列] 排列。中心在 [12][12]，17×17 窗口用到行、列各 4～20。
 __global__ void stereoDisparityKernel(unsigned int       *g_img0,
                                       unsigned int       *g_img1,
                                       unsigned int       *g_odata,
@@ -110,6 +115,8 @@ __global__ void stereoDisparityKernel(unsigned int       *g_img0,
     unsigned int            cost;
     unsigned int            bestCost      = 9999999;
     unsigned int            bestDisparity = 0;
+    // 共享表要包住 32×8 个中心和四周各 8 个像素，共 24 行 × 48 列，需 4608 字节。
+    // 每个值保存当前候选下的匹配代价，下一次位移会复用同一张表。
     __shared__ unsigned int diff[blockSize_y + 2 * RAD][blockSize_x + 2 * RAD];
 
     // store needed values for left image into registers (constant indexed local
@@ -117,6 +124,8 @@ __global__ void stereoDisparityKernel(unsigned int       *g_img0,
     unsigned int imLeftA[STEPS];
     unsigned int imLeftB[STEPS];
 
+    // 左图位置固定，先读进线程局部数组。8 行线程分三次覆盖 24 行，纵向偏移为 -8、0、8。
+    // 对 (100,100) 这个线程，A 取列 92，B 取列 124，分别在行 92、100、108 取样。
     for (int i = 0; i < STEPS; i++) {
         int offset = -RAD + i * RAD;
         imLeftA[i] = tex2D<unsigned int>(tex2Dleft, tidx - RAD, tidy + offset);
@@ -124,6 +133,7 @@ __global__ void stereoDisparityKernel(unsigned int       *g_img0,
     }
 
     // for a fixed camera system this could be hardcoded and loop unrolled
+    // d 只改变右图的列号。比如 d=-7 就把左图列 100 同右图列 93 对齐，再比较两个邻域。
     for (int d = minDisparity; d <= maxDisparity; d++) {
 // LEFT
 #pragma unroll
@@ -142,6 +152,7 @@ __global__ void stereoDisparityKernel(unsigned int       *g_img0,
         for (int i = 0; i < STEPS; i++) {
             int offset = -RAD + i * RAD;
 
+            // 32 列线程已经填完共享列 0～31，前 16 列线程补写列 32～47，恰好填齐左右边缘。
             if (threadIdx.x < 2 * RAD) {
                 // imLeft = tex2D( tex2Dleft, tidx-RAD+blockSize_x, tidy+offset );
                 imLeft  = imLeftB[i];
@@ -151,6 +162,7 @@ __global__ void stereoDisparityKernel(unsigned int       *g_img0,
             }
         }
 
+        // 等全块填好逐点代价才可以横向求和。下面把二维窗口拆成横向 17 项、纵向 17 个行和。
         cg::sync(cta);
 
 // sum cost horizontally
@@ -165,6 +177,7 @@ __global__ void stereoDisparityKernel(unsigned int       *g_img0,
                 cost += diff[sidy + offset][sidx + i];
             }
 
+            // 即将把行和写回原位置。先等邻居都读完原始代价，写完再等全块发布行和，避免混用新旧值。
             cg::sync(cta);
             diff[sidy + offset][sidx] = cost;
             cg::sync(cta);
@@ -174,16 +187,21 @@ __global__ void stereoDisparityKernel(unsigned int       *g_img0,
         cost = 0;
 #pragma unroll
 
+        // 同列累加 17 个行和，得到这一位移下全部 289 个像素的代价总和。
         for (int i = -RAD; i <= RAD; i++) {
             cost += diff[sidy + i][sidx];
         }
 
         // see if it is better or not
+        // 按仓库图像逐项复算，(100,100) 在 d=-8、-7、-6 时分别得 3979、2476、3746。
+        // 17 个候选中 -7 最小，因此存 -7+8=1。同分时严格小于会保留先遇到的候选。
+        // 注意 d<-8 时 d+8 为负，赋给 unsigned int 会按无符号规则转换。输出经过编码，不能直接当距离。
         if (cost < bestCost) {
             bestCost      = cost;
             bestDisparity = d + 8;
         }
 
+        // 所有纵向读取结束才能用下一个 d 的代价覆盖 diff。边界线程也要走到这里，最后才限制写出。
         cg::sync(cta);
     }
 
@@ -192,6 +210,7 @@ __global__ void stereoDisparityKernel(unsigned int       *g_img0,
     }
 }
 
+// CPU 版是检查算法的最短路径。分别夹紧左、右列号，尤其右列要先对原坐标加 d 再夹紧。
 void cpu_gold_stereo(unsigned int *img0,
                      unsigned int *img1,
                      unsigned int *odata,

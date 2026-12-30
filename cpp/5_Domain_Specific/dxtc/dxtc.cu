@@ -62,6 +62,8 @@ __constant__ float3 kColorMetric = {1.0f, 1.0f, 1.0f};
 ////////////////////////////////////////////////////////////////////////////////
 // Sort colors
 ////////////////////////////////////////////////////////////////////////////////
+// 每个线程数一遍投影值严格小于自己的样本数，先得到初始名次。
+// 若颜色相同，再按原编号拆开并列，才能让后面 16 次散写各占一个位置。
 __device__ void sortColors(const float *values, int *ranks, cg::thread_group tile)
 {
     const int tid = threadIdx.x;
@@ -90,6 +92,8 @@ __device__ void sortColors(const float *values, int *ranks, cg::thread_group til
 ////////////////////////////////////////////////////////////////////////////////
 // Load color block to shared mem
 ////////////////////////////////////////////////////////////////////////////////
+// 这里的 bid 是图像里第几个 4×4 小块。主机已重新排好像素，前 16 个线程各加载一个 RGB。
+// 例如图宽 512，块坐标 (2,1) 对应 bid=130，局部编号 6 对应 (2,1)，即原图 (10,5)。
 __device__ void loadColorBlock(const uint      *image,
                                float3           colors[16],
                                float3           sums[16],
@@ -120,6 +124,8 @@ __device__ void loadColorBlock(const uint      *image,
 
         cg::sync(tile);
 
+        // 把 16 个 RGB 看成颜色空间中的点。先求主要变化方向，再投影到一条线上排序。
+        // xrefs[原编号] 记录它排到哪里，压缩结束还需要这张表来恢复空间次序。
         float3 axis = bestFitLine(colors, sums[0], tile);
 
         cg::sync(tile);
@@ -143,6 +149,8 @@ __device__ void loadColorBlock(const uint      *image,
 ////////////////////////////////////////////////////////////////////////////////
 // Round color to RGB565 and expand
 ////////////////////////////////////////////////////////////////////////////////
+// 两个端点各压成 RGB565，绿通道用 6 位，红蓝各 5 位。先量化再拿近似展开值评估误差，
+// 这样候选比较会计入保存端点时的精度损失。
 inline __device__ float3 roundAndExpand(float3 v, ushort *w)
 {
     v.x = rintf(__saturatef(v.x) * 31.0f);
@@ -166,6 +174,8 @@ __constant__ const int prods3[4]      = {0x040000, 0x000400, 0x040101, 0x010401}
 ////////////////////////////////////////////////////////////////////////////////
 // Evaluate permutations
 ////////////////////////////////////////////////////////////////////////////////
+// 一个候选用 32 位存 16 个调色板编号。假定各像素选用哪一种颜色已知，
+// 就能反过来拟合两个端点。下面的查表版把每种编号需要的系数和乘积预先存好。
 static __device__ float
 evalPermutation4(const float3 *colors, uint permutation, ushort *start, ushort *end, float3 color_sum)
 {
@@ -216,6 +226,7 @@ evalPermutation4(const float3 *colors, uint permutation, ushort *start, ushort *
 
     // alpha2, beta2, alphabeta and factor could be precomputed for each
     // permutation, but it's faster to recompute them.
+    // RGB 共用同一组系数。解出端点、量化，再比较不同候选的误差，和候选无关的常量可以省略。
     const float factor = 1.0f / (alpha2_sum * beta2_sum - alphabeta_sum * alphabeta_sum);
 
     float3 a = (alphax_sum * beta2_sum - betax_sum * alphabeta_sum) * factor;
@@ -294,6 +305,8 @@ evalPermutation3(const float3 *colors, uint permutation, ushort *start, ushort *
     return (0.25f) * dot(e, kColorMetric);
 }
 
+// 每个线程只保存自己遇到的最优端点与分配方案。编号 7 的线程依次试 7、71、135 等方案。
+// 第一轮以 992 为上限评估四色模式，前 160 项还会缓存到共享内存，留给三色模式。
 __device__ void evalAllPermutations(const float3    *colors,
                                     const uint      *permutations,
                                     ushort          &bestStart,
@@ -333,6 +346,8 @@ __device__ void evalAllPermutations(const float3    *colors,
         }
     }
 
+    // DXT1 解码器根据两个端点的大小关系决定模式。交换端点时还要交换对应的索引编码，
+    // 否则即使两种端点颜色完全一样，像素选到的颜色也会改变。
     if (bestStart < bestEnd) {
         swap(bestEnd, bestStart);
         bestPermutation ^= 0x55555555; // Flip indices.
@@ -370,6 +385,8 @@ __device__ void evalAllPermutations(const float3    *colors,
 ////////////////////////////////////////////////////////////////////////////////
 // Find index with minimum error
 ////////////////////////////////////////////////////////////////////////////////
+// 这里归约的是最小误差及其所属线程编号，两者一起更新。第一个同步保护旧值的读取，
+// 第二个让下一轮看见新结果。端点和分配方案一直留在各自线程中。
 __device__ int findMinError(float *errors, cg::thread_block cta)
 {
     const int      idx = threadIdx.x;
@@ -399,6 +416,8 @@ __device__ int findMinError(float *errors, cg::thread_block cta)
 ////////////////////////////////////////////////////////////////////////////////
 // Save DXT block
 ////////////////////////////////////////////////////////////////////////////////
+// 保存时按原像素编号 i 反查排序位置 ref，取出第 ref 对比特放到第 i 对。
+// 两个 16 位端点装在 result[bid].x，16 个两位索引装在 .y，合计每块 8 字节。
 __device__ void saveBlockDXT1(ushort start, ushort end, uint permutation, int xrefs[16], uint2 *result, int blockOffset)
 {
     const int bid = blockIdx.x + blockOffset;
@@ -425,6 +444,7 @@ __device__ void saveBlockDXT1(ushort start, ushort end, uint permutation, int xr
 ////////////////////////////////////////////////////////////////////////////////
 // Compress color block
 ////////////////////////////////////////////////////////////////////////////////
+// 阅读入口。一个 64 线程块压缩 16 个像素，先由 16 个线程取色排序，再让全块并行搜索方案。
 __global__ void compress(const uint *permutations, const uint *image, uint2 *result, int blockOffset)
 {
     // Handle to thread block group
@@ -453,6 +473,7 @@ __global__ void compress(const uint *permutations, const uint *image, uint2 *res
     cg::sync(cta);
 
     // Only write the result of the winner thread.
+    // 由胜出的线程写出自己手里的方案。线程 0 能读到胜者编号，却未必持有胜者的局部数据。
     if (idx == minIdx) {
         saveBlockDXT1(bestStart, bestEnd, bestPermutation, xrefs, result, blockOffset);
     }
@@ -511,6 +532,8 @@ void BlockDXT1::decompress(Color32 *colors) const
     palette[1].b = (col1.b << 3) | (col1.b >> 2);
     palette[1].a = 0xFF;
 
+    // 四色模式在两个端点间插入两种颜色。另一分支插入中点，最后一个编号留给透明色。
+    // 读写都以每像素 2 位为单位，核对打包最方便的方法是从这里反向读一次。
     if (col0.u > col1.u) {
         // Four-color block: derive the other two colors.
         palette[2].r = (2 * palette[0].r + palette[1].r) / 3;
@@ -555,6 +578,7 @@ static int compareColors(const Color32 *b0, const Color32 *b1)
     return sum;
 }
 
+// 两块编码若完全相同就直接返回，否则解码两块并累计 RGB 的平方差。参照物是参考 DDS。
 static int compareBlock(const BlockDXT1 *b0, const BlockDXT1 *b1)
 {
     Color32 colors0[16];
@@ -609,6 +633,8 @@ int main(int argc, char **argv)
     uint *block_image = (uint *)malloc(memSize);
 
     // Convert linear image to block linear.
+    // 原图逐行存储。先将每个 4×4 小块的 16 个像素排成连续的一段，要求输入宽高适合按 4 切块。
+    // 例中 (10,5) 从下标 5×512+10=2570 搬到 130×16+6=2086，GPU 加载时不必跨行寻址。
     for (uint by = 0; by < h / 4; by++) {
         for (uint bx = 0; bx < w / 4; bx++) {
             for (int i = 0; i < 16; i++) {
@@ -647,6 +673,7 @@ int main(int argc, char **argv)
 
     // Determine launch configuration and run timed computation numIterations
     // times
+    // 默认 512×512 有 128×128 个块。展开的四字节像素占 1048576 字节，压缩数据区为 131072 字节。
     uint blocks = ((w + 3) / 4) * ((h + 3) / 4); // rounds up by 1 block in each dim if %4 != 0
 
     int            devID;
@@ -670,6 +697,7 @@ int main(int argc, char **argv)
             sdkStartTimer(&timer);
         }
 
+        // 分批启动时 blockIdx.x 每批都从 0 开始，j 作为 blockOffset 传入，避免新批次覆盖旧批次。
         for (int j = 0; j < (int)blocks; j += blocksPerLaunch) {
             compress<<<min(blocksPerLaunch, blocks - j), NUM_THREADS>>>(d_permutations, d_data, (uint2 *)d_result, j);
         }

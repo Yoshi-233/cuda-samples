@@ -115,6 +115,8 @@ extern "C" void diffuseProject(cData *vx, cData *vy, int dx, int dy, float dt, f
 extern "C" void updateVelocity(cData *v, float *vx, float *vy, int dx, int pdx, int dy);
 extern "C" void advectParticles(GLuint vbo, cData *v, int dx, int dy, float dt);
 
+// 每帧先更新格点上的速度场，再用更新后的速度推动显示粒子。格点位置固定，粒子位置随时间改变。
+// 四步分别是回溯采样、频域扩散和投影、逆变换后的缩放与合并、更新共享的 GL 顶点。
 void simulateFluids(void)
 {
     // simulate fluid
@@ -143,6 +145,7 @@ void display(void)
     glDisable(GL_CULL_FACE);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glVertexPointer(2, GL_FLOAT, 0, NULL);
+    // 绘制 512² 个点。颜色来自 GL，位置来自刚才 CUDA 更新并解除映射的 VBO。
     glDrawArrays(GL_POINTS, 0, DS);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glDisableClientState(GL_VERTEX_ARRAY);
@@ -309,6 +312,7 @@ void motion(int x, int y)
     int   nx = (int)(fx * DIM);
     int   ny = (int)(fy * DIM);
 
+    // 以鼠标旧位置为中心注入局部速度，方向来自拖动的增量。边界判断确保半径 4 的 9×9 区域在网格内。
     if (clicked && nx < DIM - FR && nx > FR - 1 && ny < DIM - FR && ny > FR - 1) {
         int ddx = x - lastx;
         int ddy = y - lasty;
@@ -434,6 +438,8 @@ int main(int argc, char **argv)
     memset(hvfield, 0, sizeof(cData) * DS);
 
     // Allocate and initialize device data
+    // dvfield 是每格一个二维速度的带行跨度数组。vxfield 和 vyfield 分开存两个分量，
+    // 各自留足原地 R2C 的空间。随后的 cudaArray 用来采样速度场的一个副本。
     cudaMallocPitch((void **)&dvfield, &tPitch, sizeof(cData) * DIM, DIM);
 
     cudaMemcpy(dvfield, hvfield, sizeof(cData) * DS, cudaMemcpyHostToDevice);
@@ -450,6 +456,7 @@ int main(int argc, char **argv)
     initParticles(particles, DIM, DIM);
 
     // Create CUFFT transform plan configuration
+    // 创建两种方向的计划后循环复用。两个速度分量先后共用同一对计划，输入输出指针不同。
     checkCudaErrors(cufftPlan2d(&planr2c, DIM, DIM, CUFFT_R2C));
     checkCudaErrors(cufftPlan2d(&planc2r, DIM, DIM, CUFFT_C2R));
 

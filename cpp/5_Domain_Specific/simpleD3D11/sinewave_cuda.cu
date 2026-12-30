@@ -31,6 +31,8 @@
 #include "helper_cuda.h"
 #include "sinewave_cuda.h"
 
+// 一线程生成一个顶点。720×720 网格中的 (360,360) 由块 (22,22) 线程 (8,8) 处理。
+// 首帧 t=0 时 u=v=0，高度也是 0，写 vertices[360×720+360] 即第 259560 项。
 __global__ void sinewave_gen_kernel(Vertex *vertices, unsigned int width, unsigned int height, float time)
 {
     unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;
@@ -48,6 +50,7 @@ __global__ void sinewave_gen_kernel(Vertex *vertices, unsigned int width, unsign
 
     if (y < height && x < width) {
         // write output vertex
+        // 位置的 x、z 张成水平面，y 保存时间变化的高度。接着写 RGBA 四个分量，供图形输入阶段解释。
         vertices[y * width + x].position.x = u;
         vertices[y * width + x].position.y = w;
         vertices[y * width + x].position.z = v;
@@ -58,6 +61,8 @@ __global__ void sinewave_gen_kernel(Vertex *vertices, unsigned int width, unsign
     }
 }
 
+// GetSharedHandle 得到的 KMT 句柄放进描述符，size 是整块字节数。导入得到资源对象，
+// 随后指定映射的 offset、size，最后返回可由核函数寻址的指针。导入本身不表示当前可以开始写入。
 Vertex *cudaImportVertexBuffer(void *sharedHandle, cudaExternalMemory_t &externalMemory, int meshWidth, int meshHeight)
 {
     cudaExternalMemoryHandleDesc externalMemoryHandleDesc;
@@ -83,6 +88,7 @@ Vertex *cudaImportVertexBuffer(void *sharedHandle, cudaExternalMemory_t &externa
     return cudaDevVertptr;
 }
 
+// 导入互斥量使用另一种句柄类型，返回的 extSemaphore 只用来同步，不能用作顶点数组地址。
 void cudaImportKeyedMutex(void *sharedHandle, cudaExternalSemaphore_t &extSemaphore)
 {
     cudaExternalSemaphoreHandleDesc extSemaDesc;
@@ -94,6 +100,7 @@ void cudaImportKeyedMutex(void *sharedHandle, cudaExternalSemaphore_t &extSemaph
     checkCudaErrors(cudaImportExternalSemaphore(&extSemaphore, &extSemaDesc));
 }
 
+// 把所等的键和超时时间送给 CUDA 流。流中排在后面的核函数需要先获得互斥量。
 void cudaAcquireSync(cudaExternalSemaphore_t &extSemaphore,
                      uint64_t                 key,
                      unsigned int             timeoutMs,
@@ -128,6 +135,8 @@ void RunSineWaveKernel(cudaExternalSemaphore_t &extSemaphore,
                        cudaStream_t             streamToRun)
 {
     static float t = 0.0f;
+    // 首帧 key++ 传给等待的是 0，本地变量随后变为 1。16×16 的块配 45×45 的网格，
+    // 恰好覆盖 720×720。这里网格是向下整除，换成不能整除的尺寸时边角会漏算。
     cudaAcquireSync(extSemaphore, key++, timeoutMs, streamToRun);
 
     dim3 block(16, 16, 1);
@@ -135,6 +144,7 @@ void RunSineWaveKernel(cudaExternalSemaphore_t &extSemaphore,
     sinewave_gen_kernel<<<grid, block, 0, streamToRun>>>(cudaDevVertptr, mesh_width, mesh_height, t);
     getLastCudaError("sinewave_gen_kernel execution failed.\n");
 
+    // 释放排在同一条流的核函数后面，发布当前键 1 供 D3D11 获取，随后更新下一帧的相位。
     cudaReleaseSync(extSemaphore, key, streamToRun);
     t += 0.01f;
 }

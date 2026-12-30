@@ -33,6 +33,7 @@
  * Paint a 3D texture with a gradient in X (blue) and Z (green), and have every
  * other Z slice have full red.
  */
+// 一个二维线程坐标对应体数据中的一根柱。每层都是 RGBA 四个字节，线程自己循环全部 z。
 __global__ void cuda_kernel_texture_3d(unsigned char *surface,
                                        int            width,
                                        int            height,
@@ -52,6 +53,8 @@ __global__ void cuda_kernel_texture_3d(unsigned char *surface,
 
     // walk across the Z slices of this texture.  it should be noted that
     // this is far from optimal data access.
+    // 例取 (x,y,z)=(3,2,1)，字节偏移为 1×16384+2×256+4×3=16908。
+    // 同一线程写下一层再跨 16384 字节，相邻线程写同一层时相差 4 字节。
     for (int z = 0; z < depth; ++z) {
         // get a pointer to this pixel
         unsigned char *pixel = surface + z * pitchSlice + y * pitch + 4 * x;

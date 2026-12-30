@@ -6334,3 +6334,61 @@ cmake --build build/randomFog --target randomFog
 本次 T400、CUDA 13.2.51、cuRAND 10.4.2.51，原程序 [QA 分支](../cpp/4_CUDA_Libraries/randomFog/randomFog.cpp#L755)通过。[写出的文件](../Common/rendercheck_gl.h#L310)有 4800000 字节，按[比较函数](../Common/rendercheck_gl.h#L494)检查 1200000 个 float，不含坐标轴。与参考文件最大绝对差约 1.79 × 10⁻⁷，独立修复版的输出和原版逐字节相同。该 QA 仅覆盖默认实心球。去掉 `-qatest` 可进入图形模式，另外用 Xvfb 与软件 OpenGL 跑过原 GLUT 窗口，测试了生成器、维数和形状切换，随机数仍由 T400 生成。
 
 离线页嵌入本次采集的样本前缀，支持最多 512 点。浏览器重算的 7 种序列配置、4 种形状共 14336 个顶点与 C++ 对照，立方体和平面坐标相同，球体与球壳的最大坐标绝对差约 1.2 × 10⁻⁷。半径直方图来自原例 20 万点的完整输出。
+
+## 第五章按问题查源码
+
+[10 讲选读顺序](progress.md#第五章选读顺序) · [三个可选自测](questions.md#第五章查代码时先看哪里) · [完整目录](README.md#5_domain_specific)
+
+以下 22 例作为备查材料，可以直接从遇到的问题跳到对应函数。像素和数组下标从 0 开始。表中的数值是源码推演或由随附输入文件复算的结果，本次未编译和运行这些示例。双目匹配和纹理压缩共用 [sdkLoadPPM4ub](../Common/helper_image.h#L862)，它把 RGB 三字节扩成四字节像素，末尾补 0。
+
+### 图像与纹理
+
+| 什么时候翻 | 从调用处跟到关键语句 | 一次具体读写 |
+| --- | --- | --- |
+| SobelFilter · 邻居能复用几次 | [选择分支](../cpp/5_Domain_Specific/SobelFilter/SobelFilter_kernels.cu#L276) → [滑动窗口](../cpp/5_Domain_Specific/SobelFilter/SobelFilter_kernels.cu#L160) → [算梯度](../cpp/5_Domain_Specific/SobelFilter/SobelFilter_kernels.cu#L71) | `teapot.pgm` 的 (391,530) 得到 72。逐点路径由块 530 的线程 7 处理，分块路径由块 (1,132) 的线程 (1,2) 写 `out.w`。 |
+| stereoDisparity · 两幅图怎么对齐 | [位移范围](../cpp/5_Domain_Specific/stereoDisparity/stereoDisparity.cu#L92) → [横向求和](../cpp/5_Domain_Specific/stereoDisparity/stereoDisparity_kernel.cuh#L177) → [保留最佳位移](../cpp/5_Domain_Specific/stereoDisparity/stereoDisparity_kernel.cuh#L199) | 随附双目图的 (100,100) 与右图 (93,100) 对齐时，17×17 窗的绝对差之和为 2476。位移 -7 编码为 1，写到下标 64100。 |
+| bicubicTexture · 如何少发采样指令 | [按模式选纹理](../cpp/5_Domain_Specific/bicubicTexture/bicubicTexture_cuda.cu#L115) → [四行点采样](../cpp/5_Domain_Specific/bicubicTexture/bicubicTexture_kernel.cuh#L107) / [线性采样组合](../cpp/5_Domain_Specific/bicubicTexture/bicubicTexture_kernel.cuh#L153) | 同一个 4×4 邻域，普通 B 样条发出 16 次点采样，快速版发出 4 次双线性采样。 |
+| bilateralFilter · 空间接近为何仍能保边 | [默认参数](../cpp/5_Domain_Specific/bilateralFilter/bilateralFilter.cpp#L84) → [权重乘积](../cpp/5_Domain_Specific/bilateralFilter/bilateral_kernel.cu#L124) | 相距 1 像素且只有红通道差 0.2 时，空间权重约 0.969，乘上颜色权重后只剩约 0.131。 |
+| recursiveGaussian · 为什么要转置两次 | [两遍调度](../cpp/5_Domain_Specific/recursiveGaussian/recursiveGaussian_cuda.cu#L94) → [列内递推](../cpp/5_Domain_Specific/recursiveGaussian/recursiveGaussian_kernel.cuh#L206) | 宽 4 高 3 时第 1 行第 2 列下标为 6，转置后为 7。第二次列滤波沿原图的行前进。 |
+| dxtc · 纹理压缩块存了什么 | [4×4 重排](../cpp/5_Domain_Specific/dxtc/dxtc.cu#L638) → [并行选方案](../cpp/5_Domain_Specific/dxtc/dxtc.cu#L448) → [重新打包](../cpp/5_Domain_Specific/dxtc/dxtc.cu#L421) | 每块两个 RGB565 端点加 16 个两位编号，合计 8 字节。原图 (10,5) 对应块 130 的局部编号 6。 |
+| volumeFiltering · 多次处理后哪份卷最新 | [三维采样](../cpp/5_Domain_Specific/volumeFiltering/volumeFilter_kernel.cu#L65) → [换读写指针](../cpp/5_Domain_Specific/volumeFiltering/volumeFilter_kernel.cu#L118) → [选择显示输入](../cpp/5_Domain_Specific/volumeFiltering/volumeFiltering.cpp#L252) | 原始卷 → 工作卷 0 → 工作卷 1，默认两轮返回工作卷 1。当前绘制调用实际传原始卷。 |
+
+### 变换与模拟
+
+| 什么时候翻 | 从调用处跟到关键语句 | 一次具体读写 |
+| --- | --- | --- |
+| convolutionFFT2D · 频域卷积为何偏了一列 | [卷积锚点](../cpp/5_Domain_Specific/convolutionFFT2D/main.cpp#L103) → [移动小核](../cpp/5_Domain_Specific/convolutionFFT2D/convolutionFFT2D.cuh#L64) → [图像补边](../cpp/5_Domain_Specific/convolutionFFT2D/convolutionFFT2D.cuh#L103) | 卷积核 [3][4] 移到变换平面 [0][0]。相邻的 [3][3] 移到 [0][2047]，对应列偏移 -1。 |
+| dwtHaar1D · 归约时还想保留差值 | [分层启动](../cpp/5_Domain_Specific/dwtHaar1D/dwtHaar1D.cu#L245) → [首层系数](../cpp/5_Domain_Specific/dwtHaar1D/dwtHaar1D_kernel.cuh#L164) | `signal.dat` 前两项的差除以 √2 约为 0.508403，写在 `od[2048]`。和除以 √2 约为 0.835282，供下一层读取。 |
+| fastWalshTransform · 异或卷积和普通卷积有何区别 | [CPU 下标](../cpp/5_Domain_Specific/fastWalshTransform/fastWalshTransform_gold.cpp#L98) → [大跨度与块内收尾](../cpp/5_Domain_Specific/fastWalshTransform/fastWalshTransform_kernel.cuh#L162) | 输出 5 配核系数 3，取数据元素 `5 ^ 3 = 6`。默认 6 轮大跨度蝶形后剩 4096 段，每段 2048 项。 |
+| nbody · 所有目标都需要同一批源数据 | [按设备分段](../cpp/5_Domain_Specific/nbody/bodysystemcuda.cu#L254) → [分批装载](../cpp/5_Domain_Specific/nbody/bodysystemcuda.cu#L147) → [更新状态](../cpp/5_Domain_Specific/nbody/bodysystemcuda.cu#L212) | 每块 256 线程时，块 1 的线程 3 在单卡上更新目标 259，前两轮分别帮全块搬源 3 和 259。 |
+| FDTD3d · 如何复用三维邻域 | [按时间步启动](../cpp/5_Domain_Specific/FDTD3d/src/FDTD3dGPU.cu#L190) → [滑动窗口](../cpp/5_Domain_Specific/FDTD3d/inc/FDTD3dGPUKernel.cuh#L113) → [合并邻居](../cpp/5_Domain_Specific/FDTD3d/inc/FDTD3dGPUKernel.cuh#L164) | 半径 4 的轴向模板只取 25 项。z 方向前后各 4 项归线程私有，x、y 邻居用共享平面。 |
+| Mandelbrot · 每个像素迭代次数不同 | [选精度](../cpp/5_Domain_Specific/Mandelbrot/Mandelbrot_cuda.cu#L393) → [检查逃逸](../cpp/5_Domain_Specific/Mandelbrot/Mandelbrot_kernel.cuh#L192) → [更新颜色](../cpp/5_Domain_Specific/Mandelbrot/Mandelbrot_cuda.cu#L75) | `c=(1.5,0)` 的实部依次为 0、1.5、3.75。预算 512 时第三次检查返回 509，着色计数为 3。 |
+| fluidsGL · 512、514、257 为什么都能表示一行 | [一帧四步](../cpp/5_Domain_Specific/fluidsGL/fluidsGL.cpp#L120) → [实数行](../cpp/5_Domain_Specific/fluidsGL/fluidsGL_kernels.cu#L150) → [复数行](../cpp/5_Domain_Specific/fluidsGL/fluidsGL_kernels.cu#L191) | 512 个实数格点，原地 FFT 的存储按 514 个 float 或 257 个复数跨行。归一化仍按 512²。 |
+| smokeParticles · 半透明粒子怎样改变绘制顺序 | [计算排序键](../cpp/5_Domain_Specific/smokeParticles/particles_kernel_device.cuh#L124) → [排序编号](../cpp/5_Domain_Specific/smokeParticles/ParticleSystem_cuda.cu#L164) → [按索引绘制](../cpp/5_Domain_Specific/smokeParticles/SmokeRenderer.cpp#L139) | 投影为 2、5、1，取负后升序排列得到编号 1、0、2。坐标和速度无需跟着重排。 |
+
+### 批量计算与采样
+
+| 什么时候翻 | 从调用处跟到关键语句 | 一次具体读写 |
+| --- | --- | --- |
+| BlackScholes · 一个线程处理几组输入 | [启动参数](../cpp/5_Domain_Specific/BlackScholes/BlackScholes.cu#L156) → [计算组号](../cpp/5_Domain_Specific/BlackScholes/BlackScholes_kernel.cuh#L101) → [打包写回](../cpp/5_Domain_Specific/BlackScholes/BlackScholes_kernel.cuh#L124) | 块 1 的线程 3 处理第 131 对，即标量下标 262 和 263。每组各出 Call 和 Put 两个值，[误差检查](../cpp/5_Domain_Specific/BlackScholes/BlackScholes.cu#L209)只比较 Call。 |
+| binomialOptions · 分段递推如何取到右邻居 | [CPU 逐层覆盖](../cpp/5_Domain_Specific/binomialOptions/binomialOptions_gold.cpp#L123) → [块内交换](../cpp/5_Domain_Specific/binomialOptions/binomialOptions_kernel.cu#L113) | 一个块处理一棵 2048 步的树。线程 3 保存末层的 48～63，要从线程 4 取第 64 项。两个屏障分别保证写完再读、读完再复用。 |
+| MonteCarloMultiGPU · 多卡按什么切任务 | [分配输入](../cpp/5_Domain_Specific/MonteCarloMultiGPU/MonteCarloMultiGPU.cpp#L362) → [取样](../cpp/5_Domain_Specific/MonteCarloMultiGPU/MonteCarlo_kernel.cu#L122) → [合并统计量](../cpp/5_Domain_Specific/MonteCarloMultiGPU/MonteCarlo_reduction.cuh#L74) | 10 份输入分给 3 张卡，各得 4、3、3 份。每份 262144 个样本，256 个线程各取 1024 个。块内统计和与平方和，[CPU 再算均值和区间半宽](../cpp/5_Domain_Specific/MonteCarloMultiGPU/MonteCarlo_kernel.cu#L178)。 |
+| SobolQRNG · 如何直接算第 2 号点 | [方向表](../cpp/5_Domain_Specific/SobolQRNG/sobol_gold.cpp#L113) → [格雷码](../cpp/5_Domain_Specific/SobolQRNG/sobol_gpu.cu#L102) → [输出](../cpp/5_Domain_Specific/SobolQRNG/sobol_gpu.cu#L125) | 8 个三维点按维度存放，读 2、10、18 得 (0.75,0.25,0.25)。换成 [randomFog 的批长](#三维-sobol-的点-2-在哪)会改变下标。 |
+| quasirandomGenerator · 两段测试是否串联 | [选第 0、2 位](../cpp/5_Domain_Specific/quasirandomGenerator/quasirandomGenerator_kernel.cu#L61) → [第二段传空指针](../cpp/5_Domain_Specific/quasirandomGenerator/quasirandomGenerator.cpp#L147) → [重新产生输入](../cpp/5_Domain_Specific/quasirandomGenerator/quasirandomGenerator_kernel.cu#L175) | 第一段编号 5 在第 2 维写下标 2097157。第二段复用输出空间，自己取 1365、2730、4095 等整数做逆累积分布测试。 |
+
+### D3D11 的两种资源交接
+
+第 7 讲选 [simpleD3D12](../cpp/5_Domain_Specific/simpleD3D12/simpleD3D12.cpp)。碰到 D3D11 项目时，先看要共享的是顶点还是纹理，再选下面的一行。
+
+| 什么时候翻 | 从调用处跟到关键语句 | 一次具体读写 |
+| --- | --- | --- |
+| simpleD3D11 · 长期映射一份顶点缓冲 | [首帧](../cpp/5_Domain_Specific/simpleD3D11/simpleD3D11.cpp#L634) → [CUDA 等待](../cpp/5_Domain_Specific/simpleD3D11/sinewave_cuda.cu#L140) → [D3D11 获取并绘制](../cpp/5_Domain_Specific/simpleD3D11/simpleD3D11.cpp#L569) | 初始键 0，CUDA 取得后写顶点并发布 1。D3D11 等 1、绘制、发布 2。下一轮 CUDA 等 2。按 [DXGI 的键匹配规则](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgikeyedmutex-acquiresync)判断何时能接手。 |
+| simpleD3D11Texture · 每帧映射纹理 | [映射和解除映射](../cpp/5_Domain_Specific/simpleD3D11Texture/simpleD3D11Texture.cpp#L1222) → [二维拷贝](../cpp/5_Domain_Specific/simpleD3D11Texture/simpleD3D11Texture.cpp#L974) / [三维寻址](../cpp/5_Domain_Specific/simpleD3D11Texture/texture_3d.cu#L60) / [立方体选面](../cpp/5_Domain_Specific/simpleD3D11Texture/simpleD3D11Texture.cpp#L1024) | 临时线性缓冲里的体素 (3,2,1) 位于字节 16908。核函数写临时区，GPU 再复制到映射数组。按 [CUDA 的图形映射规则](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__INTEROP.html)解除映射，再让 D3D11 绘制。 |
+
+### 读示例时容易忽略的三个条件
+
+下面只追踪当前分支的实参和执行顺序，尚未在 GPU 上复现相关现象。原算法保持不变。
+
+- **双边滤波的第一轮读谁？** [初始化](../cpp/5_Domain_Specific/bilateralFilter/bilateral_kernel.cu#L143)只上传了原图。默认一轮读取原图。设两轮时，[选择输入](../cpp/5_Domain_Specific/bilateralFilter/bilateral_kernel.cu#L262)看的是总轮数，第一轮就选临时图。程序在这次计算之后才[拷贝到临时图](../cpp/5_Domain_Specific/bilateralFilter/bilateral_kernel.cu#L276)，首次多轮处理时要核实首轮输入。
+- **做了体滤波，显示的就是结果吗？** [返回的工作卷](../cpp/5_Domain_Specific/volumeFiltering/volumeFiltering.cpp#L216)只存入局部变量。[窗口](../cpp/5_Domain_Specific/volumeFiltering/volumeFiltering.cpp#L252)和[文件校验](../cpp/5_Domain_Specific/volumeFiltering/volumeFiltering.cpp#L670)都传原始卷。另有一处坐标问题，[纹理启用了归一化坐标和 Wrap](../cpp/5_Domain_Specific/volumeFiltering/volume.cpp#L79)，[滤波却传整数坐标](../cpp/5_Domain_Specific/volumeFiltering/volumeFilter_kernel.cu#L67)。按 [CUDA 的纹理寻址规则](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-c-programming-guide/index.html#texture-memory)，3 和 4 绕回后都是 0。宽 32 时，第 3、4 列中心应分别用 3.5/32 和 4.5/32 访问。
+- **顶点写了颜色，着色器就能收到吗？** [输入布局](../cpp/5_Domain_Specific/simpleD3D11/simpleD3D11.cpp#L507)给 COLOR 选了槽 1、字节偏移 12，[绘制前](../cpp/5_Domain_Specific/simpleD3D11/simpleD3D11.cpp#L573)只绑定槽 0。按 [D3D11 输入元素的定义](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_input_element_desc)，先选缓冲槽，再应用元素偏移。排查时两处都要看。

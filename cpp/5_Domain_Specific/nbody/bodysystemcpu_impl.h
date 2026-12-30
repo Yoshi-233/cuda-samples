@@ -187,6 +187,8 @@ template <typename T> void bodyBodyInteraction(T accel[3], T posMass0[4], T posM
     accel[2] += r[2] * s;
 }
 
+// 先读这个双循环。i 选一个要更新的目标，j 遍历对它有影响的所有源，包括 i 自身。
+// 内层手动展开四次，m_pos 每个粒子有四项，m_force 只存三个方向的累积量。
 template <typename T> void BodySystemCPU<T>::_computeNBodyGravitation()
 {
 #ifdef OPENMP
@@ -220,6 +222,7 @@ template <typename T> void BodySystemCPU<T>::_computeNBodyGravitation()
 
 template <typename T> void BodySystemCPU<T>::_integrateNBodySystem(T deltaTime)
 {
+    // 先求完整个旧时刻的相互作用再改位置。GPU 版读旧位置、写新位置，即使各块进度不同也能保留旧快照。
     _computeNBodyGravitation();
 
 #ifdef OPENMP
@@ -234,6 +237,7 @@ template <typename T> void BodySystemCPU<T>::_integrateNBodySystem(T deltaTime)
         pos[0]    = m_pos[index + 0];
         pos[1]    = m_pos[index + 1];
         pos[2]    = m_pos[index + 2];
+        // 注意 CPU 在下面又乘此分量，GPU 的速度更新直接使用 accel。用样例中质量全为 1 的初值对照最直观。
         T invMass = m_pos[index + 3];
 
         vel[0] = m_vel[index + 0];

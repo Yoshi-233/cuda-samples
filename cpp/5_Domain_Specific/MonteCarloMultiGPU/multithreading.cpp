@@ -29,6 +29,8 @@
 
 #if defined(WIN32) || defined(_WIN32) || defined(WIN64) || defined(_WIN64)
 // Create thread
+// threaded 方式把某张卡的 TOptionPlan 指针作为 data 交给 CPU 线程。Windows 用系统线程接口，
+// 另一分支用 pthread。设备选择和 CUDA 等待都在 solverThread 内完成。
 CUTThread cutStartThread(CUT_THREADROUTINE func, void *data)
 {
     return CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)func, data, 0, NULL);
@@ -64,6 +66,7 @@ CUTThread cutStartThread(CUT_THREADROUTINE func, void *data)
 void cutEndThread(CUTThread thread) { pthread_join(thread, NULL); }
 
 // Wait for multiple threads
+// pthread_join 等的是 CPU 函数退出。能在随后安全读取结果，还依赖工作线程已等设备拷回并完成主机统计。
 void cutWaitForThreads(const CUTThread *threads, int num)
 {
     for (int i = 0; i < num; i++) {

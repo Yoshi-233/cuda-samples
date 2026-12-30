@@ -15,6 +15,7 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# .cu 选择信号文件和每轮层数。块内变换在 dwtHaar1D_kernel.cuh，构建后复制的 data 中含输入和参考系数。
 add_executable(dwtHaar1D dwtHaar1D.cu)
 
 target_compile_options(dwtHaar1D PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)

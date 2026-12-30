@@ -186,6 +186,8 @@ bool runTest(int argc, const char **argv)
     }
 
     // Determine volume size
+    // dimx、dimy、dimz 表示要更新的内部区域，外层各方向另有半径 4 的固定边界。
+    // 例如内部 248³，实际存储 256³。算步长要用外层尺寸，比较结果要关注内部区域。
     outerDimx  = dimx + 2 * radius;
     outerDimy  = dimy + 2 * radius;
     outerDimz  = dimz + 2 * radius;
@@ -197,6 +199,8 @@ bool runTest(int argc, const char **argv)
     coeff       = (float *)malloc((radius + 1) * sizeof(float));
 
     // Create coefficients
+    // 只有中心和距离 1～4 共五个系数，同一距离的六个轴向邻居共用系数。
+    // 此例都设成 0.1，用来验证访存和迭代逻辑。25 项权重之和为 2.5，不能把它当作归一化平均。
     for (int i = 0; i <= radius; i++) {
         coeff[i] = 0.1f;
     }
@@ -214,6 +218,7 @@ bool runTest(int argc, const char **argv)
 
     // Execute on the host
     printf("fdtdReference...\n");
+    // 两份计算使用同一份初始数据。CPU 版看清一个点读谁，GPU 版看相邻点如何复用数据。
     fdtdReference(host_output, input, coeff, dimx, dimy, dimz, radius, timesteps);
     printf("fdtdReference complete\n");
 

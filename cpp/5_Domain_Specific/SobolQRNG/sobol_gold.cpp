@@ -108,6 +108,8 @@ int ffs(const unsigned int &i)
 #endif
 
 // Create the direction numbers, based on the primitive polynomials.
+// 一维一行，每行有 32 个方向数。第 0 维依次为 0x80000000、0x40000000、0x20000000……
+// 按 2 的负 32 次方缩放后分别对应 1/2、1/4、1/8。后面的维度从数据表取各自的初值。
 void initSobolDirectionVectors(int n_dimensions, unsigned int *directions)
 {
     unsigned int *v = directions;
@@ -121,6 +123,8 @@ void initSobolDirectionVectors(int n_dimensions, unsigned int *directions)
             }
         }
         else {
+            // 例取 dim=2，即表中编号 3 的维度，degree=2、m={1,3}。
+            // 前两项为 1 左移 31 位和 3 左移 30 位，即 0x80000000 与 0xc0000000。
             int d = sobol_primitives[dim].degree;
 
             // The first direction numbers (up to the degree of the polynomial)
@@ -133,6 +137,7 @@ void initSobolDirectionVectors(int n_dimensions, unsigned int *directions)
             // the Bratley and Fox paper.
             // v[i] = a[1]v[i-1] ^ a[2]v[i-2] ^ ... ^ a[v-1]v[i-d+1] ^ v[i-d] ^
             // v[i-d]/2^d
+            // 初值只给出前 d 项，其余项由前面已有的方向数递推。下一维的起始指针一次跳过 32 项。
             for (int i = d; i < n_directions; i++) {
                 // First do the v[i-d] ^ v[i-d]/2^d part
                 v[i] = v[i - d] ^ (v[i - d] >> d);
@@ -155,6 +160,8 @@ void initSobolDirectionVectors(int n_dimensions, unsigned int *directions)
 }
 
 // Reference model for generating Sobol numbers on the host
+// 先跟第 0 维。X 初始为 0，第 1 项翻转 v[0] 得 0.5，第 2 项再异或 v[1] 得 0.75，
+// 第 3 项再异或 v[0] 得 0.25。每维重新从 0 开始，输出下标为 d*n_vectors+i。
 void sobolCPU(int n_vectors, int n_dimensions, unsigned int *directions, float *output)
 {
     unsigned int *v = directions;
@@ -169,6 +176,8 @@ void sobolCPU(int n_vectors, int n_dimensions, unsigned int *directions, float *
             //  where c is the index of the rightmost zero bit in i
             //  minus 1 (since C arrays count from zero)
             // In the Bratley and Fox paper this is equation (**)
+            // ffs 从最低位起返回首个 1 的位置，位置从 1 开始数。取反让它定位上一个编号的最低零位，
+            // 再减 1 才成为 C 数组下标。例如 i=2 时上一个编号是二进制 01，此处选方向数下标 1。
             X ^= v[ffs(~(i - 1)) - 1];
             output[i + n_vectors * d] = (float)X * k_2powneg32;
         }

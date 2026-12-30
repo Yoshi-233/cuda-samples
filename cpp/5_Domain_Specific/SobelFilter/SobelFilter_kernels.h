@@ -31,10 +31,13 @@
 typedef unsigned char Pixel;
 
 // global determines which filter to invoke
+// 窗口按 i、t、s，文件校验选模式 0、1、2，分别对应原图、直接采样和共享邻域三条路径。
 enum SobelDisplayMode { SOBELDISPLAY_IMAGE = 0, SOBELDISPLAY_SOBELTEX, SOBELDISPLAY_SOBELSHARED };
 
 extern enum SobelDisplayMode g_SobelDisplayMode;
 
+// iw、ih 按像素传入，odata 在 GPU 上。默认灰度图中 Pixel 占一个字节，
+// 所以同一条输出行既能按 iw 个 Pixel 理解，也能按 iw/4 个 uchar4 理解。
 extern "C" void sobelFilter(Pixel *odata, int iw, int ih, enum SobelDisplayMode mode, float fScale);
 extern "C" void setupTexture(int iw, int ih, Pixel *data, int Bpp);
 extern "C" void deleteTexture(void);

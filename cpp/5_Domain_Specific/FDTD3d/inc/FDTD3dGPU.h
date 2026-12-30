@@ -36,6 +36,8 @@ typedef unsigned __int64 memsize_t;
 typedef uint64_t memsize_t;
 #endif
 
+// x 固定为 32 时，块内一个 warp 对应一排相邻的 x。最多 16 排，最多 512 个线程。
+// 共享平面还要加上下左右的边带，半径为 4 时静态大小为 (16+8)×(32+8) 个 float。
 #define k_blockDimX    32
 #define k_blockDimMaxY 16
 #define k_blockSizeMin 128

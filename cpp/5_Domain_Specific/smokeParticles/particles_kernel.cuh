@@ -31,6 +31,8 @@
 #include "vector_types.h"
 typedef unsigned int uint;
 
+// 这些参数随一帧一起上传到 cudaParams。单个粒子的年龄和寿命另存在位置和速度的 w 分量。
+// globalDamping 在更新位置后乘速度，影响下一步的移动。默认 1 表示保留这一步算出的速度。
 struct SimParams
 {
     float3 gravity;

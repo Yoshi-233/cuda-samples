@@ -52,6 +52,8 @@ const char *particleVS = STRINGIFY(
   );
 
 // motion blur shaders
+// 这里是嵌入 C++ 的 GLSL。用当前位置减去速度乘时间步估计上一位置，
+// 供后面几何阶段拉出运动轨迹。两个输入的 w 分量分别保存年龄和寿命。
 const char *mblurVS = STRINGIFY(uniform float timestep;                                    \n void
                                               main()                                                \n {
                                         \n vec3 pos  = gl_Vertex.xyz;
@@ -153,6 +155,8 @@ const char *simplePS = STRINGIFY(void main()                                    
 }                                                              \n);
 
 // render particle without shadows
+// 点精灵覆盖方形区域。把纹理坐标换到 [-1,1] 后丢弃单位圆外片段，
+// 圆内用 1-r² 调节 alpha，得到中心浓、边缘淡的粒子，并让输出 RGB 预乘 alpha。
 const char *particlePS = STRINGIFY(uniform float pointRadius;                                         \n void
                                                  main()                                                        \n {
                                            \n
@@ -176,6 +180,8 @@ const char *particlePS = STRINGIFY(uniform float pointRadius;                   
                                        }                                                                  \n);
 
 // render particle including shadows
+// 带阴影的版本用球面位置投影到光照纹理，用 1 减去已经累积的衰减，再调制粒子颜色。
+// 这里读取的是光照视角的离屏结果，和用于模拟运动的三维噪声纹理各自独立。
 const char *particleShadowPS = STRINGIFY(
     uniform float pointRadius;                                         \n uniform sampler2D shadowTex;                                       \n uniform sampler2D depthTex;                                        \n void
         main()                                                        \n {

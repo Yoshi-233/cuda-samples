@@ -124,6 +124,7 @@ void SmokeRenderer::drawPoints(int start, int count, bool sort)
         glEnableClientState(GL_COLOR_ARRAY);
     }
 
+    // 复用旧式纹理坐标属性通道送入速度和寿命。看 mblurVS 中 gl_MultiTexCoord0 的实际用途。
     if (mVelVbo) {
         glBindBuffer(GL_ARRAY_BUFFER, mVelVbo);
         glClientActiveTexture(GL_TEXTURE0);
@@ -131,6 +132,8 @@ void SmokeRenderer::drawPoints(int start, int count, bool sort)
         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
     }
 
+    // glDrawElements 从排序后的索引缓冲取编号。例如第 1 批的 start=1024，
+    // 最后一个参数是相对元素缓冲首地址的 4096 字节偏移，粒子记录本身仍在位置缓冲中。
     if (sort) {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER_ARB, mIndexBuffer);
         glDrawElements(GL_POINTS, count, GL_UNSIGNED_INT, (void *)(start * sizeof(unsigned int)));
@@ -171,6 +174,8 @@ void SmokeRenderer::drawPointSprites(GLSLProgram *prog, int start, int count, bo
 }
 
 // calculate vectors for half-angle slice rendering
+// 沿光照和观察方向共同决定的轴切片，便于在两个视角间交替绘制同一批粒子。
+// 方向夹角较大时翻转视向参与求和，并设置 m_invertedView 让后面的透明混合也改变方向。
 void SmokeRenderer::calcVectors()
 {
     // get model view matrix
@@ -243,6 +248,8 @@ void SmokeRenderer::drawSlice(int i)
 
     glColor4f(1.0, 1.0, 1.0, m_spriteAlpha);
 
+    // 预乘透明度的颜色已经带有自身权重。前向累积时新颜色只补目标尚透明的部分，
+    // 反向累积时则让源覆盖目标的一部分。切片顺序和混合因子必须配套。
     if (m_invertedView) {
         // front-to-back
         glBlendFunc(GL_ONE_MINUS_DST_ALPHA, GL_ONE);
@@ -288,6 +295,8 @@ void SmokeRenderer::drawSliceLightView(int i)
 }
 
 // draw particles as slices with shadowing
+// 切片是已排序索引中的连续区间。默认每批 1024 个，批号 2 对应排序表的 2048～3071 项。
+// 按数量分批不保证每批在空间中厚度相同。这里使用整数除法，换粒子数时还要留意余数。
 void SmokeRenderer::drawSlices()
 {
     m_batchSize = mNumParticles / m_numSlices;
@@ -314,6 +323,8 @@ void SmokeRenderer::drawSlices()
     if (m_numDisplayedSlices > m_numSlices)
         m_numDisplayedSlices = m_numSlices;
 
+    // 先从相机看本批，取之前各批累积的光照衰减。再从光源看本批，把新增遮挡写入光照缓冲。
+    // 这样下一批能看见前一批产生的阴影。可选的模糊也作用在光照缓冲上。
     for (int i = 0; i < m_numDisplayedSlices; i++) {
         // draw slice from camera view, sampling light buffer
         drawSlice(i);
@@ -386,6 +397,7 @@ void SmokeRenderer::render()
         drawPointSprites(m_particleProg, 0, mNumParticles, false);
         break;
 
+    // 体积模式先分批画到离屏缓冲，再把整张烟雾结果与场景合成。纯点显示路径省去这些工作。
     case VOLUMETRIC:
         drawSlices();
         compositeResult();

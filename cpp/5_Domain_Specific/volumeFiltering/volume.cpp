@@ -34,6 +34,8 @@
 
 #include "volume.h"
 
+// 原始卷从 h_data 初始化。两个工作卷允许写入，分配时带 cudaArraySurfaceLoadStore，
+// 随后才为它们建立 surface。读纹理和写表面是同一数组的不同访问接口。
 void Volume_init(Volume *vol, cudaExtent dataSize, void *h_data, int allowStore)
 {
     // create 3D array
@@ -45,6 +47,7 @@ void Volume_init(Volume *vol, cudaExtent dataSize, void *h_data, int allowStore)
     if (h_data) {
         // copy data to 3D array
         cudaMemcpy3DParms copyParams = {0};
+        // 主机行跨度按字节给出，默认 32 个字节。拷贝涉及 CUDA array 时 extent 的宽度按数组元素计。
         copyParams.srcPtr =
             make_cudaPitchedPtr(h_data, dataSize.width * sizeof(VolumeType), dataSize.width, dataSize.height);
         copyParams.dstArray = vol->content;
@@ -71,6 +74,8 @@ void Volume_init(Volume *vol, cudaExtent dataSize, void *h_data, int allowStore)
     cudaTextureDesc texDescr;
     memset(&texDescr, 0, sizeof(cudaTextureDesc));
 
+    // 这三个维度均使用归一化坐标并循环寻址，每跨过 1.0 都会绕回。readMode 则决定采样值怎样转成浮点。
+    // 对照两处 tex3D 调用，渲染器先把位置映射到 [0,1]，滤波器却直接传入整数体素坐标。
     texDescr.normalizedCoords = true;
     texDescr.filterMode       = cudaFilterModeLinear;
     texDescr.addressMode[0]   = cudaAddressModeWrap;

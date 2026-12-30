@@ -2319,6 +2319,37 @@ A 提交 Signal，提供本轮 fence，随后设置谓词并通知 B。B 通过�
 
 </details>
 
+## 第五章查代码时先看哪里
+
+这三题供回查 [22 个备查示例](knowledge.md#第五章按问题查源码)时选做，可以直接进入[第 1 讲](progress.md#第五章选读顺序)。所有下标从 0 开始。
+
+**像素地址**　宽 1024 的灰度图中，列 391、行 530 的像素在 [SobelShared 写出时](../cpp/5_Domain_Specific/SobelFilter/SobelFilter_kernels.cu#L195)落在第几个 `uchar4` 的哪个分量？换成[逐像素路径](../cpp/5_Domain_Specific/SobelFilter/SobelFilter_kernels.cu#L214)，由哪个线程处理？
+
+<details>
+<summary>把两条路径还原成字节下标</summary>
+
+行内 `391 / 4 = 97`，余数 3 选 `w`。块 (1,132) 的线程 (1,2) 在 `ib=17` 时写 `pSobel[80+17]`。逐像素路径是块 530 的线程 7 第二次迭代，列为 `7+384`。两者都写到下标 `530×1024+391=543111`。用[同一个邻域](../cpp/5_Domain_Specific/SobelFilter/SobelFilter_kernels.cu#L71)可算出灰度 72。
+
+</details>
+
+**跨度单位**　`fluidsGL` 的同一个分量缓冲，为什么[实数下标](../cpp/5_Domain_Specific/fluidsGL/fluidsGL_kernels.cu#L150)按 514 跨行，[频域下标](../cpp/5_Domain_Specific/fluidsGL/fluidsGL_kernels.cu#L191)只按 257 跨行？反变换后按哪个宽度归一化？
+
+<details>
+<summary>先算第 16 行的起始字节</summary>
+
+实数表用 `16×514×4=32896`，复数表用 `16×257×8=32896`，行首地址相同。第 3 列的实数下标为 8227，复数下标为 4115。空间样本和频点的物理含义不同。原图每行有 512 个有效格点，[逆变换恢复尺度](../cpp/5_Domain_Specific/fluidsGL/fluidsGL_kernels.cu#L252)按 512×512 计算。
+
+</details>
+
+**同步**　`simpleD3D11` 的 [CUDA 等待](../cpp/5_Domain_Specific/simpleD3D11/sinewave_cuda.cu#L140)和 [D3D11 等待](../cpp/5_Domain_Specific/simpleD3D11/simpleD3D11.cpp#L569)都用了 `key++`。第一帧结束后，下次传给 CUDA 的键是什么？CPU 上的变量已经加一，顶点就写完了吗？
+
+<details>
+<summary>跟着两边真正发布的键走</summary>
+
+从 0 开始，CUDA 等 0，在同一流中写顶点后[发布 1](../cpp/5_Domain_Specific/simpleD3D11/sinewave_cuda.cu#L148)。D3D11 等 1，读顶点绘制后[发布 2](../cpp/5_Domain_Specific/simpleD3D11/simpleD3D11.cpp#L575)。下一次 CUDA 等 2，避免过早覆盖上一帧。CPU 自增只准备参数，资源交接取决于对应的等待和释放。
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

@@ -135,6 +135,8 @@ GLuint                       displayTex = 0;
 GLuint                       bufferTex  = 0;
 GLuint                       fprog; // fragment program (shader)
 
+// 这里的 scale 控制从屏幕坐标反查输入图的步幅。初值 0.125 表示输出向右走 8 像素，
+// 采样位置才向右走 1 个纹素。放大边缘时切换滤波模式容易看出平滑与锐利的区别。
 float tx = -27.75f, ty = -189.0f; // image translation
 float scale = 0.125f;             // image scale
 float cx, cy;                     // image centre
@@ -208,6 +210,8 @@ void plotCurve(float (*func)(float))
 }
 
 // display results using OpenGL (called by GLUT)
+// 本帧先把映射的像素缓冲交给 CUDA，render 按模式写 RGBA。解除映射后 GL 再取结果绘制。
+// 看缩放先跟 (x,y) 到 (u,v)，看画质再跟 filter_mode 到 .cuh 中不同的权重函数。
 void display()
 {
     sdkStartTimer(&timer);
@@ -704,6 +708,7 @@ void loadImageData(int argc, char **argv)
     cy = imageHeight * 0.5f;
 
     // initialize texture
+    // initTexture 把灰度数据复制到 CUDA array 并在函数内释放主机副本，之后使用两个纹理句柄。
     initTexture(imageWidth, imageHeight, h_data);
 }
 

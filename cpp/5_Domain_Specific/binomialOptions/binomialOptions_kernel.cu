@@ -48,6 +48,7 @@ typedef struct
     real puByDf;
     real pdByDf;
 } __TOptionData;
+// 每个块通过 blockIdx.x 读取一组参数。整块共用相同的输入，写出的根节点各占一个全局数组元素。
 static __constant__ __TOptionData d_OptionData[MAX_OPTIONS];
 static __device__ real            d_CallValue[MAX_OPTIONS];
 
@@ -71,12 +72,14 @@ __device__ inline double expiryCallValue(double S, double X, double vDt, int i)
 ////////////////////////////////////////////////////////////////////////////////
 // GPU kernel
 ////////////////////////////////////////////////////////////////////////////////
+// 深度 2048 的树在末层有 2049 个节点。128 个线程各处理连续 16 个节点，末尾还多 1 个边界值。
 #define THREADBLOCK_SIZE 128
 #define ELEMS_PER_THREAD (NUM_STEPS / THREADBLOCK_SIZE)
 #if NUM_STEPS % THREADBLOCK_SIZE
 #error Bad constants
 #endif
 
+// 一个块从整棵树的末层向根回推。先看 binomialOptions_gold.cpp 的双循环，再对照局部数组和共享的边界表。
 __global__ void binomialOptionsKernel()
 {
     // Handle to thread block group
@@ -90,11 +93,14 @@ __global__ void binomialOptionsKernel()
     const real puByDf = d_OptionData[blockIdx.x].puByDf;
     const real pdByDf = d_OptionData[blockIdx.x].pdByDf;
 
+    // 以线程 3 为例，call[0..15] 对应末层编号 48～63。算编号 63 的父节点还要读 64，
+    // 所以每线程多留 call[16]，稍后由线程 4 提供它的第一个值。
     real call[ELEMS_PER_THREAD + 1];
 #pragma unroll
     for (int i = 0; i < ELEMS_PER_THREAD; ++i)
         call[i] = expiryCallValue(S, X, vDt, tid * ELEMS_PER_THREAD + i);
 
+    // 线程 127 没有右邻线程，末层最右边的编号 2048 由线程 0 另外算好放到共享槽 128。
     if (tid == 0)
         call_exchange[THREADBLOCK_SIZE] = expiryCallValue(S, X, vDt, NUM_STEPS);
 
@@ -102,11 +108,15 @@ __global__ void binomialOptionsKernel()
 
 #pragma unroll 16
     for (int i = NUM_STEPS; i > 0; --i) {
+        // 每一层先发布本段第一个值。第一个屏障等所有线程写好，取右邻段首后再等大家读完，
+        // 防止较快的线程把下一层的第一个值提前覆盖进来。越靠近根有效节点越少，所有线程仍参与交换。
         call_exchange[tid] = call[0];
         cg::sync(cta);
         call[ELEMS_PER_THREAD] = call_exchange[tid + 1];
         cg::sync(cta);
 
+        // 内层按 j 递增，覆盖 call[j] 后下次只读更右边的旧值。每次把两个子节点合成一个父节点。
+        // final_it 让远离根的线程逐步停止局部运算，循环里两个同步点都位于这个分支之外。
         if (i > final_it) {
 #pragma unroll
             for (int j = 0; j < ELEMS_PER_THREAD; ++j)
@@ -114,6 +124,7 @@ __global__ void binomialOptionsKernel()
         }
     }
 
+    // 全部层次回推完成，整块只需写一个根。比如块 7 的线程 0 把结果交到 d_CallValue[7]。
     if (tid == 0) {
         d_CallValue[blockIdx.x] = call[0];
     }
@@ -131,6 +142,7 @@ extern "C" void binomialOptionsGPU(real *callValue, TOptionData *optionData, int
         const real R = optionData[i].R;
         const real V = optionData[i].V;
 
+        // 把每组输入的时间步长和上下行权重提前算好。内层每个节点只需要两次乘法和一次加法。
         const real dt  = T / (real)NUM_STEPS;
         const real vDt = V * sqrt(dt);
         const real rDt = R * dt;
@@ -152,6 +164,7 @@ extern "C" void binomialOptionsGPU(real *callValue, TOptionData *optionData, int
         h_OptionData[i].pdByDf = (real)pdByDf;
     }
 
+    // 输入和输出都用设备符号，参数已在符号和块号中给出，所以内核形参表为空。
     checkCudaErrors(cudaMemcpyToSymbol(d_OptionData, h_OptionData, optN * sizeof(__TOptionData)));
     binomialOptionsKernel<<<optN, THREADBLOCK_SIZE>>>();
     getLastCudaError("binomialOptionsKernel() execution failed.\n");

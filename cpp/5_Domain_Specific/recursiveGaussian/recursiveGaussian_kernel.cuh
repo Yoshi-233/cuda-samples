@@ -46,6 +46,8 @@ namespace cg = cooperative_groups;
 #define CLAMP_TO_EDGE 1
 
 // Transpose kernel (see transpose CUDA Sample for details)
+// 块内先按行装入 16×16 个像素，等所有线程写完，交换局部行列读出，并交换全局块坐标。
+// 共享数组第二维为 17，额外一列改变相邻行起点所在的 bank，不会给输出图增加像素。
 __global__ void d_transpose(uint *odata, uint *idata, int width, int height)
 {
     // Handle to thread block group
@@ -110,6 +112,8 @@ __device__ float4 rgbaIntToFloat(uint c)
   a  - blur parameter
 */
 
+// 简化版便于理解。若当前值 xc=0.8、前一次输出 yp=0.2、a=0.75，当前输出为 0.35。
+// 下一行拿这个 0.35 继续。列内有先后依赖，但不同列可以并行。
 __global__ void d_simpleRecursive_rgba(uint *id, uint *od, int w, int h, float a)
 {
     unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;
@@ -161,6 +165,8 @@ __global__ void d_simpleRecursive_rgba(uint *id, uint *od, int w, int h, float a
   a0-a3, b1, b2, coefp, coefn - filter parameters
 */
 
+// 默认路径每线程只固定一个 x。例如 w=4、h=3、x=2，正向读下标 2、6、10，再反向读 10、6、2。
+// 同一步相邻线程读相邻列，单个线程跨行前进 w 个 uint。
 __global__ void d_recursiveGaussian_rgba(uint *id,
                                          uint *od,
                                          int   w,
@@ -186,6 +192,7 @@ __global__ void d_recursiveGaussian_rgba(uint *id,
     float4 xp = make_float4(0.0f); // previous input
     float4 yp = make_float4(0.0f); // previous output
     float4 yb = make_float4(0.0f); // previous output by 2
+// 用首像素和正向边界系数初始化历史。若一律从黑色开始，常量图像的边缘也会出现启动过渡。
 #if CLAMP_TO_EDGE
     xp = rgbaIntToFloat(*id);
     yb = coefp * xp;
@@ -194,6 +201,8 @@ __global__ void d_recursiveGaussian_rgba(uint *id,
 
     for (int y = 0; y < h; y++) {
         float4 xc = rgbaIntToFloat(*id);
+        // xp 是上一行输入，yp、yb 是前两次浮点输出。先计算再移动历史，避免过早覆盖需要的状态。
+        // 写到 od 的是打包后的 8 位通道，传给下一行的 yc 仍保留为 float4。
         float4 yc = a0 * xc + a1 * xp - b1 * yp - b2 * yb;
         *od       = rgbaFloatToInt(yc);
         id += w;
@@ -204,6 +213,7 @@ __global__ void d_recursiveGaussian_rgba(uint *id,
     }
 
     // reset pointers to point to last element in column
+    // 正向循环最后一次已把两个指针移过末行，先减 w 退回最后一个有效位置。
     id -= w;
     od -= w;
 
@@ -219,6 +229,8 @@ __global__ void d_recursiveGaussian_rgba(uint *id,
     ya      = yn;
 #endif
 
+    // 从底部向上重新建立历史。在相同地址取回正向结果，与反向贡献相加，再打包写回。
+    // 两遍都由同一个线程按顺序执行，本列内无需让其他线程停下来等待。
     for (int y = h - 1; y >= 0; y--) {
         float4 xc = rgbaIntToFloat(*id);
         float4 yc = a2 * xn + a3 * xa - b1 * yn - b2 * ya;

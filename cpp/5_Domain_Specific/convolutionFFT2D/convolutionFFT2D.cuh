@@ -41,6 +41,8 @@
 ////////////////////////////////////////////////////////////////////////////////
 /// Position convolution kernel center at (0, 0) in the image
 ////////////////////////////////////////////////////////////////////////////////
+// 每线程搬一个核系数。原核 [3][4] 移到 [0][0]，[3][3] 的相对列为 -1，
+// 按 2048 回绕后去 [0][2047]。这样循环卷积的位移零点就对准给定锚点。
 __global__ void padKernel_kernel(float *d_Dst,
                                  float *d_Src,
                                  int    fftH,
@@ -96,6 +98,8 @@ __global__ void padDataClampToBorder_kernel(float *d_Dst,
 {
     const int y       = blockDim.y * blockIdx.y + threadIdx.y;
     const int x       = blockDim.x * blockIdx.x + threadIdx.x;
+    // 以 x 为例，0～1999 直接读原列，2000～2003 复制末列，2004～2047 复制首列。
+    // 卷积访问负列时会回绕到数组尾部，例如 -1 对应 2047，恰好读到需要的第 0 列。
     const int borderH = dataH + kernelY;
     const int borderW = dataW + kernelX;
 
@@ -134,12 +138,14 @@ __global__ void padDataClampToBorder_kernel(float *d_Dst,
 // Modulate Fourier image of padded data by Fourier image of padded kernel
 // and normalize by FFT size
 ////////////////////////////////////////////////////////////////////////////////
+// a.x、a.y 分别为实部、虚部。先算临时值再覆盖 a，保证两项都使用乘法前的实部和虚部。
 inline __device__ void mulAndScale(fComplex &a, const fComplex &b, const float &c)
 {
     fComplex t = {c * (a.x * b.x - a.y * b.y), c * (a.y * b.x + a.x * b.y)};
     a          = t;
 }
 
+// 一个线程处理一个频谱槽位。例如首块线程 7 取两个频谱的第 7 项，乘完只更新目标频谱第 7 项。
 __global__ void modulateAndNormalize_kernel(fComplex *d_Dst, fComplex *d_Src, int dataSize, float c)
 {
     const int i = blockDim.x * blockIdx.x + threadIdx.x;
@@ -177,6 +183,7 @@ __global__ void modulateAndNormalize_kernel(fComplex *d_Dst, fComplex *d_Src, in
 #define SET_FCOMPLEX_BASE_B
 #endif
 
+// post 是正向 C2C 之后的拆分，pre 是逆向 C2C 之前的重组。twiddle 提供这一列的旋转因子。
 inline __device__ void spPostprocessC2C(fComplex &D1, fComplex &D2, const fComplex &twiddle)
 {
     float A1 = 0.5f * (D1.x + D2.x);
@@ -270,6 +277,7 @@ __global__ void spPostprocess2D_kernel(fComplex *d_Dst,
 
     // Process x = [0 .. DX / 2 - 1] U [DX / 2 + 1 .. DX]
     {
+        // 一对位置取 (y,x) 和按两个维度回绕的 (-y,-x)。写回时行跨度含 padding，不能沿用读取的 DX。
         const uint loadPos1  = srcOffset + y * DX + x;
         const uint loadPos2  = srcOffset + mod(y, DY) * DX + mod(x, DX);
         const uint storePos1 = dstOffset + y * (DX + padding) + x;
@@ -414,6 +422,8 @@ __global__ void spProcess2D_kernel(fComplex *d_Dst,
 
     // Process y = [0 .. DY / 2 - 1] U [DY - (DY / 2) + 1 .. DY - 1]
     {
+        // 融合版让同一线程持有图像和卷积核的两对频点。对照下面连续的五次调用，
+        // 中间结果直接传给下一个运算，直到重新打包才写回显存。
         const uint pos1 = offset + y * DX + x;
         const uint pos2 = offset + mod(y, DY) * DX + mod(x, DX);
 
@@ -433,6 +443,7 @@ __global__ void spProcess2D_kernel(fComplex *d_Dst,
         d_Dst[pos2] = D2;
     }
 
+    // y=0 的线程还要处理纵向中点行，避免按对称性只遍历半个平面时漏掉这一行。
     if (y == 0) {
         const uint pos1 = offset + (DY / 2) * DX + x;
         const uint pos2 = offset + (DY / 2) * DX + mod(x, DX);

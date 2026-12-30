@@ -15,6 +15,7 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# .cu 同时包含主程序和设备侧头文件 BlackScholes_kernel.cuh，BlackScholes_gold.cpp 提供独立的 CPU 标量对照。
 add_executable(BlackScholes BlackScholes.cu BlackScholes_gold.cpp)
 
 target_compile_options(BlackScholes PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)

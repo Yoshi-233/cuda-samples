@@ -90,6 +90,7 @@ const char *sOriginal[] = {"teapot512_10.ppm", "teapot512_14.ppm", "teapot512_18
 const char *sReference[] = {"ref_10.ppm", "ref_14.ppm", "ref_18.ppm", "ref_22.ppm", NULL};
 
 const char *image_filename = "teapot512.ppm";
+// 从默认 teapot512.ppm 和零阶平滑开始。sigma=10 调整递推系数，nthreads=64 表示一个块管 64 列。
 float       sigma          = 10.0f;
 int         order          = 0;
 int         nthreads       = 64; // number of threads per block
@@ -160,6 +161,7 @@ void display()
     checkCudaErrors(cudaGraphicsMapResources(1, &cuda_vbo_resource, 0));
     size_t num_bytes;
     checkCudaErrors(cudaGraphicsResourceGetMappedPointer((void **)&d_result, &num_bytes, cuda_vbo_resource));
+    // d_img 保存原图，d_temp 暂存每次列滤波的结果，d_result 在两次转置后交给 GL 显示。
     gaussianFilterRGBA(d_img, d_result, d_temp, width, height, sigma, order, nthreads);
 
     // unmap buffer object

@@ -183,6 +183,8 @@ GLuint GLSLProgram::checkCompileStatus(GLuint shader, GLint *status)
     return 1;
 }
 
+// SmokeShaders.cpp 提供字符串。主机分别编译顶点、片段和可选几何阶段，最后把它们链接成 GL 程序。
+// 排查黑屏时可先区分单个阶段编译失败和程序链接失败，CUDA 的粒子更新走另一条路径。
 GLuint GLSLProgram::compileProgram(const char *vsource,
                                    const char *gsource,
                                    const char *fsource,

@@ -81,11 +81,13 @@ void ParticleSystem::_initialize(int numParticles, bool bUseGL)
 {
     assert(!m_bInitialized);
 
+    // 这里建立的是 64³ 的扰动向量场。烟雾本身由粒子表示，每个粒子通过当前位置来查询扰动。
     createNoiseTexture(64, 64, 64);
 
     m_numParticles = numParticles;
 
     // allocate GPU arrays
+    // 位置和速度都保留新旧两份。排序用的键只供计算，索引要交给 GL 的元素缓冲，使用单份即可。
     m_pos.alloc(m_numParticles, m_bUseVBO, true); // create as VBO
     m_vel.alloc(m_numParticles, m_bUseVBO, true);
 
@@ -102,6 +104,7 @@ void ParticleSystem::_initialize(int numParticles, bool bUseGL)
 void ParticleSystem::_free() { assert(m_bInitialized); }
 
 // step the simulation
+// 每帧更新常量参数，映射位置和速度缓冲，再把本轮读写指针一起交给 Thrust。
 void ParticleSystem::step(float deltaTime)
 {
     assert(m_bInitialized);
@@ -123,6 +126,7 @@ void ParticleSystem::step(float deltaTime)
     m_pos.unmap();
     m_vel.unmap();
 
+    // 完成写入并解除映射后交换数组编号。下一轮从新状态读，旧数组可作为下一次的写入目标。
     m_pos.swap();
     m_vel.swap();
 
@@ -140,6 +144,8 @@ void ParticleSystem::depthSort()
     m_indices.map();
 
     // calculate depth
+    // 按当前位置为每个粒子生成键，并重建索引 0、1、2……。接着只按键重排索引，
+    // 位置和速度保持以原始粒子编号配对。画面顺序改变不会打乱下一次模拟。
     calcDepth(m_pos.getDevicePtr(), m_sortKeys.getDevicePtr(), m_indices.getDevicePtr(), m_sortVector, m_numParticles);
 
     // radix sort
@@ -356,6 +362,7 @@ void ParticleSystem::sphereEmitter(uint &index,
             dir.y     = fabs(dir.y);
             vec3f v   = vel + dir * spread;
 
+            // 一个 float4 存 xyz 与年龄，另一个存速度与寿命。发射时年龄清零，寿命可以带随机变化。
             posPtr[index] = make_float4(p.x, p.y, p.z, age);
             velPtr[index] = make_float4(v.x, v.y, v.z, lt);
 

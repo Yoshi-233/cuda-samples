@@ -41,6 +41,8 @@
 
 // This function sets the DS number A equal to the double precision floating
 // point number B.
+// 把一个 double 拆成两个 float。a0 先取最接近的单精度数，a1 保存转回去以后还剩的差。
+// 例如 1 + 2⁻³⁰，主项舍入为 1，低项仍能保留 2⁻³⁰。
 inline void dsdeq(float &a0, float &a1, double b)
 {
     a0 = (float)b;
@@ -56,6 +58,8 @@ __device__ inline void dsfeq(float &a0, float &a1, float b)
 } // dsfeq
 
 // This function computes c = a + b.
+// 读 DS 路径时把 (a0,a1) 看作同一个数的高低部分。t1 做普通加法，t2 尝试收回舍入误差，
+// 再将两部分重新分配给 c0、c1。这里两项共同表示一个标量，不像 half2 那样分两路运算。
 __device__ inline void dsadd(float &c0, float &c1, const float a0, const float a1, const float b0, const float b1)
 {
     // Compute dsa + dsb using Knuth's trick.
@@ -153,6 +157,8 @@ __device__ inline void dsmul(float &c0, float &c1, const float a0, const float a
 // The core Mandelbrot CUDA GPU calculation function
 #if 1
 // Unrolled version
+// 把复数 z 写成 (x,y)，每轮计算 z²+c。Mandelbrot 固定初值 0，像素决定 c。
+// Julia 固定 c，像素决定初值。模板参数 T 决定普通单精度或双精度。
 template <class T>
 __device__ inline int
 CalcMandelbrot(const T xPos, const T yPos, const T xJParam, const T yJParam, const int crunch, const bool isJulia)
@@ -179,11 +185,14 @@ CalcMandelbrot(const T xPos, const T yPos, const T xJParam, const T yJParam, con
         xx = 0;
     }
 
+    // 例取 Mandelbrot 的 c=(1.5,0)，crunch=512。检查时的 x 依次为 0、1.5、3.75。
+    // 第三次检查发现平方和超过 4，返回 512-3=509。调用方再换成用于着色的 3。
     do {
         // Iteration 1
         if (xx + yy > T(4.0))
             return i - 1;
 
+        // 先用旧 x、y 算新 y。求新 x 时仍用上一轮缓存的 xx、yy，之后才更新两个平方。
         y  = x * y * T(2.0) + yC;
         x  = xx - yy + xC;
         yy = y * y;
@@ -352,6 +361,8 @@ CalcMandelbrot(const T xPos, const T yPos, const T xJParam, const T yJParam, con
         xx = x * x;
 
         // Iteration 20
+        // 上面按 20 次检查展开，用 i 减去整组预算。靠近边界的线程可能迭代很久，
+        // 而同一 warp 中其他像素早已返回，整块像素的计算成本不均匀。
         i -= 20;
 
         if ((i <= 0) || (xx + yy > T(4.0)))
@@ -404,6 +415,8 @@ CalcMandelbrot(const T xPos, const T yPos, const T xJParam, const T yJParam, con
 #endif
 
 // The core Mandelbrot calculation function in double-single precision
+// DS 版本把每个标量拆成高低项。对照普通版本时还要注意循环比较，
+// 这里平方和等于 4 就结束，前面的展开版本用大于 4 判断逃逸。
 __device__ inline int CalcMandelbrotDS(const float xPos0,
                                        const float xPos1,
                                        const float yPos0,
@@ -470,6 +483,7 @@ __device__ inline int CalcMandelbrotDS(const float xPos0,
 } // CalcMandelbrotDS
 
 // Determine if two pixel colors are within tolerance
+// 只要 RGB 任一通道相差超过 10 就标记为需要细化。这个判断发生在颜色域，和逃逸半径是两回事。
 __device__ inline int CheckColors(const uchar4 &color0, const uchar4 &color1)
 {
     int x = color1.x - color0.x;

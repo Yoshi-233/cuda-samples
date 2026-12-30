@@ -31,6 +31,7 @@ find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # 窗口和文件校验共用一个目标，前者的 OpenGL 与 GLUT 依赖也会影响无窗口模式能否生成程序。
         add_executable(SobelFilter SobelFilter.cpp SobelFilter_kernels.cu)
         target_compile_options(SobelFilter PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(SobelFilter PRIVATE cxx_std_17 cuda_std_17)

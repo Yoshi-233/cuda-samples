@@ -50,6 +50,8 @@
 ////////////////////////////////////////////////////////////////////////////////
 // Helper functions
 ////////////////////////////////////////////////////////////////////////////////
+// 先为线性卷积留足空间，再挑实现支持的变换尺寸。这里 2006、2005 先对齐到 2016，
+// 再走 512 对齐分支得 2048。仅看函数名容易误以为所有输入都一定得到 2 的幂。
 int snapTransformSize(int dataSize)
 {
     int          hiBit;
@@ -80,6 +82,7 @@ int snapTransformSize(int dataSize)
 
 float getRand(void) { return (float)(rand() % 16); }
 
+// 建议先读 test0 的三步，再用 test1、test2 理解优化对象。三条路径最后都和同一个空间域卷积核对。
 bool test0(void)
 {
     float *h_Data, *h_Kernel, *h_ResultCPU, *h_ResultGPU;
@@ -95,6 +98,8 @@ bool test0(void)
     sdkCreateTimer(&hTimer);
 
     printf("Testing built-in R2C / C2R FFT-based convolution\n");
+    // 数据高宽都是 2000，核有 7 行 6 列，锚点为第 3 行第 4 列，均从 0 开始。
+    // 锚点由调用者显式给出。拿偶数宽的核做卷积时，猜错一列就会使整幅结果平移。
     const int kernelH = 7;
     const int kernelW = 6;
     const int kernelY = 3;
@@ -138,6 +143,8 @@ bool test0(void)
     printf("...uploading to GPU and padding convolution kernel and input data\n");
     checkCudaErrors(cudaMemcpy(d_Kernel, h_Kernel, kernelH * kernelW * sizeof(float), cudaMemcpyHostToDevice));
     checkCudaErrors(cudaMemcpy(d_Data, h_Data, dataH * dataW * sizeof(float), cudaMemcpyHostToDevice));
+    // 核的空白处填 0，42 个系数按相对锚点的位置分散到变换平面的四角。
+    // 输入图则按边缘复制规则扩展。两个数组虽都先清零，最终边界内容各不相同。
     checkCudaErrors(cudaMemset(d_PaddedKernel, 0, fftH * fftW * sizeof(float)));
     checkCudaErrors(cudaMemset(d_PaddedData, 0, fftH * fftW * sizeof(float)));
 
@@ -148,12 +155,15 @@ bool test0(void)
     // Not including kernel transformation into time measurement,
     // since convolution kernel is not changed very frequently
     printf("...transforming convolution kernel\n");
+    // 固定卷积核可以复用频谱。计时器在这个 R2C 和一次设备同步之后才启动。
     checkCudaErrors(cufftExecR2C(fftPlanFwd, (cufftReal *)d_PaddedKernel, (cufftComplex *)d_KernelSpectrum));
 
     printf("...running GPU FFT convolution: ");
     checkCudaErrors(cudaDeviceSynchronize());
     sdkResetTimer(&hTimer);
     sdkStartTimer(&hTimer);
+    // 计时段内先对图像做实数到复数变换，再逐频点乘卷积核频谱并缩放，最后 C2R 回到实数图像。
+    // 乘积覆盖 d_DataSpectrum，所以继续处理另一帧时仍能使用原 d_KernelSpectrum。
     checkCudaErrors(cufftExecR2C(fftPlanFwd, (cufftReal *)d_PaddedData, (cufftComplex *)d_DataSpectrum));
     modulateAndNormalize(d_DataSpectrum, d_KernelSpectrum, fftH, fftW, 1);
     checkCudaErrors(cufftExecC2R(fftPlanInv, (cufftComplex *)d_DataSpectrum, (cufftReal *)d_PaddedData));
@@ -174,11 +184,14 @@ bool test0(void)
     double sum_ref2      = 0;
     double max_delta_ref = 0;
 
+    // 只核对原图大小的区域。第 1 行第 2 列在 CPU 结果下标 2002，在补边后的 GPU 结果下标 2050。
     for (int y = 0; y < dataH; y++)
         for (int x = 0; x < dataW; x++) {
             double rCPU  = (double)h_ResultCPU[y * dataW + x];
             double rGPU  = (double)h_ResultGPU[y * fftW + x];
             double delta = (rCPU - rGPU) * (rCPU - rGPU);
+            // 注意此处 ref 写了两次 rCPU 的平方。复算打印的相对误差时要照代码取分母，
+            // 与只累计一次参考平方和的常用写法相差一个常数因子。
             double ref   = rCPU * rCPU + rCPU * rCPU;
 
             if ((delta / ref) > max_delta_ref) {
@@ -215,6 +228,8 @@ bool test0(void)
     return bRetVal;
 }
 
+// 第二条路径把同一行相邻两个实数打包成一个复数，执行宽 1024 的 C2C。
+// 后处理拆出实信号频谱，逐点相乘后再预处理成逆变换需要的布局。fftPadding=16 指频谱行尾空间。
 bool test1(void)
 {
     float *h_Data, *h_Kernel, *h_ResultCPU, *h_ResultGPU;
@@ -295,6 +310,7 @@ bool test1(void)
     sdkResetTimer(&hTimer);
     sdkStartTimer(&hTimer);
 
+    // 对照 test0 看这三步如何包住乘法。Spectrum0 指打包的频谱，Spectrum 用带额外行尾空间的布局。
     checkCudaErrors(cufftExecC2C(fftPlan, (cufftComplex *)d_PaddedData, (cufftComplex *)d_DataSpectrum0, FFT_DIR));
 
     spPostprocess2D(d_DataSpectrum, d_DataSpectrum0, fftH, fftW / 2, fftPadding, FFT_DIR);
@@ -360,6 +376,7 @@ bool test1(void)
     return bRetVal;
 }
 
+// 第三条路径仍做 C2C。变化在两次变换之间，spProcess2D 在同一个核里完成拆分、乘法和重组。
 bool test2(void)
 {
     float *h_Data, *h_Kernel, *h_ResultCPU, *h_ResultGPU;
@@ -437,6 +454,7 @@ bool test2(void)
     sdkStartTimer(&hTimer);
 
     checkCudaErrors(cufftExecC2C(fftPlan, (cufftComplex *)d_PaddedData, (cufftComplex *)d_DataSpectrum0, FFT_DIR));
+    // 两个 d_DataSpectrum0 实参相同，说明该核原地更新。一个线程先取齐一对相关频点，再写回二者。
     spProcess2D(d_DataSpectrum0, d_DataSpectrum0, d_KernelSpectrum0, fftH, fftW / 2, FFT_DIR);
     checkCudaErrors(cufftExecC2C(fftPlan, (cufftComplex *)d_DataSpectrum0, (cufftComplex *)d_PaddedData, -FFT_DIR));
 

@@ -33,6 +33,8 @@
 ////////////////////////////////////////////////////////////////////////////////
 typedef long long int INT64;
 
+// 方向表按 3 个维度、每维 31 位组织。相同位号在不同维度查到的值可以不同。
+// INT_SCALE 用于把按位异或后的整数转换为浮点数，输出点数由主程序的 N 决定。
 #define QRNG_DIMENSIONS 3
 #define QRNG_RESOLUTION 31
 #define INT_SCALE       (1.0f / (float)0x80000001U)

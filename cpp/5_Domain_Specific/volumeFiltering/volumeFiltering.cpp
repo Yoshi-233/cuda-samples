@@ -133,6 +133,7 @@ void computeFPS()
 //////////////////////////////////////////////////////////////////////////
 // 3D FILTER
 
+// 三层各有 3×3 个邻居，偏移按 z、y、x 排序，x 变化最快。下标 13 是 (0,0,0)，14 是右邻居。
 static float filteroffsets[3 * 3 * 3][3] = {
     {-1, -1, -1}, {0, -1, -1}, {1, -1, -1}, {-1, 0, -1}, {0, 0, -1}, {1, 0, -1}, {-1, 1, -1}, {0, 1, -1}, {1, 1, -1},
 
@@ -164,6 +165,7 @@ static float filterpassthru[3 * 3 * 3] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 
+// 模糊系数和为 28，锐化系数和为 3，分别归一化。恒定输入在权重和为 1、偏置为 0 时应保持恒定。
 void FilterKernel_init()
 {
     float sumblur    = 0.0f;
@@ -184,6 +186,7 @@ void FilterKernel_init()
     }
 }
 
+// 正数控制模糊，负数控制锐化，0 只取中心。例如 0.5 时中心权重为 0.5×4/28+0.5=4/7。
 void FilterKernel_update(float blurfactor)
 {
     if (blurfactor > 0.0f) {
@@ -208,6 +211,8 @@ void filter()
 
     FilterKernel_update(filterFactor);
 
+    // 默认执行两轮，原始卷 → volumeFilter0 → volumeFilter1。返回值指向最后写入的卷。
+    // 注意当前函数只把指针存进局部变量 volumeRender，离开函数就没有再使用它。
     Volume *volumeRender = VolumeFilter_runFilter(
         &volumeOriginal, &volumeFilter0, &volumeFilter1, filterIterations, 3 * 3 * 3, filterWeights, filterBias);
 }
@@ -233,6 +238,8 @@ void render()
     checkCudaErrors(cudaMemset(d_output, 0, width * height * 4));
 
     // call CUDA kernel, writing results to PBO
+    // 这里实际传入的是 volumeOriginal.volumeTex。追踪窗口里显示了哪份数据要看最后一个实参，
+    // 仅凭前面调用过 filter() 无法判断显示使用了滤波结果。
     VolumeRender_render(gridSize,
                         blockSize,
                         d_output,
@@ -593,6 +600,7 @@ void initData(int argc, char **argv)
     void  *h_volume = loadRawFile(path, size);
 
     FilterKernel_init();
+    // 原始卷从 Bucky.raw 装载，默认 32×32×32 个单字节体素。两个中间卷只分配空间，内容由核函数产生。
     Volume_init(&volumeOriginal, volumeSize, h_volume, 0);
     free(h_volume);
     Volume_init(&volumeFilter0, volumeSize, NULL, 1);
@@ -649,6 +657,7 @@ void runSingleTest(const char *ref_file, const char *exec_path)
         filterFactor = (float(i) * scale) - 1.0f;
         filterFactor = -filterFactor;
         filter();
+        // 自动测试路径也把原始卷纹理传给渲染器。即使最后的 PPM 比对通过，也不能单独证明滤波数据正确。
         VolumeRender_render(gridSize,
                             blockSize,
                             d_output,

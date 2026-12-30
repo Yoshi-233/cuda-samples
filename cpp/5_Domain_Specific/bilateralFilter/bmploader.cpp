@@ -112,6 +112,7 @@ extern "C" void LoadBMPFile(uchar4 **dst, unsigned int *width, unsigned int *hei
 
     fseek(fd, hdr.offset - sizeof(hdr) - sizeof(infoHdr), SEEK_CUR);
 
+    // 文件为 24 位 BGR，依次写到 z、y、x，补一个值为 0 的 w。下游按 uchar4 读取时 x 就是红色。
     for (y = 0; y < infoHdr.height; y++) {
         for (x = 0; x < infoHdr.width; x++) {
             (*dst)[(y * infoHdr.width + x)].w = 0;
@@ -120,6 +121,7 @@ extern "C" void LoadBMPFile(uchar4 **dst, unsigned int *width, unsigned int *hei
             (*dst)[(y * infoHdr.width + x)].x = fgetc(fd);
         }
 
+        // 跳过 BMP 文件每行末尾为 4 字节对齐而多出的字节。它们不属于下一行像素，也与 CUDA pitch 无关。
         for (x = 0; x < (4 - (3 * infoHdr.width) % 4) % 4; x++) {
             fgetc(fd);
         }

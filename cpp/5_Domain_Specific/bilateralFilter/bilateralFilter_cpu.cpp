@@ -105,6 +105,8 @@ float4 add4(float4 a, float4 b)
     return ans;
 }
 
+// 对照 GPU 的 d_bilateral_filter。CPU 先把整图解包为 float4，再对每个中心访问邻居。
+// 下面分别限制两个坐标的范围。靠边的像素会因多个越界位置被夹到同一点而参与多次。
 void bilateralFilterGold(unsigned int *pSrc, unsigned int *pDest, float e_d, int w, int h, int r)
 {
     float4 *hImage = new float4[w * h];
@@ -145,6 +147,7 @@ void bilateralFilterGold(unsigned int *pSrc, unsigned int *pDest, float e_d, int
                         neighborX = w - 1;
                     }
 
+                    // domainDist 只跟几何位置有关，colorDist 比较当前邻居和中心。分母也要累加两者的乘积。
                     colorDist = heuclideanLen(hImage[neighborY * w + neighborX], hImage[y * w + x], e_d);
                     factor    = domainDist * colorDist;
                     sum += factor;

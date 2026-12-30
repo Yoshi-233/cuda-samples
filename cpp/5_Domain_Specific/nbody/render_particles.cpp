@@ -140,6 +140,8 @@ void ParticleRenderer::_drawPoints(bool color)
     else {
         glEnableClientState(GL_VERTEX_ARRAY);
 
+        // 虽然变量名是 m_pbo，此处实际绑定到 GL_ARRAY_BUFFER，按四分量顶点读取。
+        // glDrawArrays 的计数是粒子数，每颗粒子生成一个点，只有精度开关决定读 float 还是 double。
         glBindBuffer(GL_ARRAY_BUFFER, m_pbo);
 
         if (m_bFp64Positions)

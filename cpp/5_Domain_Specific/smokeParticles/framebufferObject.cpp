@@ -88,6 +88,8 @@ void FramebufferObject::Bind() { glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, m_fboI
 
 void FramebufferObject::Disable() { glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0); }
 
+// FBO 负责指定绘制目标，纹理保存实际内容。SmokeRenderer 在绘制各层时切换附件，
+// 让上一轮光照结果能在后续步骤里作为纹理读取。
 void FramebufferObject::AttachTexture(GLenum texTarget, GLuint texId, GLenum attachment, int mipLevel, int zSlice)
 {
     _GuardedBind();

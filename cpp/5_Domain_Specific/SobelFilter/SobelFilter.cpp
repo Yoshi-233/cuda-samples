@@ -125,6 +125,8 @@ void computeFPS()
 }
 
 // This is the normal display path
+// 窗口路径把输出写进 OpenGL 的像素缓冲 PBO。输入是 setupTexture 建的 CUDA 纹理，
+// 后面 texid 是显示结果的 GL 纹理。同一帧里这两张纹理各有用途。
 void display(void)
 {
     sdkStartTimer(&timer);
@@ -133,6 +135,7 @@ void display(void)
     Pixel *data = NULL;
 
     // map PBO to get CUDA device pointer
+    // 映射后取得本次可用的设备指针，sobelFilter 写完交给解除映射操作，之后 GL 才能消费这批数据。
     checkCudaErrors(cudaGraphicsMapResources(1, &cuda_pbo_resource, 0));
     size_t num_bytes;
     checkCudaErrors(cudaGraphicsResourceGetMappedPointer((void **)&data, &num_bytes, cuda_pbo_resource));
@@ -145,6 +148,7 @@ void display(void)
 
     glBindTexture(GL_TEXTURE_2D, texid);
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo_buffer);
+    // 绑定了 GL_PIXEL_UNPACK_BUFFER，最后的 0 表示从 PBO 起点上传，CPU 无需回读整帧。
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, imWidth, imHeight, GL_LUMINANCE, GL_UNSIGNED_BYTE, OFFSET(0));
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 
@@ -358,6 +362,8 @@ void initGL(int *argc, char **argv)
     }
 }
 
+// 无窗口校验路径自己分配 d_result。mode=1、2 可分别和 ref_tex.pgm、ref_shared.pgm 比较。
+// 先定位到两个模式都调用的 sobelFilter，再去 .cu 对照同一个像素的两个线程编号。
 void runAutoTest(int argc, char *argv[])
 {
     printf("[%s] (automated testing w/ readback)\n", sSDKsample);

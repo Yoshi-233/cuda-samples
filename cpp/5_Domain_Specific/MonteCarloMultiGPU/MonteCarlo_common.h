@@ -52,12 +52,15 @@ typedef struct
 } TOptionValue;
 
 // GPU outputs before CPU postprocessing
+// 双下划线类型装中间的和及平方和，外层 TOptionValue 装主机计算后的均值和区间半宽。
 typedef struct
 {
     real Expected;
     real Confidence;
 } __TOptionValue;
 
+// 一张卡对应一个计划。optionData 和 callValue 指向整批主机数组中的一段，
+// h_ 与 d_ 前缀的指针分别指本卡用于传送的锁页缓冲和设备暂存区，rngStates 供当前网格的线程使用。
 typedef struct
 {
     // Device ID for multi-GPU version

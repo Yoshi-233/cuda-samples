@@ -30,6 +30,8 @@
 
 // #define DOUBLE_PRECISION
 
+// 这里的选择同时影响输入、局部数组和共享的段首表。例如 129 个共享槽用 float 占 516 字节，
+// 改为 double 占 1032 字节。主机和设备编译时要选择同一类型才能按相同布局传递数组。
 #ifndef DOUBLE_PRECISION
 typedef float real;
 #else

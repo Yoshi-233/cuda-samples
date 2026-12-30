@@ -168,6 +168,8 @@ void randomizeBodies(NBodyConfig config,
             if (lenSqr > 1)
                 continue;
 
+            // 每个位置实际存四项，每个粒子占连续的 x、y、z、质量。读写第 i 个粒子要从标量下标 4*i 开始，
+            // GPU 端用 vec4 一次索引整个粒子。这里生成的质量都是 1。
             pos[p++] = point.x * scale; // pos.x
             pos[p++] = point.y * scale; // pos.y
             pos[p++] = point.z * scale; // pos.z

@@ -36,6 +36,7 @@ extern "C" void fwtCPU(float *h_Output, float *h_Input, int log2N)
         h_Output[pos] = h_Input[pos];
 
     // Cycle through stages with different butterfly strides
+    // 每级间距减半，每对写出和与差。GPU 版四点蝶形把连续两级的运算放进一个线程。
     for (int stride = N / 2; stride >= 1; stride >>= 1) {
         // Cycle through subvectors of (2 * stride) elements
         for (int base = 0; base < N; base += 2 * stride)
@@ -83,6 +84,8 @@ extern "C" void slowWTcpu(float *h_Output, float *h_Input, int log2N)
 // Reference CPU dyadic convolution.
 // Extremely slow because of non-linear memory access patterns (cache thrashing)
 ////////////////////////////////////////////////////////////////////////////////
+// 异或卷积的下标例子。i=5、j=3 时，二进制 101 异或 011 得 110，
+// 这一项乘的是 h_Data[6] 和 h_Kernel[3]。换成普通图像卷积的平移下标就改变了运算。
 extern "C" void dyadicConvolutionCPU(float *h_Result, float *h_Data, float *h_Kernel, int log2dataN, int log2kernelN)
 {
     const int dataN   = 1 << log2dataN;

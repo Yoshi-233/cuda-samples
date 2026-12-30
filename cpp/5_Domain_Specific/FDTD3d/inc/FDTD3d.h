@@ -34,11 +34,13 @@
 // primary display in this case.
 #define k_dim_min 96
 #define k_dim_max 376
+// 248 是内部区域的边长。沿每个轴两端各留 4 层，实际边长为 256。
 #define k_dim_qa  248
 
 // Note that the radius is defined here as exactly 4 since the
 // kernel code uses a constant. If you want a different radius
 // you must change the kernel accordingly.
+// 半径控制空间邻域，时间步数控制整卷更新几轮。当前半径固定 4，每个点取中心和六个方向各 4 项。
 #define k_radius_min     4
 #define k_radius_max     4
 #define k_radius_default 4

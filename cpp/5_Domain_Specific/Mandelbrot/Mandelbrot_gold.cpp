@@ -51,6 +51,8 @@ inline dfloat operator*(const dfloat &dsa, const dfloat &dsb);
 inline int    operator<(const dfloat &a, float b) { return a[0] < b; }
 
 // The core Mandelbrot calculation function template
+// 复习数学过程可先看这个短循环。每一轮先检查预算及平方和，再更新实部和虚部。
+// GPU 展开版本对恰好等于 4 的判断不同，逐像素比较时需要留意边界情况。
 template <class T>
 inline int
 CalcMandelbrot(const T xPos, const T yPos, const T xJParam, const T yJParam, const int crunch, const bool isJulia)
@@ -83,6 +85,7 @@ CalcMandelbrot(const T xPos, const T yPos, const T xJParam, const T yJParam, con
     return i;
 } // CalcMandelbrot
 
+// frame 表示已经合并的轮数。复用上一轮的平均值，只用一张图就能累积颜色，但会有逐轮量化误差。
 inline void updatePixel(uchar4 &dst, const uchar4 &color, int frame)
 {
     int frame1 = frame + 1;

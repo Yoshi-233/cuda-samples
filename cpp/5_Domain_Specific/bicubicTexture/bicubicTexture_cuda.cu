@@ -43,6 +43,7 @@ typedef unsigned char uchar;
 
 cudaArray *d_imageArray = 0;
 
+// 点采样、线性采样共用一份图像存储。切换滤波器只换纹理对象或核函数，无需重传整图。
 extern "C" void initTexture(int imageWidth, int imageHeight, uchar *h_data)
 {
     // allocate array and copy image data
@@ -67,6 +68,8 @@ extern "C" void initTexture(int imageWidth, int imageHeight, uchar *h_data)
     cudaTextureDesc texDescr;
     memset(&texDescr, 0, sizeof(cudaTextureDesc));
 
+    // normalizedCoords=false 让坐标用纹素作单位。readMode 管返回值，把 8 位亮度映射到 [0,1]。
+    // 例如输入字节 128 在点采样时读成约 0.502。两个方向越界都取最靠边的纹素。
     texDescr.normalizedCoords = false;
     texDescr.filterMode       = cudaFilterModeLinear;
     texDescr.addressMode[0]   = cudaAddressModeClamp;
@@ -85,6 +88,7 @@ extern "C" void initTexture(int imageWidth, int imageHeight, uchar *h_data)
     checkCudaErrors(cudaCreateTextureObject(&texObjPoint, &texRes, &texDescr, NULL));
 }
 
+// 先销毁两个读取视图，再释放共同引用的 array。只需释放一次底层像素。
 extern "C" void freeTexture()
 {
     checkCudaErrors(cudaDestroyTextureObject(texObjPoint));
@@ -106,6 +110,8 @@ extern "C" void render(int     width,
                        uchar4 *output)
 {
     // call CUDA kernel, writing results to PBO memory
+    // 前两种模式共用 d_render，差别在采样器。普通 B 样条和 Catmull-Rom 自行组合点采样，
+    // 快速 B 样条则要求线性采样器帮忙计算相邻纹素的加权和。换回点采样会破坏这一步。
     switch (filter_mode) {
     case MODE_NEAREST:
         d_render<<<gridSize, blockSize>>>(output, width, height, tx, ty, scale, cx, cy, texObjPoint);

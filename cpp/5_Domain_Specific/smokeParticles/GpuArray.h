@@ -114,6 +114,8 @@ GpuArray<T>::GpuArray()
 
 template <class T> GpuArray<T>::~GpuArray() { free(); }
 
+// 同一接口包装两种存储。vbo 为真时分配 GL 缓冲并注册给 CUDA，否则分配普通设备内存。
+// doubleBuffer 为真时读索引从 0 开始，写索引从 1 开始。元素数组用于保存排序后的粒子编号。
 template <class T> void GpuArray<T>::alloc(size_t size, bool vbo, bool doubleBuffer, bool useElementArray)
 {
     m_size = size;
@@ -226,8 +228,10 @@ template <class T> void GpuArray<T>::freeVbo()
     }
 }
 
+// 交换两个下标就能改变下一次访问的方向，不需要把粒子数据复制回去。
 template <class T> void GpuArray<T>::swap() { std::swap(m_currentRead, m_currentWrite); }
 
+// 对 GL 缓冲重新获取这一次映射对应的设备指针，双缓冲时两份都映射，分别供读取和写入。
 template <class T> void GpuArray<T>::map()
 {
     if (m_vbo[0]) {
@@ -243,6 +247,7 @@ template <class T> void GpuArray<T>::map()
     }
 }
 
+// 解除映射后立即把这些设备指针清零。GL 仍拥有缓冲对象，下次要重新 map 才能用 CUDA 指针访问。
 template <class T> void GpuArray<T>::unmap()
 {
     if (m_vbo[0]) {

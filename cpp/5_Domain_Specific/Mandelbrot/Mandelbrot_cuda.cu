@@ -51,6 +51,8 @@ __global__ void Mandelbrot0(uchar4      *dst,
                             const bool   isJ)
 {
     // loop until all blocks completed
+    // 逻辑图块按行编号，实际启动的线程块循环领取图块。假设图宽 512，gridWidth=32，
+    // 逻辑块 33 对应 (1,1)，块内线程 (2,3) 负责像素 (18,19)，写到 19×512+18=9746。
     for (unsigned int blockIndex = blockIdx.x; blockIndex < numBlocks; blockIndex += gridDim.x) {
         unsigned int blockX = blockIndex % gridWidth;
         unsigned int blockY = blockIndex / gridWidth;
@@ -68,6 +70,8 @@ __global__ void Mandelbrot0(uchar4      *dst,
             int m = CalcMandelbrot<T>(xPos, yPos, xJP, yJP, crunch, isJ);
             //            int m = blockIdx.x;         // uncomment to see scheduling
             //            order
+            // 正的返回值表示剩余计数，用预算减去它得到着色计数。耗尽预算则按黑色画，
+            // 有限次内没有逃逸并不能严格证明这个点属于集合。
             m = m > 0 ? crunch - m : 0;
 
             // Convert the Mandelbrot index into a color
@@ -88,6 +92,8 @@ __global__ void Mandelbrot0(uchar4      *dst,
             // Output the pixel
             int pixel = imageW * iy + ix;
 
+            // 初次直接保存。后面按旧样本轮数做加权平均，frame2 给整数除法提供四舍五入的偏置。
+            // 例如已有两轮平均红色 40，新样本 100，得到 (2×40+100+1)/3 取整为 60。
             if (frame == 0) {
                 color.w    = 0;
                 dst[pixel] = color;
@@ -179,6 +185,8 @@ __global__ void MandelbrotDS0(uchar4      *dst,
 } // MandelbrotDS0
 
 // The Mandelbrot secondary AA pass CUDA GPU thread function
+// 细化版先看四邻域的颜色差。若都很接近就不重复迭代，直接保留 dst 中原有的像素。
+// 这里同时读邻居并原地写 dst，分析精确复现性时不能假设所有线程都看到同一张只读快照。
 template <class T>
 __global__ void Mandelbrot1(uchar4      *dst,
                             const int    imageW,
@@ -374,11 +382,14 @@ void RunMandelbrot0(uchar4      *dst,
                     const bool   isJ,
                     int          version)
 {
+    // grid 计算图像需要的逻辑块数，下面核函数实际启动 numSMs 个工作块，再通过循环覆盖整幅图。
+    // 这是软件的分工方式，源码没有把指定块绑定到指定 SM。
     dim3 threads(BLOCKDIM_X, BLOCKDIM_Y);
     dim3 grid(iDivUp(imageW, BLOCKDIM_X), iDivUp(imageH, BLOCKDIM_Y));
 
     int numWorkerBlocks = numSMs;
 
+    // mode=0 用 float，1 用两个 float 近似更高精度，2 用 double。三条路径保持相同的屏幕坐标布局。
     switch (mode) {
     default:
     case 0:

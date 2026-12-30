@@ -64,6 +64,8 @@
 //  degree is the degree of the polynomial
 //  a is a binary word representing the coefficients
 //  m is the array of m values
+// 这里只保存各维方向数表的构造参数。degree 决定要先读 m 的几项，a 参与计算后续项。
+// 复习时读 sobol_gold.cpp 的初始化和 sobol_primitives.cpp 开头三行数据即可。
 struct primitive
 {
     unsigned int dimension;

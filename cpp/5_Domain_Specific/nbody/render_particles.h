@@ -34,6 +34,8 @@ public:
     ParticleRenderer();
     ~ParticleRenderer();
 
+    // 主机路径交出坐标数组，GL 互操作路径用 setPBO 直接交出缓冲编号。
+    // 缓冲编号本身不包含数据类型信息，所以后者还要传 fp64 决定 GL 怎样解释每个坐标。
     void setPositions(float *pos, int numParticles);
     void setPositions(double *pos, int numParticles);
     void setBaseColor(float color[4]);

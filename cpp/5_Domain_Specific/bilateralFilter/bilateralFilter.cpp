@@ -79,6 +79,8 @@
 const static char *sSDKsample = "CUDA Bilateral Filter";
 
 const char *image_filename  = "nature_monte.bmp";
+// 默认单次处理。空间标准差 4 以像素为单位，颜色标准差 0.1 用归一化 RGB，半径 5 形成 11×11 窗口。
+// 调大半径会增加邻居数。调大颜色标准差会让颜色差异较大的邻居也参与平均。
 int         iterations      = 1;
 float       gaussian_delta  = 4;
 float       euclidean_delta = 0.1f;
@@ -180,6 +182,7 @@ void display()
     checkCudaErrors(cudaGraphicsMapResources(1, &cuda_pbo_resource, 0));
     size_t num_bytes;
     checkCudaErrors(cudaGraphicsResourceGetMappedPointer((void **)&dResult, &num_bytes, cuda_pbo_resource));
+    // dResult 指向本帧映射的显示缓冲。原图缓冲由 initCuda 交给 initTexture，输出另写，便于保留中心值。
     bilateralFilterRGBA(dResult, width, height, euclidean_delta, filter_radius, iterations, kernel_timer);
 
     checkCudaErrors(cudaGraphicsUnmapResources(1, &cuda_pbo_resource, 0));
@@ -340,6 +343,8 @@ void reshape(int x, int y)
 void initCuda()
 {
     // initialize gaussian mask
+    // 只有空间权重能预先计算。键盘修改半径或 gaussian_delta 后要更新查表数据，
+    // 修改 euclidean_delta 时直接给下一帧传新参数，因为色差取决于每一对像素。
     updateGaussian(gaussian_delta, filter_radius);
 
     initTexture(width, height, hImage);

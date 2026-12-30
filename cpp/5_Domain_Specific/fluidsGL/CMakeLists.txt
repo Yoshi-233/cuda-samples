@@ -31,6 +31,7 @@ find_package(GLUT)
 
 if(${OpenGL_FOUND})
     if (${GLUT_FOUND})
+        # OpenGL 负责显示粒子，cuFFT 负责速度场的频域变换。两个阶段在同一程序中执行，因此都要参与链接。
         add_executable(fluidsGL fluidsGL_kernels.cu fluidsGL.cpp)
         target_compile_options(fluidsGL PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
         target_compile_features(fluidsGL PRIVATE cxx_std_17 cuda_std_17)
