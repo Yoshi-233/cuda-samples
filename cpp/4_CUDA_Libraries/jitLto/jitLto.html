@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>jitLto · 追踪一次 compute 调用</title>
+<style>
+:root{--ink:#14353d;--dim:#4b636f;--line:#d3e1e3;--paper:#f1f6f7;--sea:#006b61;--pale:#ddf5ee;--navy:#10353e;--gold:#ffdda4;--brown:#773d00;--mono:Consolas,ui-monospace,"Liberation Mono",monospace}
+*{box-sizing:border-box}body{background:var(--paper);color:var(--ink);margin:0;font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1120px;padding:22px clamp(11px,3vw,33px) 36px;margin:auto}section{background:white;border-radius:15px;border:1px solid var(--line);margin-top:18px;padding:clamp(12px,2vw,23px);scroll-margin-top:12px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,4vw,35px);line-height:1.3;letter-spacing:-.03em;margin:15px 0 9px}h2{font-size:19px;line-height:1.4}h3{font-size:15px}p{margin:7px 0;overflow-wrap:anywhere}a{color:var(--sea);text-underline-offset:3px;overflow-wrap:anywhere}small,.sub,footer{font-size:13px;color:var(--dim)}code,.mono,b{font-family:var(--mono);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+button,input{font:inherit}button{border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink);padding:7px 11px;line-height:1.5;cursor:pointer;touch-action:manipulation}button:hover:enabled{border-color:var(--sea)}button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true]{background:var(--sea);color:white;border-color:var(--sea)}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #bc6d11;outline-offset:2px}
+.tag{font:700 12px var(--mono);letter-spacing:.1em;color:var(--sea)}.bar,nav,.row,.inputs,.links{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.bar{justify-content:space-between}nav,.links{font-size:13px;gap:15px}.anchors{margin:14px 0 8px}nav a{font-weight:600}
+.card,.explain{border-radius:10px;background:var(--navy);color:#fff;padding:clamp(12px,2vw,19px);overflow-wrap:anywhere;margin-top:15px}.card .tag,.card a,.explain a,.explain .tag{color:#a3ebd7}.card strong,.explain strong{display:block;font-size:clamp(16px,2vw,20px);margin:5px 0;font-weight:650}.card p,.explain p{color:#deeff1;font-size:14px;margin:3px 0}
+
+:root{--mist:#eef4f6;--violet:#434685;--lav:#eeefff;--warn:#8d341c;--peach:#fff0e7}
+header{padding-top:5px}.intro{max-width:855px}button{font-size:14px}button:hover:enabled{box-shadow:inset 0 0 0 1px var(--sea)}
+[hidden]{display:none!important}.tag{line-height:1.55}.heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}h2 b{margin-right:7px;color:var(--sea);font-size:.9em}
+#options{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}#options button{line-height:1.65;padding:8px 5px;font-weight:600}
+#options small{display:block;font:12px var(--mono);margin:3px 0;overflow-wrap:anywhere}#options [aria-pressed=true] small{color:#d0f7f0}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.16fr);gap:15px;margin-top:16px}
+.stage,.inspector{min-width:0}.stage{display:flex;flex-direction:column}.inputs2,.dataflow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.box,.funnel,.stop{background:var(--mist);padding:12px 14px;border-radius:10px;overflow-wrap:anywhere;min-width:0}
+.box small,.box b,.box code,.funnel small,.funnel b,.funnel code{display:block}.box code,.funnel code{font-size:13px;margin-top:6px}.box small{color:inherit}.inputs2 code{font-size:12px}
+.caller{background:var(--pale);color:#0b5e54}.body{background:var(--lav);color:var(--violet)}.skip,.stop{background:var(--peach);color:var(--warn)}
+.pipe{display:flex;justify-content:center;align-items:center;gap:7px;font-size:12px;line-height:1.6;min-height:34px;overflow-wrap:anywhere;color:var(--dim)}
+.pipe i{font:700 18px var(--mono);color:var(--sea)}.pipe.fail i,.pipe.fail{color:var(--warn)}.funnel{text-align:center}
+.funnel code{margin:3px 0}.funnel b{font-size:15px}.end{border-radius:9px;text-align:center;margin:auto 0 0;padding:11px 9px;background:#e6f6f2;color:var(--sea);font-weight:600;overflow-wrap:anywhere}
+#link.missing .end{background:var(--peach);color:var(--warn)}.stage p{margin:0}
+.inspector{background:var(--navy);color:white;padding:16px 18px;border-radius:11px;display:flex;flex-direction:column}
+.inspector .tag{color:#9ee6d1}.inspector .bar{margin-bottom:10px}.stat{font:13px var(--mono);color:#fff0c8}
+.inspector h3{font-size:18px;line-height:1.45;margin-bottom:6px}.inspector p{font-size:14px;color:#d7e9ed;margin:9px 0 0}
+#asm{font:13px/1.6 var(--mono);padding:7px 0;margin:4px 0;border-block:1px solid #335862}
+.inst{display:grid;grid-template-columns:39px minmax(0,1fr);gap:5px;padding:2px 0;align-items:start;overflow-wrap:anywhere}
+.inst span{color:#a4c7cc}.inst code{white-space:pre-wrap}.inst.op code{color:#ffdf9b}.inst.jump code{color:#97f1e2}
+.sym{color:#afcbd0;font-size:12px;overflow-wrap:anywhere}.sym::before{content:"› ";color:#99e2d2}.errorLog{font:14px/1.75 var(--mono);color:#ffdaa4;overflow-wrap:anywhere}
+#insight{margin:13px 0 3px}.links{margin-top:9px;gap:5px 15px}.links:before{content:"源码";font-weight:bold;color:var(--dim)}
+.inputs label{font:14px var(--mono);display:flex;align-items:center;gap:7px}.inputs input{width:68px;padding:7px 4px 7px 8px;border:1px solid #bcd0d3;border-radius:7px;color:inherit;background:#fff}
+#tid{width:100%;margin:10px 0 0;cursor:pointer;accent-color:var(--sea)}.meter{margin:10px 0 12px}.meter .bar{font:13px var(--mono);color:var(--dim)}.meter output{font:700 15px var(--mono);color:var(--sea);text-align:center}
+.dataflow{grid-template-columns:1fr 1fr 1.15fr;gap:14px}.dataflow .box{padding:14px 15px}.dataflow b{font-size:18px;margin:4px 0}.dataflow code{margin-top:1px}
+#precision{font-size:14px;margin-top:11px}.stop button{margin:8px 0 0;color:var(--ink)}footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:9px;margin:16px 0}
+@media(max-width:870px){.split{grid-template-columns:1fr}.end{margin-top:0}.dataflow{gap:8px}.dataflow .box{padding:10px}.dataflow b{font-size:16px}}
+@media(max-width:640px){#options{grid-template-columns:repeat(2,minmax(0,1fr))}.box{padding:10px}.inputs2{gap:7px}.inputs2 b,.inputs2 code{font-size:12px}
+.dataflow{grid-template-columns:1fr}#asm{font-size:12px}.inspector{padding:13px}.inst{grid-template-columns:33px minmax(0,1fr)}
+.meter output{font-size:13px}.inputs label{font-size:13px;gap:5px}.inputs input{width:58px}.meter .bar{gap:5px}.tag{letter-spacing:.04em}main{padding-top:12px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="bar"><span class="tag">CUDA LIBRARIES　/　04　·　jitLto</span><nav aria-label="页面导航"><a href="#link">链接与指令</a><a href="#thread">跟一个线程</a><a href="../../../notes/knowledge.md#两份设备源码怎样合成一个内核">复现实验</a></nav></div>
+<h1>链接以后，compute 去了哪里？</h1>
+<p class="intro">同一条 <code>out[tid] = compute(a, x[tid], y[tid])</code>，调用者和函数体分别编译。切换实验，看函数调用能否接上，再看乘加指令最后放在哪里。</p>
+</header>
+<section id="link">
+<div class="bar heading"><h2><b>01</b> 从两个输入到一份机器码</h2><span class="sub">T400 · sm_75 · CUDA 13.2.51 实测</span></div>
+<div id="options" role="group" aria-label="切换链接实验">
+<button data-case="lto" aria-pressed="true">原例 · 开启 LTO<small>IR + IR</small></button>
+<button data-case="link" aria-pressed="false">普通设备链接<small>RDC cubin × 2</small></button>
+<button data-case="noinline" aria-pressed="false">LTO · 禁止内联<small>__noinline__</small></button>
+<button data-case="missing" aria-pressed="false">漏加函数体<small>仅传入 IR 1</small></button>
+</div>
+<div class="split">
+<div class="stage">
+<div class="inputs2">
+<div class="box caller"><small>① 核函数 · 调用方</small><b>lto_saxpy</b><code>compute(<wbr>a, <wbr>x[tid], <wbr>y[tid])</code></div>
+<div class="box body"><small>② 设备函数 · 定义</small><b>lto_compute</b><code>return a * x + y</code></div>
+</div>
+<div class="pipe"><i>↓</i><span id="compiler"></span><i>↓</i></div>
+<div class="inputs2">
+<div class="box caller"><b id="code1"></b><small>引用 compute</small></div>
+<div class="box body" id="provided"><b id="code2"></b><small id="second"></small></div>
+</div>
+<div class="pipe" id="join"><i>↘</i><span id="numInputs"></span><i id="edge">↙</i></div>
+<div class="funnel"><b>nvJitLinkComplete</b><code id="flags"></code></div>
+<div class="pipe"><i id="arrow">↓</i><span id="after"></span></div>
+<div class="end" id="outcome"></div>
+</div>
+<div class="inspector" id="machine" aria-live="polite">
+<div class="bar"><span class="tag" id="kind"></span><span class="stat" id="size"></span></div>
+<h3 id="headline"></h3>
+<div id="asm"></div>
+<p id="description"></p>
+</div>
+</div>
+<p id="insight"></p>
+<div class="links"><a href="jitLto.cpp#L89">调用者 · 89</a> <a href="jitLto.cpp#L105">函数体 · 105</a> <a href="jitLto.cpp#L130">编译选项 · 130</a> <a href="jitLto.cpp#L217">两次加入 · 217</a> <a href="jitLto.cpp#L231">完成链接 · 231</a> <a href="jitLto.cpp#L258">加载模块 · 258</a></div>
+</section>
+<section id="thread">
+<div class="bar heading"><h2><b>02</b> 跟踪一个线程</h2><span class="sub">32 个 block × 128 个线程 · 从 0 开始</span></div>
+<div id="halt" class="stop" hidden>链接失败后原程序直接退出。没有可加载的 cubin，因而没有线程启动，也没有输出数组可读。<br><button id="restore">补上第二份输入并查看线程</button></div>
+<div id="running">
+<div class="bar">
+<div class="inputs"><label for="block">blockIdx.x <input type="number" min="0" max="31" id="block" value="1"></label>
+<label for="tx">threadIdx.x <input type="number" min="0" max="127" id="tx" value="3"></label></div>
+<div class="row" id="presets"><button data-tid="0">首项</button><button data-tid="131">课堂例子</button><button data-tid="4095">程序校验项</button></div>
+</div>
+<div class="meter"><input type="range" min="0" max="4095" id="tid" value="131" aria-label="全局线程下标">
+<div class="bar"><span>0</span><output for="block tx tid" id="formula"></output><span>4095</span></div></div>
+<div class="dataflow" aria-live="polite">
+<div class="box caller"><small>读　两次 LDG</small><b id="xy"></b><code id="inptr"></code></div>
+<div class="box"><small id="location"></small><b id="exp"></b><code id="op"></code></div>
+<div class="box body"><small>写　一次 STG</small><b id="value"></b><code id="outptr"></code></div>
+</div>
+<p id="precision"></p>
+<p class="sub">拖动滑块可查看全部 4096 项。这里用 FP32 输入和一次乘加舍入推算，已逐项核对三次成功实验回拷的结果。原程序打印所有项，只用最后一项判断 PASSED!。</p>
+<div class="links"><a href="jitLto.cpp#L95">线程下标 · 95</a> <a href="jitLto.cpp#L269">初始化 · 269</a> <a href="jitLto.cpp#L283">五个实参 · 283</a> <a href="jitLto.cpp#L287">发射 · 287</a> <a href="jitLto.cpp#L300">等待 · 300</a> <a href="jitLto.cpp#L312">校验 · 312</a></div>
+</div>
+</section>
+<footer><span>离线图 · 截取实测指令，省略了地址计算等步骤。交互时不调用 CUDA。</span><a href="../../../notes/questions.md#为什么有乘加仍可能有函数调用">自测与答案</a></footer>
+<noscript>请启用 JavaScript，或打开同目录 jitLto.cpp 阅读注释。</noscript>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const show=(id,text)=>{$(id).textContent=text};
+const captures={
+ "lto": {
+  "bytes": 3240,
+  "lines": [
+   [
+    "",
+    "saxpy"
+   ],
+   [
+    "00b0",
+    "LDG.E.SYS R0, [R2.64+UR4]"
+   ],
+   [
+    "00c0",
+    "LDG.E.SYS R5, [R2.64+UR6]"
+   ],
+   [
+    "00e0",
+    "FFMA R5, R0, c[0x0][0x160], R5"
+   ],
+   [
+    "00f0",
+    "STG.E.SYS [R2.64+UR4], R5"
+   ]
+  ]
+ },
+ "link": {
+  "bytes": 4584,
+  "lines": [
+   [
+    "",
+    "saxpy"
+   ],
+   [
+    "00b0",
+    "LDG.E.SYS R5, [R16.64+UR4]"
+   ],
+   [
+    "00c0",
+    "LDG.E.SYS R6, [R16.64+UR6]"
+   ],
+   [
+    "0100",
+    "CALL.ABS.NOINC 0x0"
+   ],
+   [
+    "",
+    "compute(float, float, float)"
+   ],
+   [
+    "0000",
+    "FFMA R4, R4, R5, R6"
+   ],
+   [
+    "0010",
+    "RET.ABS.NODEC R20 0x0"
+   ],
+   [
+    "",
+    "返回 saxpy"
+   ],
+   [
+    "0120",
+    "STG.E.SYS [R16.64+UR4], R4"
+   ]
+  ]
+ },
+ "noinline": {
+  "bytes": 3496,
+  "lines": [
+   [
+    "",
+    "saxpy"
+   ],
+   [
+    "00b0",
+    "LDG.E.SYS R0, [R2.64+UR4]"
+   ],
+   [
+    "00c0",
+    "LDG.E.SYS R5, [R2.64+UR6]"
+   ],
+   [
+    "00e0",
+    "CALL.REL.NOINC 0x120"
+   ],
+   [
+    "",
+    "compute(float, float, float)"
+   ],
+   [
+    "0120",
+    "FFMA R7, R5, c[0x0][0x160], R0"
+   ],
+   [
+    "0140",
+    "RET.REL.NODEC R4 0x0"
+   ],
+   [
+    "",
+    "返回 saxpy"
+   ],
+   [
+    "0100",
+    "STG.E.SYS [R2.64+UR4], R7"
+   ]
+  ]
+ },
+ "missing": {
+  "lines": [
+   [
+    "",
+    "error: nvJitLinkComplete(handle) failed with error 4"
+   ],
+   [
+    "",
+    "error log: ptxas fatal   : Unresolved extern function '_Z7computefff'"
+   ]
+  ]
+ }
+};
+const cases={
+ lto:{
+  head:'乘加直接出现在 saxpy 里',
+  place:'saxpy 内的 FFMA',op:'读入 → FFMA → 写回',
+  body:'00b0、00c0 读入 x、y，00e0 用寄存器中的两个数和参数 a 做融合乘加。00f0 写回。这个版本没有 CALL，也没有独立的 compute 函数符号。',
+  tip:'两份 IR 一起优化，链接器能看到被调用函数的实现。切到普通设备链接，观察 FFMA 移到了哪个函数里。'
+ },
+ link:{
+  head:'saxpy 调用独立的 compute',
+  place:'compute 内的 FFMA',op:'CALL → FFMA → RET',
+  body:'按实际执行顺序摘录。saxpy 的 CALL 转去 compute，算完后 RET 回到 saxpy 再写出。不同函数的反汇编偏移分别从 0000 开始。',
+  tip:'临时对照把两份源码分别编译成可重定位 cubin，按 CUBIN 类型加入，链接时只指定目标架构。仍然只有一次 cuLaunchKernel。'
+ },
+ noinline:{
+  head:'开启 LTO 也可以保留调用',
+  place:'局部函数内的 FFMA',op:'CALL → FFMA → RET',
+  body:'只在 compute 的定义上加 __noinline__。saxpy 内的相对调用跳到 0120 处的局部函数，0140 返回。局部函数和核函数位于同一代码段。',
+  tip:'链接时做优化和某个调用是否被内联是两个问题。三个成功版本的结果逐位一致，镜像字节数不能用来推算运行时间。'
+ },
+ missing:{
+  head:'编译都成功，链接时缺少定义',
+  body:'日志中的 _Z7computefff 是 compute(float, float, float) 的 C++ 符号。第二次编译虽然成功，结果没有交给这个链接句柄。',
+  tip:'本次只删去第二次 nvJitLinkAddData。检查哪个输入提供函数定义、是否加入同一个 handle，以及声明和定义的签名能否匹配。'
+ }
+};
+let mode='lto';
+function drawMachine(key){
+ const item=cases[key], got=captures[key], bad=key==='missing', regular=key==='link';
+ $('link').classList.toggle('missing',bad);
+ show('compiler',regular?'NVRTC × 2 · -rdc=true · sm_75':'NVRTC × 2 · -dlto');
+ show('code1',regular?'可重定位 cubin 1':'LTO IR 1');
+ show('code2',regular?'可重定位 cubin 2':'LTO IR 2');
+ $('provided').classList.toggle('skip',bad);
+ show('second',bad?'编译成功，未传入':'定义 compute');
+ $('join').classList.toggle('fail',bad);
+ show('numInputs',bad?'只执行了第一次 AddData':'两次 AddData · 同一个 handle');
+ show('edge',bad?'×':'↙');
+ show('flags',(regular?'':'-lto ')+'-arch=sm_75');
+ show('arrow',bad?'×':'↓');
+ show('after',bad?'链接中止':'取出 cubin，再加载并查找 saxpy');
+ show('outcome',bad?'没有生成可加载的 cubin':'cuLaunchKernel · 启动 1 次 saxpy');
+ show('kind',bad?'LINKER　/　错误日志':'SASS　/　指令摘录');
+ show('size',bad?'error 4':'cubin · '+got.bytes+' B');
+ show('headline',item.head);
+ const panel=$('asm');panel.replaceChildren();
+ for(const [pc,inst] of got.lines){
+  const row=document.createElement('div');
+  if(!pc){
+   row.className=bad?'errorLog':'sym';row.textContent=inst;
+  }else{
+   row.className='inst'+(inst.startsWith('FFMA')?' op':/^(CALL|RET)/.test(inst)?' jump':'');
+   const a=document.createElement('span'),b=document.createElement('code');
+   a.textContent=pc;b.textContent=inst;row.append(a,b);
+  }
+  panel.append(row);
+ }
+ show('description',item.body);show('insight',item.tip);
+ $('halt').hidden=!bad;$('running').hidden=bad;
+}
+function setMode(key){
+ mode=key;
+ for(const btn of document.querySelectorAll('[data-case]'))btn.setAttribute('aria-pressed',String(btn.dataset.case===key));
+ drawMachine(key);if(key!=='missing')drawThread(+$('tid').value);
+}
+function drawThread(i){
+ const block=Math.floor(i/128),thread=i%128,bytes=4*i,x=i,y=2*i;
+ // 这些输入是小整数，JS 用双精度计算 FP32 输入的乘积与和，最后舍入一次即可复现这组 FFMA。
+ const result=Math.fround(Math.fround(5.1)*x+y);
+ $('block').value=block;$('tx').value=thread;$('tid').value=i;
+ show('formula','tid = '+block+' × 128 + '+thread+' = '+i);
+ show('xy','x['+i+'] = '+x);
+ show('inptr','y['+i+'] = '+y+' · 各偏移 '+bytes+' B');
+ show('location','算　'+cases[mode].place);
+ show('exp','5.1f × '+x+' + '+y);show('op',cases[mode].op);
+ show('value','out['+i+'] = '+Number(result.toPrecision(6)));
+ show('outptr','dOut + '+bytes+' 字节');
+ show('precision','回拷的 float 值为 '+result+'。'+(i===4095?'这一项正好等于源码检查的 29074.5。':'输出框按程序的默认精度显示，当前这项不参与末尾的判定。'));
+ for(const b of document.querySelectorAll('[data-tid]'))b.setAttribute('aria-pressed',String(+b.dataset.tid===i));
+}
+for(const b of document.querySelectorAll('[data-case]'))b.addEventListener('click',()=>setMode(b.dataset.case));
+for(const b of document.querySelectorAll('[data-tid]'))b.addEventListener('click',()=>drawThread(+b.dataset.tid));
+$('tid').addEventListener('input',e=>drawThread(+e.target.value));
+for(const id of ['block','tx']){
+ const field=$(id);
+ const valid=(el)=>el.value!==''&&el.validity.valid;
+ field.addEventListener('input',()=>{if(valid($('block'))&&valid($('tx')))drawThread(+$('block').value*128+ +$('tx').value)});
+ field.addEventListener('change',()=>{
+  const clamp=(el)=>Math.min(+el.max,Math.max(0,Math.trunc(+el.value)));
+  drawThread(clamp($('block'))*128+clamp($('tx')));
+ });
+}
+$('restore').addEventListener('click',()=>{setMode('lto');$('tid').focus({preventScroll:true})});
+setMode('lto');
+
+</script>
+</body>
+</html>

@@ -5897,3 +5897,144 @@ nvcc -std=c++17 -O3 -arch=sm_75 -ICommon -I"$sample" "$out/event.cu" -o "$out/ev
 </details>
 
 本机 CUDA 13.2.51 输出 `(194,196,188,0) -> (194,194,194,0)`，生成 `build/cudaNvSci/event/teapot1024_out.ppm`。另一个临时跟踪程序用两条 CPU 线程，在旋转执行前人为暂停生产流。此时已提交记录和等待，事件与消费者流的查询均返回 `cudaErrorNotReady`。放行后，原核函数产生的 1048576 个像素均满足 R=G=B，输出文件与上方单线程提交的对照逐字节相同。交互图取其中 96 × 96 个位置的实测数据。
+
+## 两份设备源码怎样合成一个内核
+
+[jitLto.cpp](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L89) · [切换四组实测结果](../cpp/4_CUDA_Libraries/jitLto/jitLto.html#link) · [选择线程](../cpp/4_CUDA_Libraries/jitLto/jitLto.html#thread) · [复现实验](#复现三份机器码和一次链接错误) · [自测](questions.md#为什么有乘加仍可能有函数调用)
+
+第 0 章 [vectorAdd_nvrtc](#nvrtc-运行时编译) 把一份完整的设备源码交给 NVRTC，直接[取回 cubin](../Common/nvrtc_helper.h#L231)。这里把同一项工作拆开。第一份源码提供遍历数组的核函数，第二份提供单个元素的运算。当两份代码要独立维护、运行时才能确定组合时，链接器可以把它们合在一起再优化。
+
+例如图像处理程序中，沿用一份负责定位像素、处理行跨度和边界的内核，运行时按管线生成一份像素变换函数。可以先准备好通用部分的 LTO IR，运行时再编译变化的部分，链接后反复处理多帧。只改增益等标量时，直接传核函数参数即可。这里两段源码都固定，每次启动程序都编译两次，用来展示这条路径。[NVIDIA 的离线与在线 IR 混合链接示例](https://docs.nvidia.com/cuda/archive/13.2.0/nvjitlink/index.html)
+
+### 跟着 compute 走过编译和链接
+
+[构建规则](../cpp/4_CUDA_Libraries/jitLto/CMakeLists.txt#L46)先让主机程序能调用三个库。运行时，`lto_saxpy.cu`、`lto_compute.cu` 是传给 [nvrtcCreateProgram](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L119) 的诊断名，实际输入来自两个字符串。`saxpy` 由主机启动，`compute` 由设备线程调用。
+
+| 在哪里停下来 | 手里有什么 | 还差什么 |
+| --- | --- | --- |
+| [第一次 getLTOIR](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L182) | `saxpy` 中有 [compute 的声明](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L90)，编译器已能检查三个实参 | 只有引用，缺少函数体 |
+| [第二次 getLTOIR](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L183) | 另一份 IR 含有[计算表达式](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L107) | 两份独立产物尚未放到同一链接会话中 |
+| [两次 nvJitLinkAddData](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L217) | 同一个 `handle` 收到两份 IR，按设备符号匹配引用和定义 | 还要完成链接。两个诊断名只用于标识输入 |
+| [nvJitLinkComplete](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L231) | 链接器优化合并后的 IR，生成目标设备的二进制映像 | 用 [GetLinkedCubin](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L248) 复制到自己的主机缓冲区 |
+| [加载并查入口](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L258) | `cuModuleLoadData` 得到 `CUmodule`，`cuModuleGetFunction` 取出 `CUfunction`。`extern "C"` 让入口名保留为 `saxpy` | [传参数并发射](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L287)后才有线程计算数据 |
+
+这里的 JIT 指程序运行时才做编译或链接，LTO 指链接时可以跨编译单元优化。两项开关分别传给不同的库。
+
+- [NVRTC 的 `-dlto`](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L130) 保留 LTO IR。此时用 [nvrtcGetLTOIR](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L149) 取二进制中间表示，长度按字节计。CUDA 13.2 下它隐含 `-rdc=true`，源码还显式写出了允许跨单元引用的选项。这个模式无需再取 PTX 或 cubin。[NVRTC 选项](https://docs.nvidia.com/cuda/archive/13.2.0/nvrtc/index.html)
+- [nvJitLink 的 `-lto`](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L212) 要求优化合并后的 IR。搭配的目标选项来自[计算能力查询](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L201)，T400 得到 `7 × 10 + 5 = 75`，拼成 `-arch=sm_75`。运行时打印的 `CUDA 13.2` 是[链接库版本](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L164)。[nvJitLink 选项](https://docs.nvidia.com/cuda/archive/13.2.0/nvjitlink/index.html)
+
+[销毁编译对象](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L154)时，调用方已经复制了 IR。[销毁链接句柄](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L251)时，调用方已经复制了 cubin。这时可释放两份 IR。要复用已加载的函数，应保留其模块和上下文。原例在[完成回拷后](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L320)释放设备内存、卸载模块、销毁上下文，并释放主机缓冲区。[Driver API 模块管理](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-driver-api/group__CUDA__MODULE.html)
+
+### 乘加落在哪个函数里
+
+在 T400 上用 CUDA 13.2.51 跑原例，再用临时副本把最终 cubin 和回拷数据保存出来。下表是这次 [cuobjdump 反汇编](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-binary-utilities/index.html) 的观测，其他版本的指令、寄存器、大小都可能变。
+
+| [对照方式](../cpp/4_CUDA_Libraries/jitLto/jitLto.html#link) | 实际执行路径 | 最终 cubin |
+| --- | --- | ---: |
+| 原例开启 LTO | `saxpy` 中有两次 `LDG`、一条 `FFMA`、一次 `STG`，没有 `CALL`。符号表只见核函数，乘加已经内联 | 3240 B |
+| 普通设备链接 | 两份可重定位 cubin 参与链接。`saxpy` 中的 `CALL.ABS.NOINC` 转到独立的 `compute`，做 `FFMA` 后 `RET.ABS.NODEC` 返回 | 4584 B |
+| LTO 且只在定义上加 `__noinline__` | `CALL.REL.NOINC 0x120` 跳到同一代码段中的局部函数，做 `FFMA` 后返回 | 3496 B |
+| 两次编译都完成，只漏掉[第二次 AddData](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L221) | `nvJitLinkComplete` 失败，报 `Unresolved extern function '_Z7computefff'`，尚未加载模块 | 无 |
+
+三个成功版本都只启动一次 `saxpy`，都做了融合乘加。判断内联要检查调用点和函数体。三份回拷结果逐字节相同，每份 16384 字节。这里没有做性能计时。若出现最后一行的错误，在 Linux 上运行 `c++filt _Z7computefff` 可读出 `compute(float, float, float)`，再检查声明、定义和传给该句柄的输入。
+
+### 从主机参数到第 131 号元素
+
+[args](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L283) 的顺序对应 `saxpy(a, x, y, out, n)`。`&dX` 是主机变量的地址，驱动从中取出设备地址这个值交给核函数。该数组的内容早已在 [cuMemcpyHtoD](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L278) 时拷入。[Driver API 参数说明](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-driver-api/group__CUDA__EXEC.html)
+
+下标从 0 开始。取 block 1、线程 3，[tid](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L95) 为 `1 × 128 + 3 = 131`。本次 T400 上原例的机器码里，`R2.64` 承载以字节计的偏移 524，基址由 `ULDC.64` 指令先后装入统一寄存器。下面省略了下标计算和边界判断。
+
+| 指令偏移 | 关键指令 | 代入当前线程 |
+| --- | --- | --- |
+| `00b0` | `LDG.E.SYS R0, [R2.64+UR4]` | 从 X 基址加 524 字节处读出 `x[131] = 131` |
+| `00c0` | `LDG.E.SYS R5, [R2.64+UR6]` | 从 Y 基址加 524 字节处读出 `y[131] = 262` |
+| `00d0` | `ULDC.64 UR4, c[0x0][0x178]` | 原来的 X 基址已用完，`UR4` 现在装入输出数组基址 |
+| `00e0` | `FFMA R5, R0, c[0x0][0x160], R5` | `R5 ← 131 × 5.1f + 262`，只有最终结果舍入一次 |
+| `00f0` | `STG.E.SYS [R2.64+UR4], R5` | 向输出基址加 524 字节处写 `out[131]`，完整的 float 值为 `930.0999755859375`，程序显示 `930.1` |
+
+[cuCtxSynchronize](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L300) 让调用线程等当前上下文里此前提交的工作完成，随后把所有元素拷回。[校验](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L312)只看最后一个线程写的 `out[31 × 128 + 127]` 是否等于 `29074.5`。校验失败的分支也能走到 `return 0`，应查看 `PASSED!`。
+
+### 复现三份机器码和一次链接错误
+
+从仓库根目录运行。已有可执行文件时只需最后一行。新环境使用完整的 CUDA 13.2 开发工具链和 CMake，下面以 T400 为例。
+
+```bash
+cmake -S cpp/4_CUDA_Libraries/jitLto -B build/jitLto -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/jitLto --target jitLto
+./build/jitLto/jitLto | tail -n 2
+```
+
+末两行应为 `5.1 * 4095 + 8190 = 29074.5` 和 `PASSED!`。这是程序运行时才生成的 cubin，直接反汇编主机可执行文件无法取出这份内核。只看结果可打开[四组对照图](../cpp/4_CUDA_Libraries/jitLto/jitLto.html#link)。
+
+<details>
+<summary>在 Linux 上用临时副本保存 cubin、反汇编和原始浮点输出</summary>
+
+从仓库根目录运行。需要 Python 3、g++、CUDA 13.2 开发文件、能找到的 `nvcc` 以及 NVIDIA 驱动。脚本在 `build/jitLto` 下创建新目录，打印路径并保留各组产物。普通链接一组按 T400 写了 `sm_75`，换卡时应调整成实际目标。若开发组件单独放在本次使用的 `build/deps/cuda-jit-13.2.51` 下，脚本优先使用该目录。
+
+```bash
+(
+set -eu
+cuda=$(dirname "$(dirname "$(command -v nvcc)")")
+jit="$cuda"
+if [ -e build/deps/cuda-jit-13.2.51/lib/libnvrtc.so ]; then
+    jit="$PWD/build/deps/cuda-jit-13.2.51"
+fi
+lib="$jit/lib64"
+if [ ! -e "$lib/libnvrtc.so" ]; then lib="$jit/lib"; fi
+mkdir -p build/jitLto
+lab=$(mktemp -d build/jitLto/probe.XXXXXX)
+echo "$lab"
+python3 - "$lab" <<'PY'
+from pathlib import Path
+import sys
+d = Path(sys.argv[1])
+s = '#include <cstdio>\n' + Path('cpp/4_CUDA_Libraries/jitLto/jitLto.cpp').read_text()
+def edit(src, old, new):
+    assert src.count(old) == 1, old
+    return src.replace(old, new)
+def dump(src, anchor, file, ptr, size):
+    return edit(src, anchor, anchor + '''
+    {
+        FILE *fp = fopen("%s", "wb");
+        if (!fp) return 2;
+        if (fwrite(%s, 1, %s, fp) != %s) return 3;
+        if (fclose(fp)) return 4;
+    }''' % (file, ptr, size, size))
+s = dump(s, 'nvJitLinkGetLinkedCubin(handle, cubin));', 'out.cubin', 'cubin', 'cubinSize')
+s = dump(s, 'cuMemcpyDtoH(hOut, dOut, bufferSize));', 'out.raw', 'hOut', 'bufferSize')
+(d/'lto.cpp').write_text(s)
+(d/'noinline.cpp').write_text(edit(s, '__device__  float compute', '__device__ __noinline__ float compute'))
+skip = '''    NVJITLINK_SAFE_CALL(handle,
+                        nvJitLinkAddData(handle, NVJITLINK_INPUT_LTOIR, (void *)ltoIR2, ltoIR2Size, "lto_compute"));'''
+(d/'missing.cpp').write_text(edit(s, skip, ''))
+r = edit(s, '"-dlto", "--relocatable-device-code=true"', '"--gpu-architecture=sm_75", "-rdc=true"')
+r = r.replace('nvrtcGetLTOIR', 'nvrtcGetCUBIN').replace('NVJITLINK_INPUT_LTOIR', 'NVJITLINK_INPUT_CUBIN')
+r = edit(r, '{"-lto", smbuf}', '{smbuf}')
+r = edit(r, 'nvJitLinkCreate(&handle, 2, lopts)', 'nvJitLinkCreate(&handle, 1, lopts)')
+(d/'link.cpp').write_text(r)
+PY
+cd "$lab"
+for mode in lto link noinline missing; do
+    mkdir "$mode"
+    g++ -std=c++17 -O3 -I"$jit/include" -I"$cuda/include" "$mode.cpp" \
+        -L"$lib" -Wl,--disable-new-dtags,-rpath,"$lib" -lnvrtc -lnvJitLink -lcuda -o "$mode/test"
+    echo "=== $mode ==="
+    if [ "$mode" = missing ]; then
+        if (cd missing && ./test > run.log 2>&1); then exit 1; fi
+        grep -E 'nvJitLinkComplete|_Z7computefff' missing/run.log
+    else
+        (cd "$mode" && ./test > run.log)
+        grep -Fx 'PASSED!' "$mode/run.log"
+        "$jit/bin/cuobjdump" -sass "$mode/out.cubin" > "$mode/sass.txt"
+        grep -E 'Function :|CALL|FFMA|RET\.' "$mode/sass.txt"
+    fi
+done
+cmp lto/out.raw link/out.raw
+cmp lto/out.raw noinline/out.raw
+wc -c */out.cubin */out.raw
+)
+```
+
+三次 `PASSED!` 后，第四组应报告未解析的 `compute`。两个 `cmp` 成功时没有输出。查看每组的 `sass.txt`，能同时看到读写指令、调用点和乘加的位置。
+
+</details>

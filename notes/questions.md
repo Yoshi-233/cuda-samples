@@ -2203,6 +2203,35 @@ A 提交 Signal，提供本轮 fence，随后设置谓词并通知 B。B 通过�
 
 </details>
 
+## 为什么有乘加仍可能有函数调用
+
+打开[链接与指令对照](../cpp/4_CUDA_Libraries/jitLto/jitLto.html#link)，先在普通设备链接和原例之间切换。两个版本都有 `FFMA`，如何确认 `compute` 是否仍作为函数被调用？只有一条 `cuLaunchKernel` 能说明内联了吗？
+
+<details>
+<summary>从调用点往下跟到写回</summary>
+
+两个版本都只发射 `saxpy`。普通链接在 `saxpy` 里看到 `CALL`，乘加在独立的 `compute` 里，随后 `RET` 返回写出。原例在 `saxpy` 的两次读和一次写之间直接执行 `FFMA`。再切到禁止内联，能看到同一代码段内的相对调用。这次即使仍开了 LTO，函数调用也保留下来了。[实测指令](knowledge.md#乘加落在哪个函数里)
+
+</details>
+
+仍然执行[两次编译](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L182)，但漏掉[第二次加入](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L221)。在 `nvrtcCompileProgram`、`nvJitLinkComplete`、`cuModuleGetFunction` 中，哪一步先失败？
+
+<details>
+<summary>区分有声明、提供了定义和能加载入口</summary>
+
+第一段有声明，可重定位编译允许保留外部引用。第二段的函数体已在内存里，但没有传入同一个链接句柄。第一个失败点是 [nvJitLinkComplete](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L231)。还没有可加载的 cubin，自然不会走到按名查找 `saxpy`。[故障复现](knowledge.md#复现三份机器码和一次链接错误)
+
+</details>
+
+在[线程图](../cpp/4_CUDA_Libraries/jitLto/jitLto.html#thread)里选 block 1、线程 3。该从哪个地址读取 `x`？若只改 `a`，能否复用已加载的函数？
+
+<details>
+<summary>从主机参数走到一次全局内存访问</summary>
+
+`tid = 1 × 128 + 3 = 131`，GPU 从 `dX` 基址往后 524 字节读 131，同样从 `dY` 读 262。`a` 是[发射参数](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L283)，重用同一上下文里的有效函数句柄，再传新的值即可。未改参数时显示 `930.1`。原例只检查 [4095 号元素](../cpp/4_CUDA_Libraries/jitLto/jitLto.cpp#L312)，无法仅凭 `PASSED!` 判断 131 号元素也正确。[线程推演](knowledge.md#从主机参数到第-131-号元素)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |
