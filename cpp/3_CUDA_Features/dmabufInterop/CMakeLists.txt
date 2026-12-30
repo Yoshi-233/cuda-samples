@@ -9,6 +9,7 @@ endif()
 project(dmabufInterop LANGUAGES C CXX CUDA)
 
 # dma-buf is a Linux-only kernel facility. Skip the sample on all other platforms.
+# Linux 的 DMA-BUF、Unix 域套接字和 fork 是此示例的前提。通过平台检查后仍要看工具包与设备支持。
 if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     message(STATUS "Skipping dmabufInterop: requires Linux (dma-buf is Linux-only). "
                    "Found ${CMAKE_SYSTEM_NAME}.")
@@ -27,6 +28,7 @@ target_compile_options(dmabufInterop PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extend
 
 target_compile_features(dmabufInterop PRIVATE cxx_std_17 cuda_std_17)
 
+# Driver API 负责外部内存导出和映射，Runtime API 负责选卡、核函数相关操作与同步。
 target_link_libraries(dmabufInterop PRIVATE
     CUDA::cuda_driver
     CUDA::cudart

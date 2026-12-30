@@ -31,6 +31,7 @@ target_compile_options(cdpSimplePrint PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--exten
 
 target_compile_features(cdpSimplePrint PRIVATE cxx_std_17 cuda_std_17)
 
+# GPU 线程要在设备端再次启动核函数。本例开启可分离编译，构建时会进行设备链接并使用 cudadevrt。
 set_target_properties(cdpSimplePrint PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
 
 include(InstallSamples)

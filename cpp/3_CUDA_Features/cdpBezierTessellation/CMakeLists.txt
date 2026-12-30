@@ -31,6 +31,7 @@ target_compile_options(cdpBezierTessellation PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:
 
 target_compile_features(cdpBezierTessellation PRIVATE cxx_std_17 cuda_std_17)
 
+# 每条曲线在设备端启动一个计算顶点的子网格。可分离编译用于配合后续设备链接。
 set_target_properties(cdpBezierTessellation PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
 
 include(InstallSamples)

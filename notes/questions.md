@@ -1890,6 +1890,164 @@ n = 4 时 x 转成 1，点积为 0。n = 12 时 x 转成 1 + 2⁻¹⁰，点积�
 
 </details>
 
+## 三个进程怎样轮换四 MiB 缓冲区
+
+看 [memMapIPCDrv 的循环](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L404)。工作进程 P0、P1、P2 共用 B0、B1、B2。轮次从 0 开始，第 2 轮 P1 的块 4、线程 6 第一次写到哪里？最终谁读回这块缓冲区？
+
+<details>
+<summary>核对地址、写入值和验证进程</summary>
+
+P1 选 `(2 + 1) % 3 = 0`，向 B0 写入字节 1。块 4 的线程 6 先写本进程 `d_ptr + 518`，48 块 × 128 线程时下次写 `d_ptr + 6662`。P0 从自己映射的 B0 读回，预期每个字节都是 1。两个进程的设备地址数值不必相同。[逐轮核对](knowledge.md#哪个进程最后写入)
+
+</details>
+
+## 两条流能自动划分显存吗
+
+假设有两个局部域，流和池的编号分别对应域号。把 [cudaMallocFromPoolAsync](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L153) 的池换成 `pools[0]`，流仍为 `streams[1]`。若调用成功，分配来自哪一域？在这条流上启动核函数时，使用哪组 SM？
+
+<details>
+<summary>核对两个参数</summary>
+
+显存来自域 0 的池。该流关联的 Green Context 仍使用域 1 的 SM。流为分配操作提供顺序，不会把池的目标位置改成域 1。是否影响性能要结合实际访存模式测量。[计算与显存的两条路径](knowledge.md#localitydomains-如何配对计算与显存)
+
+</details>
+
+## 为什么第二段的映射偏移仍为零
+
+[两次映射](../cpp/3_CUDA_Features/localityDomainsDrv/localityDomainsDrv.cpp#L168)各占 `G` 字节。若 A 和 B 的首字节分别要出现在 `base` 和 `base + G`，第二次 `cuMemMap` 的哪一个参数要加 `G`？释放两个句柄后，从 `base + G - 2` 读 4 字节会读到哪两段？
+
+<details>
+<summary>核对虚拟地址和分配内部偏移</summary>
+
+第一个参数传 `base + G`。第三个参数仍为 0，因为从新分配 B 的开头映射。已设好读权限且映射还在时，能读到 A 的末两字节和 B 的前两字节。[交换 A、B 后重读同一地址的结果](knowledge.md#localitydomainsdrv-的连续虚拟地址)
+
+</details>
+
+## 发完自己的数据后还在等谁
+
+三个进程按 0 → 1 → 2 → 0 传数据。rank 1 的每个 block 都已成功等完 `putBar`，随后[发出标志](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L386)。它此时轮询哪张卡上的哪个位置？谁会改写这个位置？
+
+<details>
+<summary>按数据方向核对</summary>
+
+rank 1 向 2 写标志，然后轮询本卡接收区紧跟在数据后的第一个 32 位标志字。默认偏移是 819200 字节。rank 0 发完数据后会向这里写 1。出站和入站是两条独立的传输。[跟着 rank 1 看收发](knowledge.md#cftunicastput-的发送与接收)
+
+</details>
+
+## 计数到了一半能先读前一半吗
+
+在 [counted 核函数](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L206)里，rank 1 的 block 4 已完成本次发送。此时 rank 1 本地 `*counterPtr` 为 409600。能确认本卡接收区的前 409600 字节全部到齐吗？能从这个数判断 rank 2 的接收进度吗？
+
+<details>
+<summary>核对方向和单位</summary>
+
+都不能。本地计数来自 0 → 1，覆盖哪些偏移尚不确定。1 → 2 的目标计数器在 rank 2。发送块的 `putBar` 使用 512 个 16 字节计数单位，本地接收等待使用 819200 字节。[两处计数和乱序对照](knowledge.md#cftunicastput-的两处计数)
+
+</details>
+
+## 每个父块只启动一次会怎样
+
+保持 [CPU 的启动配置](../cpp/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu#L174)，仅在[设备端启动语句](../cpp/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu#L107)外加 `if (threadIdx.x == 0)`。指定 `-depth=3` 时，分别会启动多少个网格、多少个块？原来每块也只打印一行，为什么结果会变？
+
+<details>
+<summary>按每个发起线程启动一个网格核对</summary>
+
+每层网格数为 1、2、4，共 7 个。每层块数为 2、4、8，共 14 块。原来限制的是打印者，两个线程都会启动子网格，三层总共 21 个网格、42 块。只改启动条件时，CPU 预先算的块数也需要相应调整，实测应数 GPU 打印的块记录。[对照源码和父子关系](knowledge.md#cdpsimpleprint-谁启动了子网格)
+
+</details>
+
+## 基准值原来的位置就是分区边界吗
+
+[首轮取基准值](../cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu#L88)时 `data[63] = 25`，中途该值被换到下标 28。最终 `rptr - data = 40`、`lptr - data = 41`。两个子网格各自处理哪一段？后续处理 `[68,100]` 的网格还会启动子网格吗？
+
+<details>
+<summary>核对下标、边界与长度</summary>
+
+切分位置来自扫描结束后的两根指针。左段 `[0,40]`，右段 `[41,127]`，会在同一数组中独立排序。`[68,100]` 有 33 个元素，`100 - 68 = 32`，已经满足直接调用选择排序的条件。[实际交换记录与递归树](knowledge.md#cdpsimplequicksort-如何确定子区间)
+
+</details>
+
+## 为什么同一线程的写入位置会变
+
+[交互图](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.html)的线程 518 在两次运行中都读到 8，前面都有 4 个同组线程。若本 Warp 的右组共 14 个元素，右侧计数器的旧值从 493 变为 494，写入下标如何变化？输入和输出下标相同是算法要求吗？
+
+<details>
+<summary>核对分区位置</summary>
+
+右组从尾部向前预留。两次起点分别为 `1025 - 493 - 14 = 518` 与 `1025 - 494 - 14 = 517`。加上组内偏移 4，实际写入 522 和 521。运行 A 的起点恰巧与此线程的输入下标相同。再选线程 512 与 1024，对照等于基准时的两条路径。[源码推导](knowledge.md#cdpadvancedquicksort-如何分配写入位置)
+
+</details>
+
+## 谁接手临时数组的下标 522
+
+首轮的线程 518 在某次运行中将 8 写到 `scratchdata[522]`。左侧有 486 个元素，右侧有 539 个。右侧收尾时哪个线程读这个 8？同一线程写回的值一定是 8 吗？[切换到 2048 个元素](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.html#dispatch)，为什么最后一次报数的全局 Warp 可以是 49？第二层的两个小段为什么都能原地排序？
+
+<details>
+<summary>核对局部下标、计数和指针</summary>
+
+右侧核函数的线程 36 读 `522 - 486 = 36` 对应的局部位置。共享内存排序后，这个线程写回 `gpudata[522] = 5`。在 2048 那条记录中，全局 Warp 49 的 lane 0 拿到旧值 2016，加 32 恰好到 2048，和 Warp 编号大小无关。右段递归时交换指针，在 G 中分好两组。接下来的两个核函数读 G 的不同区间，分别在共享内存里排序，写回各自的区间。[调用与实测数值](knowledge.md#cdpadvancedquicksort-谁启动下一轮)
+
+</details>
+
+## 为什么线程 36 没有把原来的 8 写回去
+
+在[第 3 步](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.html#bitonic)选择运行 A。线程 36 和 37 读到 8、9，为什么这次要交换？它们各自往哪里写？第 55 步后，线程 36 写回哪个下标，原始输入 518 的那个 8 又落在哪里？
+
+<details>
+<summary>核对线程和元素</summary>
+
+`k = 4, j = 1`，`36 ^ 1 = 37`。两者的编号与 4 按位与都为 4，这组要求降序。线程 36 写格 37，线程 37 写格 36。最后线程 36 写 `G[486 + 36] = 5`，输入 518 对应的 8 由线程 388 写到 `G[874]`。切换运行 B 看另一次分区的结果。[逐步推导](knowledge.md#线程-36-的搭档和输入-518-的去向)
+
+</details>
+
+## 已经归还的槽位为什么还不能复用
+
+[四槽回放](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.html#ring)中依次完整归还 0、2，为什么 tail 仍为 1？若两个 Warp 并发归还，最终全局 count 和 max 相同，能保证原版一定推进了 tail 吗？
+
+<details>
+<summary>核对回收边界</summary>
+
+归还 0、2 时累计 2 条，最大编号加一为 3，编号 1 仍在用。等归还 1，才可将边界推进至 3。并发情况下，各线程手上的局部返回值对应不同时刻，可能都错过相等的判断。[原版交错顺序与复现](knowledge.md#为什么原版有时先报错再显示通过)
+
+</details>
+
+## 九个顶点为什么要除以八
+
+打开[曲线 82](../cpp/3_CUDA_Features/cdpBezierTessellation/cdpBezierTessellation.html#child)。父网格的块 1、线程 18 和子线程 4 各自确定哪个下标？如果把 `idx / (nTessPoints - 1)` 改成 `idx / nTessPoints`，最后一个顶点会落在哪里？把 P₁ 放到端点中点后，会启动几个线程？
+
+<details>
+<summary>核对两层下标和端点</summary>
+
+父线程确定曲线下标 82。子线程 4 写该曲线下标 4 的顶点，`u = 4/8 = 0.5`。9 个顶点之间有 8 段，最后一个线程用 `8/8 = 1` 得到 P₂，改用 `8/9` 就会漏掉这个端点。把 P₁ 放到 M 后得到 4 个顶点，依旧启动 32 个子线程，其中 4 个写入。[源码和实测](knowledge.md#cdpbeziertessellation-一条曲线如何分给一个-warp)
+
+</details>
+
+## 为什么输入 582 写到下标 395
+
+在[根节点交互图](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.html#scan)选择输入 582。右上区第 2 列最初是 62，后来变成 378，最后变成 440。分别是谁写的，表示什么？线程 70 是 lane 6，为什么只给本轮起点加 4？切到下一轮，试着预测输入 614 的去向。
+
+<details>
+<summary>核对三个数和两次写入</summary>
+
+Warp 2 的 lane 0 首先写入该 Warp 的 62 个右上点的计数。Warp 1 负责右上整行的前缀和，Warp 0 加上左上区总数。线程 6 再取前一格的结束下标，写入 `smem[6] = 256 + 69 + 53 = 378`。搬完后 Warp 2 的 lane 0 写回 `378 + 62 = 440`，所以这一组占 `[378,440)`。
+
+第三轮开始前已写右上点 5 + 8 个，lane 6 之前只有 0、2、3、5 命中，因此输入 582 写到 `378 + 13 + 4 = 395`。整轮有 9 个右上点，下一轮从 `391 + 9 = 400` 开始。输入 614 还是 lane 6，这次前六个 lane 都没有命中右上，直接写 400。[推导与源码](knowledge.md#cdpquadtree-一个点写到哪里)
+
+</details>
+
+## 为什么 288 还要拷回 288
+
+打开[四叉树逐层图](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.html#tree)，选择“582 · 追踪子节点”。深度 2 的块号为 0，层内编号为 4，整个数组的下标为 9。它为什么把 `tree + 37` 传给子网格？下一层的块 2 对应哪一个节点？对照“582 · 需要拷回”和“0 · 直接返回”，两个点最后为什么都能从 A 读取？
+
+<details>
+<summary>核对指针、线程号和最终数组</summary>
+
+这一组从层内编号 4 开始，四兄弟在整棵树中的首地址为 `tree + 9`。减去 `4 & ~3 = 4` 后得到本层起点 5，跳过本层的 16 个位置得到下一层起点 21。层内编号 4 的孩子从 `4 × 4 = 16` 开始，子网格收到 `tree + 21 + 16 = tree + 37`。新网格块 2 接手 `tree[39]`，层内编号 18，覆盖 `[279,295)`。
+
+输入 582 在深度 2 从 A[288] 写到 B[288]，下标相同但两份数组独立。深度 3 恰好剩 16 个点，由线程 `288 - 279 = 9` 把这个点从 B 拷回 A。输入 0 继续到深度 4，已写到 A[435]，叶子可以直接返回。[源码与逐层数值](knowledge.md#cdpquadtree-从父节点到叶子)
+
+</details>
+
 ## 查两次 2 为什么得到两个 1
 
 打开[边界图](../cpp/4_CUDA_Libraries/cubDeviceFind/cubDeviceFind.html#bounds)，选“有两个 2”。在 `{0,2,2,4,6,8}` 中查询 `{2,2}`，下界为何是 `{1,1}`？改查 3 或 9，边界各是多少？如果 `FindIf` 在 5 个元素中没有命中，又该怎样判断？
@@ -1950,6 +2108,7 @@ n = 4 时 x 转成 1，点积为 0。n = 12 时 x 转成 1 + 2⁻¹⁰，点积�
 | 想回顾什么 | 推导和代码 |
 | --- | --- |
 | CUB、cuBLAS、cuDNN 能在同一条推理流程里一起用吗？ | [卷积、矩阵乘法与候选框处理](knowledge.md#与-cublas-和-cudnn-怎样配合) |
+| DMA-BUF 和 DRM PRIME 如何对应？拿到 fd 并 import 就得到虚拟地址了吗？ | [导入、映射和完成通知](knowledge.md#从-drm-prime-到-cuda-外部内存) · [CUDA 导入调用](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L133) |
 | 前四个 GEMM 和 simple 版也用 Tensor Core 吗？看到 `wmma::` 就能确定正在做矩阵乘加吗？ | [五个简版的乘加位置与 WMMA 分工](knowledge.md#前四个-gemm-也用-tensor-core-吗) · [对照 TF32 的转换与乘加](../cpp/3_CUDA_Features/tf32TensorCoreGemm/tf32TensorCoreGemm.cu#L789) |
 | 流捕获和手动建图怎样选？五次提交变一次怎么算？和 TensorFlow 1.x 有什么相似之处？ | [选型、开销与执行层次](knowledge.md#哪些场合用流捕获或显式建图) |
 | 没有 clear 会不会让三个节点相互等待？ | [多出直接依赖和成环的区别](knowledge.md#跳过-clear-会产生循环依赖吗) |

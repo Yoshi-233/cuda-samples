@@ -16,6 +16,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # Source file
 # Add target for localityDomainsDrv
+# 主程序通过 Driver API 管理 SM 资源和虚拟内存，没有自定义核函数，入口在 .cpp 中。
 add_executable(localityDomainsDrv localityDomainsDrv.cpp)
 
 target_compile_options(localityDomainsDrv PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
@@ -28,6 +29,7 @@ target_include_directories(localityDomainsDrv PRIVATE
     ${CUDAToolkit_INCLUDE_DIRS}
 )
 
+# 链接驱动接口还要求运行时驱动识别局部域属性。编译通过只说明头文件和链接条件满足。
 target_link_libraries(localityDomainsDrv PUBLIC
     CUDA::cuda_driver
 )

@@ -16,6 +16,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # Source file
 # Add target for localityDomains
+# 这里用 Runtime API 读取设备资源并创建流与池。需要提供局部域定义的工具包头文件，运行时还要核对驱动支持。
 add_executable(localityDomains localityDomains.cu)
 
 target_compile_options(localityDomains PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)

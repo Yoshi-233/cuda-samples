@@ -72,7 +72,7 @@
 | 要回答的问题 | 用哪个操作 | 对照源码 |
 | --- | --- | --- |
 | 还有人有任务吗？是否全部完成了？ | `__any_sync`、`__all_sync` | [32 个线程处理 35 个点](simpleVoteIntrinsics.md#让一个-warp-分批处理-35-个点) |
-| 哪些 lane 投了真？总共多少个？ | `__ballot_sync` 生成位图，`__popc` 数其中的 1 | [reduce7 选出参与者](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L638) 和 [按象限计数](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L348) |
+| 哪些 lane 投了真？总共多少个？ | `__ballot_sync` 生成位图，`__popc` 数其中的 1 | [reduce7 选出参与者](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L638) 和 [按象限计数](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L376) |
 | 怎样拿到同组另一个线程手里的值？ | `__shfl_sync` 指定来源，`__shfl_down_sync` 按距离取值 | [取 3 号线程的 103](simpleVoteIntrinsics.md#投票和内存同步) 和 [warpReduceSum](../cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L97) |
 | 哪些线程要等共享内存写完？ | 同一个 warp 的参与者可用 `__syncwarp`，整个块可用 `__syncthreads()` | [矩阵分块的两次同步](#两次同步各在等什么) |
 
@@ -3063,7 +3063,7 @@ cp "$src"/cuda_{f,yuv_f}_{1,2}.yuv "$run_dir/"
 
 UV 每行有 960 对样本，每对占 2 字节，整帧共 3110400 字节。对照上面的三平面例子，色度坐标还是 (50, 25)，这里的 U 和 V 放在同一行相邻的两个字节。帧的平面数、底层分配数和传入的不同 fd 数要分别确认。
 
-同为文件描述符，下一例的 [eglGetStreamFileDescriptorKHR](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L182) 导出的是 [EGLStream 通道](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_stream_cross_process_fd.txt)。第 3 章 [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L112) 导出的是共享存储。sync_file fd 则关联同步栅栏。
+同为文件描述符，下一例的 [eglGetStreamFileDescriptorKHR](../cpp/2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU/main.cpp#L182) 导出的是 [EGLStream 通道](https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_stream_cross_process_fd.txt)。第 3 章 [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L123) 导出的是共享存储。sync_file fd 则关联同步栅栏。
 
 ## 两个进程如何共用一条 EGLStream
 
@@ -3211,8 +3211,8 @@ cmake --build "build/$sample" --target "$sample" --parallel
 | --- | --- | --- |
 | 100% | [cudaTensorCoreGemm](../cpp/3_CUDA_Features/cudaTensorCoreGemm/cudaTensorCoreGemm.cu#L716) | 从线性层读到 warp 共同执行的矩阵乘加，再追到 PTX 与 SASS。其余精度先看差异。 |
 | 95% | [simpleCudaGraphs 流捕获](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_capture.cu#L76) 与 [显式建图](../cpp/3_CUDA_Features/simpleCudaGraphs/simpleCudaGraphs_explicit.cu#L97) | 把输入拷贝、两级归约、结果回读和主机回调连起来，何时记录、实例化和重复提交？ |
-| 95% | [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L112) | 此处导出的是页对齐的锁页主机内存，和 EGLStream 的 fd 有何区别？ |
-| 90% | [memMapIPCDrv](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L195) 和 [ptxjit](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L157) | 跨进程共享分配时各自怎么映射？驱动怎样链接 PTX？ |
+| 95% | [dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L123) | 此处导出的是页对齐的锁页主机内存，和 EGLStream 的 fd 有何区别？ |
+| 90% | [memMapIPCDrv](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L206) 和 [ptxjit](../cpp/3_CUDA_Features/ptxjit/ptxjit.cpp#L157) | 跨进程共享分配时各自怎么映射？驱动怎样链接 PTX？ |
 | 90% | [globalToShmemAsyncCopy](../cpp/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu#L154) | 分别追踪下一块数据的搬运与当前块的计算。 |
 | 70%～80% | [jacobiCudaGraphs](../cpp/3_CUDA_Features/jacobiCudaGraphs/jacobi.cu#L407) 和 [warpAggregatedAtomicsCG](../cpp/3_CUDA_Features/warpAggregatedAtomicsCG/warpAggregatedAtomicsCG.cu#L50) | 原图参数变化了怎样复用？同一个 warp 可以怎样减少原子更新？ |
 | 30%～50% 起步 | 动态并行先读 [cdpSimplePrint](../cpp/3_CUDA_Features/cdpSimplePrint/)，其余递归算法与专用硬件示例按需回看 | 先认出谁启动了子任务、依赖什么设备条件，暂时跳过重复算法的实现细节。 |
@@ -4906,6 +4906,462 @@ T400 运行原例时，VMM 为 1、通用压缩为 0，返回 [EXIT_WAIVED](../c
 3. `10485760 = 1706 × 6144 + 4096`。编号 0～4095 的线程各处理 1707 项，其余线程处理 1706 项。线程 4095 最后访问 10485759。线程 4096 最后访问 10479616，再加 6144 正好等于 n，循环条件不成立。
 
 [计时区间](../cpp/3_CUDA_Features/cudaCompressibleMemory/saxpy.cu#L129)只包含一次 SAXPY，分配和初始化在区间外。读 x、读 y、写 z 对应每项 `16 + 16 + 16 = 48` 字节，合计 503316480 字节，即 480 MiB。毫秒换秒乘 1000，字节换十进制 TB 除以 10¹²，合起来就是 `503316480 / 6.771 / 10⁹ ≈ 0.0743 TB/s`。原例按三位小数打印 0.074 TB/s。单次结果适合复核单位，未测可压缩显存的性能。
+
+## 从 DRM PRIME 到 CUDA 外部内存
+
+[DRM PRIME](https://docs.kernel.org/gpu/drm-mm.html#prime-buffer-sharing) 通过 DMA-BUF 共享缓冲区。`drmPrimeHandleToFD` 导出 fd，`drmPrimeFDToHandle` 导入后得到接收方的 GEM handle。它和 CPU 指针、设备访问地址是不同的概念。用户态可以把句柄直接交给支持它的接口，设备地址由相应驱动建立。图像格式、平面偏移、行跨度等仍需双方约定。
+
+[dmabufInterop](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L153) 的生产者用 [cuMemAllocHost](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L118) 申请锁页主机内存。4096 个 int 占 16 KiB，按本机 4 KiB 页对齐。原始申请再留一页供起点对齐。`allocBase` 留到释放，`alignedPtr` 用来写数据和[导出 DMA-BUF](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L123)。[导入](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L141)得到 `CUexternalMemory`，[映射](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L146)才得到 CUDA 设备地址。块 2 的线程 6 写入 `2 × 256 + 6 = 518` 号元素，偏移 2072 字节，值为 `0x1000 + 518 = 4614`。消费者通过自己的映射验证同一偏移。按 [CUDA Driver API](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-driver-api/group__CUDA__EXTRES__INTEROP.html) 的要求，映射成功的缓冲区用完还需 `cuMemFree`。原例[清理段](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L183)漏了这一步。
+
+[两个子进程](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L492)在父进程初始化 CUDA 前创建。单卡 IPC 的[子进程](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L202)先初始化 CUDA 和选卡，再等父进程的 `G`。生产者[等待写入完成](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L215)才发 fd。[sendFd](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop_helpers.h#L52) 的普通数据是一个 `F`，控制消息携带 `SCM_RIGHTS`。[父进程](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L247)接收、导入并校验，[等待核函数完成](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L264)后回 `A`，告知生产者可以回收。ACK 表达读完的时机，校验结果另看返回状态。跨卡版在两端[选不同设备](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop.cu#L324)，底层仍为主机内存。
+
+[SCM_RIGHTS](https://man7.org/linux/man-pages/man7/unix.7.html) 传递文件引用。临时显存实验中普通 write/read 只传整数 39，接收方检查该编号得到 EBADF。改用 [recvmsg](../cpp/3_CUDA_Features/dmabufInterop/dmabufInterop_helpers.h#L94) 后接收方得到 3。预先用其他文件占住 3 时得到 5，4 是通信 socket。每次收发两端的 inode 和长度一致。T400 的主机分配导出属性为 0，原例跳过。改用设备显存的对照能导出和传递，但 CUDA 导入返回 801。两次测试都没有证实 DMA-BUF 导入后的 GPU 读取。
+
+## memMapIPCDrv 中的两套地址
+
+[父进程](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L469)统一管理显存，子进程计算。[main](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L655) 按参数个数分工。Linux 的 [spawnProcess](../Common/helper_multiprocess.cpp#L149) 在 fork 后用 execvp 重新运行可执行文件。子进程参数 `devId` 是设备编号，`id` 是工作进程序号。父进程不参加轮换。原例为每张入选 GPU 启动一个计算子进程。
+
+| 共享的内容 | 传递或使用方式 |
+| --- | --- |
+| [主机控制数据](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L64) | 本机 `sizeof(shmStruct) = 16`，含进程数量、屏障计数和放行标志。子进程通过父 PID 拼出共享内存名。 |
+| [设备物理分配](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L200) | 有 N 个工作进程便创建 N 份，每份 4 MiB，全部由[第一张入选的卡](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L597)提供。事先声明 [POSIX fd 类型](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L90)，用 [cuMemExportToShareableHandle](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L206) 导出。 |
+| [每个子进程的设备地址](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L388) | 每个子进程都收到全部 N 个 fd，预留 N × 4 MiB 连续虚拟地址。逐份[导入、映射、释放临时句柄](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L234)，最后为本进程使用的设备[授权读写](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L251)。 |
+
+上一例和本例都能用 [SCM_RIGHTS](../Common/helper_multiprocess.cpp#L423)。本例通过 Unix 域数据报套接字[逐份发给每个子进程](../Common/helper_multiprocess.cpp#L447)，传递的是 [CUDA VMM 分配的共享句柄](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-driver-api/group__CUDA__VA.html)。应按分配时指定的类型选择导入 API，单看 C 类型是 int 无法判断用途。
+
+[cuMemMap](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L240) 的第一个参数 `d_ptr + i × mapSize` 决定第 i 份分配在本进程虚拟地址中的起点。第三个参数 0 表示每份物理分配从自己的开头映射。两个进程的 `d_ptr` 可以不同，编号相同的区间对应同一份底层存储。映射保留引用，故可以先 [cuMemRelease](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L246) 并[关闭 fd](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L398)。子进程用完后[解除映射并归还地址](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L265)，父进程[等待子进程后释放原始句柄](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L640)。
+
+### 哪个进程最后写入
+
+原例在 T400 只有一个工作进程。临时副本让两个或三个进程共用同一张 T400，保留原核函数和轮换公式，每轮在所有写入完成后抽读首字节、下标 518 和末字节，补一道屏障等待抽读结束。下表是三个进程的实测值，P 表示进程，B 表示物理分配。每次写入的值等于进程序号。
+
+| 轮次 i | P0 写 | P1 写 | P2 写 | B0、B1、B2 的下标 518 |
+| --- | --- | --- | --- | --- |
+| 0 | B0 | B1 | B2 | 0、1、2 |
+| 1 | B1 | B2 | B0 | 2、0、1 |
+| 2 | B2 | B0 | B1 | 1、2、0 |
+
+[每轮的目标](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L405)是 `(i + id) % N`。[核函数](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc_kernel.cu#L31)逐字节写，每块 128 线程，实测 48 块。块 4 的线程 6 从 `4 × 128 + 6 = 518` 开始，每次加 6144，依次访问 518、6662、12806 等。上一例是 int，这里的 518 直接表示字节偏移。
+
+[启动屏障](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L359)等父进程和 N 个子进程，防止父进程在接收端就绪前发 fd。计算时先用 [cuStreamSynchronize](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L418) 等本进程的 GPU 流写完，再由 [barrierWait](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L424) 等 N 个子进程全部到达。这样下一轮才可以覆盖上一轮写过的缓冲区。
+
+最后一轮 i = N − 1，进程 p 写到 `(p − 1 + N) % N`。所以 [进程 id 拷回 B[id]](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L436) 应读到 [`(id + 1) % N`](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L441)。三个进程分别检查全部 4194304 字节，错误计数都为 0。单卡实验没有覆盖跨卡访问。
+
+[原例发现错误](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L444)仅打印并跳出循环，清理后仍[返回成功](../cpp/3_CUDA_Features/memMapIPCDrv/memMapIpc.cpp#L465)。[上游 PR #512](https://github.com/NVIDIA/cuda-samples/pull/512) 在独立分支修复本例与 simpleIPC、streamOrderedAllocationIPC 的校验状态传递。修复版在子进程清理后报告校验失败，父进程等待其他工作进程退出并完成资源回收，再向调用者返回失败。
+
+## localityDomains 如何配对计算与显存
+
+[这个 Runtime 示例](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L44)做两次独立的选择。假设 GPU 0 报告两个局部域，跟踪 i = 1。域的完整标识是设备 0、局部域 1。同一张卡上的不同域有各自的 SM 和设备内存，独立工作负载可以尝试将计算和主要访问的数据放在同一域。[CUDA 局部域指南](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-programming-guide/04-special-topics/locality-domains.html)
+
+| 路径 | 源码中的选择与回查 |
+| --- | --- |
+| 计算 | [查询设备 SM 资源](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L85)后给 `params[1]` 设置[按局部域选择的标志和编号 1](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L91)。清零后 `smCount = 0` 表示自动发现符合条件的数量。[拆分](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L99)的 `result[1]` 生成[资源描述符、Green Context 和流](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L112)。[回查流](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L124)时，先确认 flags 有对应标志，再看域号。 |
+| 显存 | [poolProps.location](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L147) 同时指定设备 0 和域 1。创建池后[分配 1 MiB](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L153)。`pools[1]` 指定来源，`streams[1]` 决定分配操作与其他工作的顺序。[指针查询](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L164)成功后 `localityDomainOrdinal = -1` 表示未局部化。 |
+| 配对 | 实际项目还需让 `streams[1]` 上的核函数处理 `localizedPtrs[1]`。原例只回查属性，随后[异步释放、等待、销毁流、上下文和池](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L178)，没有提交计算或测量加速比。 |
+
+[Green Context](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-programming-guide/04-special-topics/green-contexts.html) 可以按 SM 数量划分计算资源，不要求先有多个硬件局部域。分组本身不保证两个核函数同时执行。单独做的 T400 对照用普通设备内存池，每条流在独立的 1 MiB 缓冲区写 262144 个 32 位元素，启动 2048 块 × 128 线程，记录流标签、SM 编号和下标低 16 位。块 4 的线程 6 写下标 518，偏移 2072 字节。两条普通流各观察到 SM 0～5，改用两个 Green Context 后分别观察到 0、1 和 2～5。这些编号是当次测量结果，不能用它们推断 T400 有两个局部域。
+
+原例把两个计数初始化为 0，未检查查询错误。[第 74 行](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L74)的跳过分支既可能来自成功查询的 0，也可能来自保留初值。本机单独用非零初值复核，两次查询都返回 cudaErrorInvalidValue 且初值未变。
+
+## localityDomainsDrv 的连续虚拟地址
+
+[Runtime 例子](../cpp/3_CUDA_Features/localityDomains/localityDomains.cu#L153)从不同池各取 1 MiB，两次分配没有相邻保证。[Driver 例子](../cpp/3_CUDA_Features/localityDomainsDrv/localityDomainsDrv.cpp#L145)先用域 0 的属性查最小粒度 `G`，整段只[预留一次 GPU 虚拟地址](../cpp/3_CUDA_Features/localityDomainsDrv/localityDomainsDrv.cpp#L151)。假设域数为 2、`G = 2 MiB`、基址为 `0x10000000`，区间均左闭右开。
+
+| i | [虚拟地址](../cpp/3_CUDA_Features/localityDomainsDrv/localityDomainsDrv.cpp#L157) | [物理分配与映射](../cpp/3_CUDA_Features/localityDomainsDrv/localityDomainsDrv.cpp#L165) |
+| --- | --- | --- |
+| 0 | `[0x10000000, 0x10200000)` | 在 GPU 0 的域 0 创建 A，从 A 的第 0 字节映射 |
+| 1 | `[0x10200000, 0x10400000)` | 在 GPU 0 的域 1 创建 B，从 B 的第 0 字节映射 |
+
+[cuMemMap](../cpp/3_CUDA_Features/localityDomainsDrv/localityDomainsDrv.cpp#L168) 的第一个参数按字节移动到 `base + i × G`，第三个参数相对于本次的分配句柄，当前接口要求为 0。映射后还需[设置读写权限](../cpp/3_CUDA_Features/localityDomainsDrv/localityDomainsDrv.cpp#L176)。显存放置可选局部域，访问控制按整张设备生效。要让计算靠近显存，应用还要在[域 1 的流](../cpp/3_CUDA_Features/localityDomainsDrv/localityDomainsDrv.cpp#L110)提交使用 `localizedPtrs[1]` 的任务。假设按 32 位元素写入，块 4、每块 128 个线程、块内线程 6 写下标 518，地址为 `0x10200000 + 518 × 4 = 0x10200818`。原例只[回查分配属性](../cpp/3_CUDA_Features/localityDomainsDrv/localityDomainsDrv.cpp#L189)，没有启动核函数。[CUDA 局部域指南](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-programming-guide/04-special-topics/locality-domains.html)
+
+[cuMemRelease](../cpp/3_CUDA_Features/localityDomainsDrv/localityDomainsDrv.cpp#L178) 放掉当前句柄引用，映射仍使分配存活。所有读写结束后[逐段取消映射，整段归还地址](../cpp/3_CUDA_Features/localityDomainsDrv/localityDomainsDrv.cpp#L208)。所有映射和句柄引用都释放后，物理存储才可回收。[Driver API 虚拟内存管理](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-driver-api/cuda_driver_api/group__CUDA__VA.html)
+
+T400 上另做普通设备内存对照。实测 `G = 2097152` 字节，A、B 分别填 `0x11`、`0x22`。从 `base + G - 2` 一次拷出 4 字节，得到 `11 11 22 22`。为了交换映射，第一次保留两个句柄。等待写完、读完，取消映射，按 B、A 顺序重新映射并设置访问权限，再释放句柄。未改写内容，同一地址读出 `22 22 11 11`。这验证了虚拟地址的连续性和句柄释放后的映射有效性。局部域放置与性能尚未实测。
+
+## cftUnicastPut 的发送与接收
+
+[默认启动](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L759)在同一条流上先发数据，再发通知并等收件。按[源码常量](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L480)是 100 个 block，每块 [8192 字节](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L120)，每个进程发 819200 字节。示例 [README](../cpp/3_CUDA_Features/cftUnicastPut/README.md#L84) 中的 1000 块需要显式传入。以下用三个 MPI 进程讲清方向，假设同一台机器上每个进程各用一张卡。
+
+| 在 rank 1 看什么 | 方向和作用 |
+| --- | --- |
+| [环形关系](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L544) | 数据按 0 → 1 → 2 → 0 传递。rank 1 的 `sendRank = 2`，`recvRank = 0`。 |
+| [交换端点句柄](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L688) | rank 1 把自己的接收端点交给 0，并从 2 取得端点句柄，导入到当前进程的 `leId + 2`。端点 ID 属于各自进程，跨进程传递的是句柄。 |
+| [两个入口](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L712) | 每张卡用 `cuMemMap` 把自己的接收显存映射给本地 `exportPtr`，再用 [cuLogicalEndpointBindMem](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L737) 将同一分配绑到自己的端点。各进程绑定后汇合。远端通过导入的端点 ID 和字节偏移定位这份显存。 |
+
+[填数](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L310)时，每块 32 个线程协作填 2048 个 int。rank 1 的 block 4、线程 6 在第 17 次迭代写 `smemBuf[6 + 16 × 32] = 2048 + 518 = 2566`。块内同步后，线程 0 通过 [fence_proxy_async 和 fabric_try_put](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L320) 发整块。块起点为 `4 × 8192 = 32768` 字节，跟踪的值落在 rank 2 接收区字节偏移 `32768 + 518 × 4 = 34840`，即 int 下标 8710。[接收校验](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L777)算出 `1 × 2048 + 8710 % 2048 = 2566`。块号只改变落点，同一发送方的每块内容相同。
+
+[putBar](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L330) 跟踪本块发出的操作，1 个线程到达，按每 16 字节一个单位计 512，完成后还要检查错误报告。成功路径上，同流第二个核函数等全部数据块结束，再向 2 的同步区[写 16 字节标志](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L386)。rank 1 随后[轮询自己接收区的第一个标志字](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L423)，等 0 发来通知。该标志说明上游已发完，不能说明下游已消费数据。[NVIDIA CFT 指南](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-programming-guide/04-special-topics/compute-fabric-transport.html)
+
+单卡对照只复用了填数、邻居计算和校验代码。用 rank 编号代替端点句柄，数据先从 T400 拷回主机再用 MPI 传递。三个进程在下标 8710 分别收到 4614、518、2566。这只验证了数据方向和下标，未执行真实 CFT 指令或跨卡通知。
+
+## cftUnicastPut 的两处计数
+
+使用 `--counted` 时，先[检查硬件能力](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L470)，再[给端点启用计数](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L660)。每个进程把自己的接收显存[清零](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L722)，在 819200 字节数据后复用 16 字节同步区的前 8 字节作为计数器，起点满足 256 字节对齐。默认模式的标志和这个计数器在不同运行模式下使用。[一次启动](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L750)就能完成发送和接收等待。
+
+| 跟着 rank 1 读 | 方向、地址和单位 |
+| --- | --- |
+| [发给 2](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L237) | block 4 的线程 0 把共享内存里的 8192 字节发往 2。`offset = 32768` 选数据位置，`counterOffset = 819200` 选同一远端端点的计数器。所有块的数据偏移不同，计数器偏移相同。 |
+| [本块等发送](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L248) | `putBar` 在 rank 1 本块的共享内存里，等一次线程到达和 `8192 / 16 = 512` 个传输计数单位。屏障阶段完成后再读错误报告。 |
+| [本卡等接收](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L284) | 只有 rank 1 的 block 0 线程 0 用 `counterPtr` 轮询本卡计数器，等 0 发来的总字节数达到 `100 × 8192 = 819200`。它无需先等本卡其他 block。CPU 在[流同步](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L763)处等整个核函数结束，才拷回校验。 |
+
+[PTX 的计数规则](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#fabric-counted-completion-mechanism)按目标数据的字节数计，更新是系统作用域的原子操作，每次更新多少字节没有固定保证。中途的数值无法定位哪些块已到。最终值能用来等待这批数据的前提是初值、总量、写入范围和发送次数都正确。发送方还要检查操作状态。传输可能部分执行，带计数的请求出错后不能直接重发。[NVIDIA CFT 错误处理](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-programming-guide/04-special-topics/compute-fabric-transport.html)
+
+本地单卡实验沿用 rank 1 的填数公式，用普通显存写入和 `atomicAdd` 模拟每块记一次账，每轮结束后才读回，未执行跨卡 CFT。先只写块 1～99，累计 811008 字节，`received[8710] = 2566`，`received[0] = 0`。补写块 0 后总计 819200，首元素 2048，全对。重置后刻意漏写块 0、重复写块 4，同样累计 819200，却有 2048 个 int 不匹配。计数和[逐项校验](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L777)回答不同问题。
+
+示例[解析并打印错误](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L180)，没有自动恢复。如果计数无法达到目标，[调试等待](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L158)约 30 秒后报告超时，调用方执行 `__trap()`。定义 `NDEBUG` 时没有该超时。正常完成后[所有进程汇合](../cpp/3_CUDA_Features/cftUnicastPut/cft_unicast_put.cu#L803)，释放导入的端点引用，解绑并销毁自己的端点，归还编号后再释放 VMM 资源。
+
+## cdpSimplePrint 谁启动了子网格
+
+[CPU 只启动一次](../cpp/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu#L174)，`<<<2, 2>>>` 表示每个网格 2 块，每块 2 线程。默认 `max_depth = 2`，实际打印深度 0、1。每个线程的 `depth` 是按值传入的参数。[先加一再判断](../cpp/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu#L99)，到达上限就返回。[第 107 行](../cpp/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu#L107)在所有线程的执行路径上，所以每个未到上限的父线程各启动一个完整的子网格。每个父块产生 `2 个线程 × 2 个子块 = 4 个子块`。
+
+| 打印深度 | 本层网格 | 本层块 | 本层线程 | 谁发起 |
+| --- | ---: | ---: | ---: | --- |
+| 0 | 1 | 2 | 4 | CPU |
+| 1 | 4 | 8 | 16 | 上层 4 个线程 |
+| 2（最大深度至少为 3） | 16 | 32 | 64 | 上层 16 个线程 |
+
+每个网格的 `blockIdx.x` 都重新从 0 开始。[全局计数器](../cpp/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu#L39)让每块的线程 0 通过 [atomicAdd 取旧值](../cpp/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu#L87)，写进本块的 `s_uid`。第一次同步保护另一个线程对编号的读取。[print_info](../cpp/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu#L45) 只让当前块线程 0 打印，末尾同步让本块两个线程都经过打印步骤才继续。缩进表示深度，编号分配和打印顺序可能不同。
+
+跟踪 UID 0 的线程 1。它发起 `cdp_kernel<<<2, 2>>>(2, 1, 1, 0)`。两个子块都收到父线程号 1 和父块号 0，打印均由各自的线程 0 执行。在一次 T400 运行中，这两行是 `BLOCK 6 launched by thread 1 of block 0` 和 `BLOCK 7 launched by thread 1 of block 0`。这两个编号会随运行变化。传给子网格的是父块编号的整数值，每个子块都另有自己的共享内存。[父网格的完成包含后代网格的完成](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-programming-guide/04-special-topics/dynamic-parallelism.html)，因此 [CPU 在末尾等待](../cpp/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu#L180)就覆盖了整棵启动树。父线程提交一次启动后可以继续执行。
+
+[构建开关](../cpp/3_CUDA_Features/cdpSimplePrint/CMakeLists.txt#L35)启用了可分离编译。本次构建可见 `-rdc=true`、设备链接和 `-lcudadevrt`。本机 nvcc 13.2.51 编出的 PTX 先调用 `__cudaCDP2GetParameterBufferV2`，再向偏移 0、4、8、12 字节写入最大深度、下一层深度、父线程号和父块号，随后调用 `__cudaCDP2LaunchDeviceV2`。这些内部符号用于观察编译结果。
+
+在仓库根目录复现 T400 的三层输出，可以逐层数含 `BLOCK` 的打印行，核对 2、8、32，合计 42。
+
+```bash
+cmake -S cpp/3_CUDA_Features/cdpSimplePrint -B build/cdpSimplePrint -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/cdpSimplePrint --parallel 2
+./build/cdpSimplePrint/cdpSimplePrint -depth=3
+```
+
+## cdpSimpleQuicksort 如何确定子区间
+
+[run_qsort](../cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu#L154) 从 CPU 启动 `<<<1, 1>>>(data, 0, 127, 0)`。每个网格仅有一个线程，串行扫描当前区间，分完后由这个 GPU 线程启动最多两个独立的子网格。各层沿用同一块全局显存，只改变闭区间和递归深度。
+
+用本机[种子 2047](../cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu#L176)生成的 128 个元素，按 0 起始下标跟踪[第一轮分区](../cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu#L85)。取中间下标 63 的值 25 作为比较基准。左指针跳过小于 25 的值，右指针跳过大于 25 的值。[交换](../cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu#L116)保存好的两个数后，左右指针各前进一格，即使两边都等于 25 也能继续推进。
+
+| 第几次交换 | 左端下标和值 | 右端下标和值 | 交换后的观察 |
+| --- | --- | --- | --- |
+| 1 | `0 → 126` | `125 → 15` | 右指针先跳过下标 127 的 59、126 的 106，交换后指针指向 1 和 124。 |
+| 2 | `2 → 30` | `123 → 6` | 左指针跳过 1 的 8，右指针跳过 124 的 76。 |
+| 16 | `28 → 116` | `63 → 25` | 值 25 移到下标 28，原下标 63 变成 116。局部变量 `pivot` 仍为 25。 |
+| 23 | `36 → 91` | `41 → 22` | 下标 37～40 的值为 6、20、2、8。左指针继续到 41，右指针停在 40。 |
+
+[指针相减](../cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu#L125)得到元素下标，`nright = 40` 是左段终点，`nleft = 41` 是右段起点。此时左段最大值 25，右段最小值 26，两段内部仍待排序。GPU 分别启动[左段](../cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu#L135)和[右段](../cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu#L146)。父线程在启动前对全局内存的写入对子网格可见，两段互不重叠，允许并发。销毁流保留已提交的工作，CPU 在[根网格启动后](../cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu#L166)等整棵树完成。[动态并行执行模型](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-programming-guide/04-special-topics/dynamic-parallelism.html) · [流销毁语义](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-runtime-api/group__CUDART__STREAM.html)
+
+[停止条件](../cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu#L79)是深度至少 16 或 `right - left <= 32`。两端都算，所以最多 33 个元素就会直接进入[选择排序](../cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu#L43)。宏名 `INSERTION_SORT` 和英文注释容易误导。以右段为例，`[41,127]` 按 51 切成 `[41,67]` 和 `[68,127]`。前一段有 27 个元素，当前线程在第一趟把下标 55 的 26 与下标 41 的 30 交换，无需新启动网格。最终 25 排在下标 40。
+
+```text
+[0,127]  基准 25
+├─ [0,40]  基准 3
+│  ├─ [0,4]  选择排序
+│  └─ [5,40]  基准 5
+│     ├─ [5,6]  选择排序
+│     └─ [7,40]  基准 16 → [7,19]、[20,40] 各自选择排序
+└─ [41,127]  基准 51
+   ├─ [41,67]  选择排序
+   └─ [68,127]  基准 114
+      ├─ [68,116]  基准 100 → [68,100]、[101,116] 各自选择排序
+      └─ [117,127]  选择排序
+```
+
+T400 实测共有 7 个分区网格和 8 个收尾网格。原例[只校验相邻元素是否非降序](../cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu#L192)，临时跟踪版额外逐项比较 CPU 的 `std::sort` 结果。从根目录复现输入时可用 `-v=1`，本分支[单字母参数处理](../Common/helper_string.h#L103)会让 `-v` 保留开头的连字符，无法匹配 `v`。原例打印输入和校验结果，分区树来自临时跟踪。
+
+```bash
+cmake -S cpp/3_CUDA_Features/cdpSimpleQuicksort -B build/cdpSimpleQuicksort -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/cdpSimpleQuicksort --parallel 2
+./build/cdpSimpleQuicksort/cdpSimpleQuicksort -num_items=128 -v=1
+```
+
+## cdpAdvancedQuicksort 如何分配写入位置
+
+[打开离线交互图](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.html)，选线程 518，切换运行 A、B，再比较 512 和 1024。图中两次记录来自同一输入的 T400 临时跟踪版，展示的是第一轮分区结果，后续还会排序。
+
+[默认输入](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L600)有 100 万个元素。课堂改用 `-size=1025 -seed=87 -debug`，在本机生成 0～9 的小整数。按[头文件](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpQuicksort.h#L34)和[启动分支](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L438)，1024 个及以下直接做双调排序。1025 个会启动 3 个块，每块 512 线程，最后一块仅线程 0 继续。第一轮从 `gpudata` 读，左右两组都向同一个 `scratchdata` 写。下标从 0 开始，按元素计。
+
+| 跟踪运行 A | 推导 |
+| --- | --- |
+| [读数](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L169) | Block 1、线程 6 对应 `thread_id = (1 << 9) + 6 = 518`，块内 Warp 0、lane 6。区间起点 0，基准值 `indata[512] = 4`，当前值 `indata[518] = 8`。 |
+| [投票](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L197) | 输入下标 512～543 的 32 个数中，右组 `gt_mask = 0xa2183a76` 有 14 个 1，左组 `lt_mask = 0x5de7c589` 有 18 个 1。最低位对应 lane 0。 |
+| [申请和广播](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L219) | lane 0 对两个计数器分别执行原子加。左侧旧计数 437，留出 437～454。右侧旧计数 493，起点 `1025 - (493 + 14) = 518`，留出 518～531。用 `active.shfl(..., 0)` 广播两段起点。 |
+| [组内编号与写入](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L237) | [PTX 的 %lanemask_lt](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#special-registers-lanemask-lt) 给 lane 6 的低 6 位置 1。`0xa2183a76 & 0x3f = 0x36`，右组里排在它前面的 lane 有 1、2、4、5。`__popc` 得 4，写入 `scratchdata[0 + 518 + 4] = 8`。运行 B 的右侧旧计数 494，写入下标变为 521。两次输入相同、组内编号相同，原子申请顺序可以变化。 |
+
+[第一次 gt_mask 为零](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L203)只说明当前活跃组内无人严格大于基准。改成 `>=` 再投一次，等于基准的值就能分到右侧。本次线程 512 和 1024 的值都为 4，前者所在组有更大的值，4 去左组。尾组只有一个 4，重投后去右组。整轮左侧 486 个，右侧 539 个，两个区间内还没排好序。各 Warp 拿到互不重叠的范围，同一 Warp 靠同组前缀计数区分每个线程的写入位置。
+
+从仓库根目录复现原例，`-verbose` 显示输入和最终结果，临时跟踪的中间位置可在图中查看。
+
+```bash
+cmake -S cpp/3_CUDA_Features/cdpAdvancedQuicksort -B build/cdpAdvancedQuicksort -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/cdpAdvancedQuicksort --parallel 2
+./build/cdpAdvancedQuicksort/cdpAdvancedQuicksort -size=1025 -seed=87 -debug -verbose
+```
+
+## cdpAdvancedQuicksort 谁启动下一轮
+
+[按原子加次序回放](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.html#dispatch) · [两个缓冲区的去向](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.html#children) · [自测](questions.md#谁接手临时数组的下标-522)
+
+### 从线程 518 跟到下一个核函数
+
+[第 248 行](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L248)每个有效线程写一个元素。[第 253～268 行](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L253)只有每个有效 Warp 的 lane 0 更新 `sorted_count`，加的是本组的有效元素数。左右的 `lt_offset` 和 `gt_offset` 用来分配位置，它们在搬数据之前就增加了。`sorted_count` 用来决定由谁启动后续任务，计满时各段内部还要排序。
+
+用 `-size=1025 -seed=87 -debug` 单独记录首层的 33 次原子加。记录按返回的旧值排列，和上节跟踪写入位置的运行 A、B 分开采集。每次先取旧值，再把自己的增量加一次与 `len` 比较。若先原子加、再单独读总数，多个线程都有机会读到最终值。
+
+| 本次报数的线程 | 左 + 右 | 旧值 + 本组数量 | 下一步 |
+| --- | --- | --- | --- |
+| Block 1，块内线程 0，全局 512 | 18 + 14 | 256 + 32 = 288 | 全局线程 518 是这个 Warp 的 lane 6。它参与写入，由 512 代整组计数。 |
+| Block 0，块内线程 64 | 15 + 17 | 992 + 32 = 1024 | 还差一个，当前组退出。 |
+| Block 2，块内线程 0，全局 1024 | 0 + 1 | 1024 + 1 = 1025 | 本次由它读取两段长度、创建流并启动子任务。 |
+
+`atomicAdd` 返回旧值，对同一计数器的每次非零增量都唯一确定一段计数范围。只有最后一次恰好到达 `len`。这里没有全网格集合等待。[普通原子操作](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-programming-guide/05-appendices/cpp-language-extensions.html#atomic-functions)使用 relaxed 内存序。按[动态并行的全局内存可见性规则](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-programming-guide/04-special-topics/dynamic-parallelism.html)，子网格能看到启动线程在启动前可见的写入。原版计数能选出唯一的启动者，仅凭计数无法证明其他线程写出的数据都已对它可见。下述独立修复版先同步活跃组，再由各组的 lane 0 以设备作用域的 acquire/release 原子加交接。
+
+### 两个子区间写到哪里
+
+用 G 表示 [gpudata](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L490)，S 表示 scratchdata。`source_is_indata` 为真表示本层的 `indata` 指向 G，否则本层的 `outdata` 指向 G。父线程[释放当轮计数记录](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L280)后仍保留两个数组。左右子任务分别提交到 `lstream`、`rstream`，各自只处理自己的范围，是否重叠执行由调度决定。[CPU 在这里等整棵任务树完成](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L452)。
+
+| 本次运行 | 下标范围，含两端 | 任务 | 读 → 写 |
+| --- | --- | --- | --- |
+| 1025，左 486 | 0～485 | [双调排序](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L336)，1 块 × 512 线程 | S → G |
+| 1025，右 539 | 486～1024 | [双调排序](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L380)，1 块 × 1024 线程 | S → G |
+| 2048，左 1013 | 0～1012 | 1 块 × 1024 线程收尾 | S → G |
+| 2048，右 1035 | 1013～2047 | [递归分区](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L365)，3 块 × 512 线程，深度 1 | S → G |
+| 1035 再分，左 627 | 1013～1639 | 1 块 × 1024 线程收尾 | G → G |
+| 1035 再分，右 408 | 1640～2047 | 1 块 × 512 线程收尾 | G → G |
+
+接上节运行 A 的写入 `S[522] = 8`。右段的局部下标是 `522 - 486 = 36`，新核函数的线程 36 把它[读入 `sortbuf[36]`](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L101)。整段经共享内存排序后，线程 36 从同一格[写回](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L165) `G[522] = 5`。这组输入排序后所有 8 在 813～921，单看数值无法分辨原来的那个 8。
+
+长度在 2～1024 时，[第 334 行](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L334)用 [`__qsflo`](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L58) 找出 `len - 1` 的最高置位，再取能容纳 `len` 的最小 2 的幂。486 补 26 个，539 补 485 个，空位用 `0xffffffffu`，写回仅覆盖有效元素。长度 1 只需确保数据在 G。超过 1024 且当前深度小于 16 时才继续快排，达到深度上限的大段交给 [big_bitonicsort](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L354)。
+
+把命令改为 `-size=2048 -seed=87 -debug`。首层全局 Warp 49（Block 3、块内 Warp 1）的线程 1568 最后报数，`2016 + (10 + 22) = 2048`。右段在递归时把指针从 `(G, S)` 换为 `(S, G)`，原数据无须额外整段复制。记录中 `S[1013 + 1035 / 2] = S[1530] = 7`，下一层分成 627 和 408。各 Warp 拿到位置的顺序可能改变，下层基准和长度也可能随之改变。此时子网格已经将分区结果写到 G，两个小段都可以先读入共享内存，再原地写回 G。
+
+### 左侧为空能否直接结束
+
+[原版第 287 行](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L287)认为 `lt_len == 0` 表示全相等。[对照实验](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.html#empty-left)中，前 32 个元素是 9、8 交替，其余 993 个为 4，基准值是 4。首个 Warp 全部大于 4，其余各组[重投时使用 >=](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L203)，也全部进入右侧。左 0、右 1025，首组里相邻的 9、8 仍然逆序。T400 上直接调用原版 `run_quicksort_cdp`，10 次都能复现，另两次全 4 对照通过。
+
+[独立上游 PR #513](https://github.com/NVIDIA/cuda-samples/pull/513)记录是否有整组严格大于基准。左侧为空时若存在这样的组，继续排右侧。只有全部相等才直接返回。修复版与 `std::sort` 逐项核对的 529 组数组全部通过。当前学习分支保留原版。
+
+另一个独立限制来自[待处理启动数](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L650)。本机运行 `-size=10000000 -seed=87` 时两版都触发了 `cudaLimitDevRuntimePendingLaunchCount`，在临时构建中将 4096 提至 32768 后均通过。该数字只对应这次实验，PR 没有改动这个上限。
+
+## cdpAdvancedQuicksort 怎样收尾
+
+[四个槽位的回放](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.html#ring) · [跟踪线程 36 或输入 518](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.html#bitonic) · [自测](questions.md#为什么线程-36-没有把原来的-8-写回去)
+
+### 每个分区有一条计数记录
+
+`gpudata`、`scratchdata` 保存元素。[qsortAtomicData](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpQuicksort.h#L46) 保存一个快排区间的左右预留量、已报数的元素个数和分配编号。同一轮快排的所有 Block 共用这一条。实际 `sizeof(qsortAtomicData) = 128`，四个 unsigned 占 16 字节，结构体按 128 字节对齐。[主机预留](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L412) 2²⁰ 条，共 128 MiB。根任务直接使用编号 0，故 `head = 1`，其余三个计数初值为 0。1025 个输入分出 486 与 539 后直接双调收尾，只用编号 0。上一讲 2048 那次，右段 1035 需要再申请编号 1。
+
+[归还记录](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L280)之前，最后报数的线程已把两段长度保存在局部变量里。子区间若要[继续快排](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L358)才申请新记录并清零三个分区计数。整棵任务树结束后，主机才[释放管理结构和记录数组](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L474)。
+
+[分配](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L95)时取 `head` 原子加之前的值作为完整编号，槽位为 `index & (stacksize - 1)`，容量是 2 的幂。把容量缩为 4，编号 4 和 0 都落在槽 0，记录里存完整编号以区分两次使用。[归还函数](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L113)里 `count` 数累计归还了几条，`max` 记录已报告归还的最大编号加 1，`tail` 是回收边界，编号小于它的记录已允许复用。头文件中 count、max 的英文说明容易造成误解，以实际更新语句为准。
+
+以下用 T400 上单线程调用原函数，指定顺序，每次操作都完整结束后再执行下一步。假设每个编号只归还一次，归还了 3 条且最大编号为 2，就能确定归还的是 0、1、2。
+
+| 动作 | head | tail | count | max | 解释 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 预留 0 | 1 | 0 | 0 | 0 | 根分区 |
+| 还 0，申请 1、2 | 3 | 1 | 1 | 1 | 两个子区间 |
+| 先还 2 | 3 | 1 | 2 | 3 | 只归还了 0、2，缺 1 |
+| 申请 3、4 | 5 | 1 | 2 | 3 | 4 绕回槽 0，逻辑编号仍为 4 |
+| 还 1 | 5 | 3 | 3 | 3 | 0～2 齐了，允许复用槽 1、2 |
+| 还 4 | 5 | 3 | 4 | 5 | 还缺 3 |
+| 还 3 | 5 | 5 | 5 | 5 | 全部归还 |
+
+### 为什么原版有时先报错再显示通过
+
+单个原子操作不会丢失更新，先改 count 再改 max 这两步却可能和另一次归还穿插。假设 0 已归还，1 和 2 在用。
+
+1. 归还 2 的线程把 count 加到 2，暂时还没更新 max。
+2. 归还 1 的线程把 count 加到 3，max 更新为 2。局部判断 `2 != 3`。
+3. 归还 2 的线程把 max 更新为 3，手上仍是自己的局部 count 2。局部判断 `3 != 2`。
+
+结果两个全局值最终都为 3，tail 仍为 1。原版程序用下面的命令可尝试复现，发生与否取决于调度。T400 某次在 28608 个元素时打印 `head = 60, tail = 58, count = max = 60`。[检查环形记录](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L465)打印错误后仍会继续，[后面的 PASSED](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L573)只检查元素是否为非降序。
+
+```bash
+./build/cdpAdvancedQuicksort/cdpAdvancedQuicksort -size=65536 -seed=87 -loop-step=64
+```
+
+[独立上游 PR #514](https://github.com/NVIDIA/cuda-samples/pull/514) 先报告编号，再用设备作用域的 acquire/release 原子加累计归还数，最后重新读最大值。申请时用比较交换保留检查过的槽位，固定重试次数，避免满时 `loop--` 从 0 回绕。满环通过缩小容量单测。原例深度 0～16 的快排任务总数至多 2¹⁷ − 1，实际容量 2²⁰ 条，正常调用不需要绕回。并发归还的报错在原例容量下也能发生。
+
+### 线程 36 的搭档和输入 518 的去向
+
+[右段启动](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L380) → [bitonicsort 入口](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L302) → [bitonicsort_kernel](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L92)。一个 Block 有 1024 个线程，`sortbuf` 是 4096 字节的静态共享内存。右段 `offset = 486, len = 539`，线程 0～538 读取 S[486～1024]，539～1023 把 `0xffffffffu` 填进自己的格子。填充值参与比较，最终只写回前 539 格。
+
+[外层 k](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L113) 依次为 2、4、8、…、1024。同一阶段每 k 个相邻元素为一组，`(t & k) == 0` 的组升序，另一组降序。内层 j 从 k/2 逐步减半到 1。[搭档 t ^ j](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L119) 只翻转一位，配对双方互相指向。最后 `k = 1024` 时所有线程都满足 `t & k == 0`，整段升序。共 10 个阶段，1 + 2 + … + 10 = 55 步。
+
+| 运行 A，固定线程 36 | k | j | 搭档 | 两格比较前 → 比较后，线程 36 在前 |
+| --- | ---: | ---: | ---: | --- |
+| 第 1 步 | 2 | 1 | 37 | 8, 9 → 8, 9 |
+| 第 2 步 | 4 | 2 | 38 | 8, 6 → 8, 6 |
+| 第 3 步 | 4 | 1 | 37 | 8, 9 → 9, 8 |
+| 第 16 步 | 64 | 32 | 4 | 8, 5 → 8, 5，跨 Warp |
+| 第 46 步 | 1024 | 512 | 548 | 5, MAX → 5, MAX |
+| 第 55 步 | 1024 | 1 | 37 | 5, 5 → 5, 5 |
+
+第 3 步对照[判断方向](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L134)。36 在左侧，`ascend = 0, descend = 4`，`36 & 4 = 4`，走小于比较，8 < 9。37 在右侧，`ascend = 4, descend = 0`，`37 & 4 = 4`，走大于比较，9 > 8。两个线程都决定交换，36 把 8 写到格 37，37 把 9 写到格 36。每步[读完同步](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L124)防止别人覆盖尚未读取的旧值，[写完同步](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L157)保证下一步读到本步的结果。
+
+用第 1 讲保存的分区结果单独重放右段，临时版本给每个数附上原始下标，同步移动标签，比较时仅用数值。运行 A 的输入 518 从格 36 出发，最后在格 388，由线程 388 写到 G[874]。线程 36 写 G[522] = 5。运行 B 的输入 518 从格 35 出发，最终写到 G[869]。原版没有标签，只有最终数组时不能分辨重复值。
+
+### 大段的备用路径
+
+[深度上限分支](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu#L353)只在深度已达 16 且子段仍超过 1024 时启动 [big_bitonicsort](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L312)。另做直接调用测试，取 `offset = 1013, len = 1035`，补到 2048，和上一讲实际继续递归的路径分开。前 1035 个位置在 indata，余下 1013 个位置借用 [backbuf](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L207)。一块 1024 个线程，每个线程按步长 1024 处理多个逻辑下标。每对由[较小下标的线程](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L232)负责读写双方，每轮 j [同步一次](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L279)。只有输出地址不同时才[复制有效结果](../cpp/3_CUDA_Features/cdpAdvancedQuicksort/cdpBitonicSort.cu#L286)。
+
+## cdpBezierTessellation 一条曲线如何分给一个 Warp
+
+[拖动控制点与选择子线程](../cpp/3_CUDA_Features/cdpBezierTessellation/cdpBezierTessellation.html) · [源码](../cpp/3_CUDA_Features/cdpBezierTessellation/BezierLineCDP.cu#L64) · [自测](questions.md#九个顶点为什么要除以八)
+
+[主机初始化](../cpp/3_CUDA_Features/cdpBezierTessellation/BezierLineCDP.cu#L195) 256 段二次贝塞尔曲线。每段的 P₀ 继承上一段的 P₂，第一段从 (0, 0) 开始。相邻曲线共享端点，切线方向可能不连续。每段都有自己的 `vertexPos`，所以相邻两段各自保存一份接头坐标。P₁ 控制形状，曲线一般不经过它。
+
+| 取本机下标 82 的曲线 | 过程和数据 |
+| --- | --- |
+| [父网格](../cpp/3_CUDA_Features/cdpBezierTessellation/BezierLineCDP.cu#L220) | 4 块 × 64 线程，块 1 的线程 18 计算 `lidx = 1 × 64 + 18 = 82`。一条曲线由一个父线程负责。 |
+| [估计细分程度](../cpp/3_CUDA_Features/cdpBezierTessellation/BezierLineCDP.cu#L112) | P₀ ≈ (0.13824, 0.36044)，P₁ ≈ (0.32481, 0.93190)，P₂ ≈ (0.90848, 0.62210)。端点中点 M ≈ (0.52336, 0.49127)。P₁ 到 M 的距离除以端点间距为 `0.48330 / 0.81347 ≈ 0.59411`。变量 `curvature` 是形状估计量，同一直线上的控制点偏离中点也会让它变大。公式要求两端点不同。 |
+| [申请和启动](../cpp/3_CUDA_Features/cdpBezierTessellation/BezierLineCDP.cu#L115) | 比值乘 16 得到约 9.506，转 int 截为 9，再限制到 4～32。设备端申请 `9 × sizeof(float2) = 72` 字节。每条曲线单独启动一个子网格，`ceil(9 / 32.0f) = 1` 块，32 线程。所有合法顶点数都只用一块。 |
+| [子线程 4](../cpp/3_CUDA_Features/cdpBezierTessellation/BezierLineCDP.cu#L76) | 线程 0～8 写 9 个顶点，9～31 跳过计算。`u = 4/(9−1) = 0.5`。这是沿曲线的参数，均匀取 u 不保证相邻点距离相同。 |
+| [计算和写入](../cpp/3_CUDA_Features/cdpBezierTessellation/BezierLineCDP.cu#L87) | 依次用 `(1-u)²`、`2u(1-u)`、`u²` 加权 P₀、P₁、P₂。线程 4 的权重为 1/4、1/2、1/4，结果刚好在 M 与 P₁ 的中间。T400 写出 `bLines[82].vertexPos[4] ≈ (0.4240842, 0.7115822)`。每个参与线程自己累加三个控制点，彼此写不同槽位。 |
+| [释放](../cpp/3_CUDA_Features/cdpBezierTessellation/BezierLineCDP.cu#L227) | 计算与清理由主机按序提交至同一流。[父网格完成包含其子网格完成](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-programming-guide/04-special-topics/dynamic-parallelism.html)。随后 [freeVertexMem](../cpp/3_CUDA_Features/cdpBezierTessellation/BezierLineCDP.cu#L131) 由设备线程释放各自的顶点数组。主机释放 `bLines_d` 和 `bLines_h`。[设备端的 cudaMalloc 与 cudaFree](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-programming-guide/05-appendices/device-callable-apis.html) 使用设备堆，需要和主机侧分配区分。 |
+
+[第 222 行的 Done!](../cpp/3_CUDA_Features/cdpBezierTessellation/BezierLineCDP.cu#L222) 紧接异步启动，后面只留了绘图注释。原例没有画线或逐点验证。临时跟踪版在释放前用另一个核函数把顶点整理到主机预先申请的设备缓冲区，再拷回 CPU。T400 上 256 段合计 3941 个顶点，逐段连线可得 3685 条线段。CPU 用双精度做两层线性插值，逐坐标与 GPU 记录比较，最大绝对误差约 1.26 × 10⁻⁷。具体控制点随平台的 `rand()` 序列而变化。
+
+[离线图](../cpp/3_CUDA_Features/cdpBezierTessellation/cdpBezierTessellation.html#curve)默认显示本次实测的曲线 82，拖动 P₁ 后切换到浏览器计算。点“把 P₁ 放到 M”可观察直线与 4 点下限，切换曲线 100 可观察 32 点上限。手动复现原例可从仓库根目录执行以下命令。
+
+```bash
+cmake -S cpp/3_CUDA_Features/cdpBezierTessellation -B build/cdpBezierTessellation -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/cdpBezierTessellation --parallel 2
+./build/cdpBezierTessellation/cdpBezierTessellation
+```
+
+## cdpQuadtree 一个点写到哪里
+
+[选一个点](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.html#space) · [对照 32 个 lane](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.html#vote) · [查看共享内存的六个阶段](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.html#scan) · [核对下标](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.html#result) · [自测](questions.md#为什么输入-582-写到下标-395)
+
+第 1/2 讲跟踪根节点。四叉树把平面分成四块，连续保存每块里的点。以地图框选为例，查询框只落在右上区时，其他三区可以整段跳过。本例负责建树。读这一步时，把“点在平面上的位置”和“点在数组里的位置”分开。输入 582 的坐标始终约为 `(0.607401, 0.853004)`，根节点重排后它位于下标 395，子节点内还会继续重排。
+
+### 从两个坐标找到线程 70
+
+[主机端](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L703)用 Thrust 分配两对设备数组。[Points](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L46) 每个对象保存两个指针。`points[0].get_point(582)` 组合 `x_d0[582]` 和 `y_d0[582]`，`points[1]` 指向另一对数组。坐标归四个 `device_vector` 管，复制两个 `Points` 对象只复制指针。[节点](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L136)记住本层编号、包围盒和点的左闭右开区间。根节点覆盖 `[0,1) × [0,1)`，点区间是 `[0,1024)`。[中心](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L105)取包围盒对角点的中点 `(0.5, 0.5)`。落在中线上的点按 `x >= 0.5` 归右、`y >= 0.5` 归上。
+
+[根节点启动](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L753)代入得 `<<<1, 128, 64>>>`。128 个线程分成 4 个 Warp。动态共享内存为 4 个象限 × 4 个 Warp × 4 字节，共 64 字节。[行指针](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L289)把 16 个连续的 `int` 看成一张表，`s_num_pts[1][2]` 就是 `smem[6]`。
+
+[划分输入](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L347)时每个 Warp 取 `max(32, ceil(1024 / 4)) = 256` 个点。四个 Warp 分别读 `[0,256)`、`[256,512)`、`[512,768)`、`[768,1024)`。每个 Warp 都会遇到四个象限。线程 70 属于 Warp 2，lane 为 6。[读点循环](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L366)从 `512 + 6` 开始，步长为 32。`tile32.any` 让整组一起决定是否再做一轮，`is_active` 单独保护每个 lane 的读取和投票。根节点正好满 8 轮。尾轮不足 32 个时可对照 [35 个点的例子](simpleVoteIntrinsics.md#让一个-warp-分批处理-35-个点)。
+
+| 第几轮 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 线程 70 读的下标 | 518 | 550 | 582 | 614 | 646 | 678 | 710 | 742 |
+| 这个点的象限 | 左上 | 左下 | 右上 | 右上 | 右下 | 右下 | 左下 | 右下 |
+| Warp 2 整轮的右上点数 | 5 | 8 | 9 | 9 | 6 | 11 | 7 | 7 |
+| 线程 70 根节点写出的下标 | 129 | 637 | 395 | 400 | 920 | 928 | 673 | 945 |
+
+### 第一遍按列计数，再按行求前缀和
+
+[第一遍](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L376)对每个象限分别投票。`ballot` 的每一位告诉我们对应 lane 是否命中，`__popc` 统计置位总数，`shfl(num_pts, 0)` 广播 lane 0 的计数。每个线程都有自己的 `warp_cnts[4]`。同一 Warp 内各线程得到相同的四项计数，只让 [lane 0 写共享表](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L394)。第 403 行全块同步，保证后面跨 Warp 读一整行时四列都已填好。
+
+| 象限 | Warp 0 | Warp 1 | Warp 2 | Warp 3 | 合计 | 根节点输出范围 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 0 左上 | 68 | 60 | 62 | 66 | 256 | `[0,256)` |
+| 1 右上 | 69 | 53 | 62 | 52 | 236 | `[256,492)` |
+| 2 左下 | 64 | 73 | 60 | 65 | 262 | `[492,754)` |
+| 3 右下 | 55 | 70 | 72 | 73 | 270 | `[754,1024)` |
+
+[扫描](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L411)时换了分工。`s_num_pts[warp_id][tile32.thread_rank()]` 让 Warp 1 的 lane 0～3 取出右上整行。它们分别处理最初 Warp 0～3 的计数。以右上这一行为例，依次点击图里的六个阶段。
+
+| 阶段 | 列 0 | 列 1 | 列 2 | 列 3 | 重点 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 计数 | 69 | 53 | 62 | 52 | Warp 2 贡献 62 个右上点 |
+| `shfl_up` 距离 1 | 69 | 122 | 115 | 114 | 第 2 列取上一步的 62 + 53 |
+| `shfl_up` 距离 2 | 69 | 122 | 184 | 236 | 第 2 列取 115 + 69，行尾是右上总数 |
+| [加前面象限的总数](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L433) | 325 | 378 | 440 | 492 | Warp 0 给右上每列加左上总数 256，得到各组的结束下标 |
+| [整体右移一格](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L454) | 256 | 325 | 378 | 440 | 各组起点。右上首格取左上末格的 256 |
+| [搬运结束](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L546) | 325 | 378 | 440 | 492 | 每个 Warp 的 lane 0 写回下一个可用位置，最后一列确定右边界 |
+
+右移时把 16 格连成一排，首格填 0，各格再加 `node.points_begin()`，根节点这里加 0。前 16 个线程先把旧值读到各自的 `val`，第 462 行同步后才覆盖共享内存，避免前一个线程过早改掉后一个线程要读的值。第 469 行同步让整块看到新起点。Warp 2 的右上段为 `[378,440)`，长度正好为 62。
+
+### 第二遍用位掩码排出同轮次序
+
+[再次读点](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L477)时，`warp_cnts[1]` 已改存右上区下一个可写下标。Warp 2 从 378 开始，头两轮共写入 `5 + 8` 个，第三轮从 391 开始。对输入 `576～607`，[右上区投票](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L508)命中 lane 0、2、3、5、6、9、14、15、29。
+
+```cpp
+// 线程 70 在 Warp 2 内是 lane 6，只保留编号小于 6 的位。
+int lane_mask_lt = (1 << 6) - 1;               // 0x0000003f
+int vote = 0x2000c26d;                         // 9 个右上点
+int rank = __popc(vote & lane_mask_lt);        // 0x2d，4 个更早的右上点
+int dest = 391 + rank;                         // 395
+```
+
+按输入次序看，前面共有 `256 + (69 + 53) + (5 + 8) + 4 = 395` 个要先排入输出的点。按存储看，线程 70 调用 `out_points.set_point(395, p)`，分别写 `x_d1[395]` 和 `y_d1[395]`。本轮 9 个命中的 lane 依次拿到 391～399。全 Warp 的右上游标随后加 9 变成 400。各 Warp 区间分开，同轮各点的排名也互不重复，全程无需靠原子加抢位置。第 543 行保证搬运结束再复用共享表，第 554 行保证读取边界前四列都已更新。
+
+**实测范围**　在 T400 上，CUDA 13.2 编译的原例输出 `Results: OK`。以上坐标、掩码和表格来自临时跟踪版，随输入而变。CPU 以象限编号稳定分组，核对了全部 1024 个点的坐标与根节点下标。离线图使用这批坐标复算，写入位置及 6 × 16 个阶段值均与记录一致。只运行原例可以检查树的校验结果。
+
+```bash
+cmake -S cpp/3_CUDA_Features/cdpQuadtree -B build/cdpQuadtree -DCMAKE_CUDA_ARCHITECTURES=75
+cmake --build build/cdpQuadtree --parallel 2
+./build/cdpQuadtree/cdpQuadtree
+```
+
+## cdpQuadtree 从父节点到叶子
+
+[逐层切换线程和数组](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.html#tree) · [回看根节点分区](#cdpquadtree-一个点写到哪里) · [自测](questions.md#为什么-288-还要拷回-288)
+
+第 2/2 讲从上次的下标 395 出发。为方便对照，把 `points[0]` 和 `points[1]` 两对设备坐标数组简写为 A、B，把整棵树的节点数组首地址记为 `tree`。`A[582]` 表示一次 `points[0].get_point(582)` 组合出的两个坐标。所有编号从 0 开始。
+
+### 线程 127 创建四个孩子
+
+[第 543～554 行](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L543)先等块内所有线程完成点的搬运，再由每个 Warp 的 lane 0 把下一个写入下标存回共享表。第二次块同步后，[线程 127](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L562)才读表。所谓最后一个线程指编号最大。它在 Warp 3，lane 31。Warp 3 的 lane 0 是线程 96，已经写好最后一列。此时四行的最后一列恰好是四个象限的结束下标。若改让线程 0 发起，读取边界时也要把列号改为最后一列。
+
+[第 586～601 行](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L586)为四个孩子各保存包围盒和连续下标区间。根节点的孩子使用下表。空间范围和数组区间均左闭右开。
+
+| 子网格 `blockIdx.x` | 象限 | X 范围 | Y 范围 | 在 B 中的区间 | 点数 |
+| ---: | --- | --- | --- | --- | ---: |
+| 0 | 左上 | `[0,0.5)` | `[0.5,1)` | `[0,256)` | 256 |
+| 1 | 右上 | `[0.5,1)` | `[0.5,1)` | `[256,492)` | 236 |
+| 2 | 左下 | `[0,0.5)` | `[0,0.5)` | `[492,754)` | 262 |
+| 3 | 右下 | `[0.5,1)` | `[0,0.5)` | `[754,1024)` | 270 |
+
+[第 607 行](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L607)由每个需要继续细分的块发起一次 `<<<4,128,64>>>`。四个块分别接手四个孩子，每块各有 64 字节动态共享内存。传给孩子的是全局内存里的节点和坐标指针，孩子不继承父块的共享表。前面的块同步也把其他线程完成的写入交给启动线程。启动调用可以先返回，整个父网格需要等它启动的子网格全部完成才能被视作完成。四个块不要求同时执行。参见 [NVIDIA 动态并行指南的父子网格与内存可见性](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/dynamic-parallelism.html)。
+
+### 为什么有三个编号和两个指针
+
+[取当前节点](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L312)用 `nodes[blockIdx.x]`。传进来的 `nodes` 指向本次网格负责的四兄弟之首，根网格只有一个节点。`node.id()` 是节点在本层的编号，`blockIdx.x` 是它在当前网格内的编号。整层按满四叉树预留位置，第 `d` 层有 `4^d` 个槽位，层首在 `tree[(4^d-1)/3]`。实际分配到任务的块数可以更少。[构造函数](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L217)里每层乘 4，第 195 行旧注释写的 `2^k` 与实现不符。
+
+| 深度 | 输入 `nodes` | 块号 | 层内 `id` | 当前节点 | 该节点覆盖的点 |
+| ---: | --- | ---: | ---: | --- | --- |
+| 0 | `tree + 0` | 0 | 0 | `tree[0]` | `[0,1024)` |
+| 1 | `tree + 1` | 1 | 1 | `tree[2]` | `[256,492)` |
+| 2 | `tree + 9` | 0 | 4 | `tree[9]` | `[256,310)` |
+| 3 | `tree + 37` | 2 | 18 | `tree[39]` | `[279,295)` |
+
+[第 566～577 行](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L566)的关键是 `children` 指向下一整层的起点，`&children[child_offset]` 指向这个父节点自己的四个孩子。四个连续的兄弟编号只差低两位，`id & ~3` 抹掉这两位，得出本组第一个兄弟在当前层的编号。可以先减掉这段偏移回到当前层开头，再跳过整层容量。
+
+以深度 2 的 `id = 4` 为例，当前网格负责层内编号 4～7，收到 `nodes = tree + 9`。本层起点在 `tree + 5`。代入得
+
+```cpp
+// 对应第 511、514、547、293 行，以下只展示指针运算。
+children     = (tree + 9) + (16 - (4 & ~3)); // tree + 21，深度 3 的层首
+child_offset = 4 * 4;                        // 层内编号从 16 起
+// &children[16] = tree + 37，子网格处理的四个节点是 tree[37]～tree[40]
+// 子网格块 2 取得 tree[37 + 2]，即 tree[39]，其层内 id 是 16 + 2 = 18。
+```
+
+### 同一个点怎样走到下标 288
+
+`Parameters(params, true)` 选择带两个实参的构造函数。第二个形参在实现里没有名字。每次调用都把深度加 1、层容量乘 4，并把 `point_selector` 在 0 和 1 之间切换。孩子只重排收到的子区间，各分支独立停止。
+
+| 深度 | 本次中心 | 同一点相对中心的象限 | 块内线程 | 数据流 |
+| ---: | --- | --- | ---: | --- |
+| 0 | `(0.5, 0.5)` | 右上 | 70 | `A[582] → B[395]` |
+| 1 | `(0.75, 0.75)` | 左上 | 85 | `B[395] → A[288]` |
+| 2 | `(0.625, 0.875)` | 左下 | 32 | `A[288] → B[288]` |
+| 3 | 已达叶子 | 区间 `[279,295)` | 9 | `B[288] → A[288]` |
+
+- **深度 1**　[每个 Warp 分到](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L347) `max(32, ceil(236 / 4)) = 59` 个点。Warp 2 从 `256 + 2 × 59 = 374` 开始。第一轮 lane 21 读 `374 + 21 = 395`，线程号 `2 × 32 + 21 = 85`。点 `(0.607401, 0.853004)` 在这个小区域的左上。四个 Warp 分别有 11、14、16、13 个左上点。前两组占 25 个位置。本轮 lane 3、7、10、12、16、18、19 先命中，因而 [写入下标](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L499)是 `256 + 25 + 7 = 288`。
+- **深度 2**　这个节点有 54 个点，每个 Warp 至少分配 32 个输入位置。Warp 0 处理 32 个，Warp 1 处理剩下的 22 个，另外两个 Warp 没有有效点。线程 32 是 Warp 1 的 lane 0，它读取 `256 + 32 = 288`，这次点在左下。四个子区间点数依次为 10、13、16、15。左下区从 `256 + 10 + 13 = 279` 开始，Warp 0 已占 9 个位置，lane 0 前无其他 lane，故[左下写入位置](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L523)恰好还是 `279 + 9 = 288`。
+- **深度 3**　[第 326 行](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L326)判断 `295 - 279 = 16`，达到停止条件。选择器为 1，最新数据在 B。线程 9 取 `279 + 9 = 288`，同下标从 B 复制到 A。若叶子停在偶数深度则 A 已是最新，可以直接返回。输入 0 在深度 4 停止，最终位于 `A[435]`，可以在图里对照。
+
+### CPU 收到什么
+
+[主机端](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L763)取回 A 的两个坐标数组及节点数组。[内部节点校验](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L623)要求四个孩子的点数总和等于父节点点数。CPU 递归传入的是下一层层首，`idx` 使用本层编号。[叶子校验](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L648)检查点下标上界和坐标是否落在包围盒内。这里 `0.5 ≤ 0.607401 < 0.625`、`0.75 ≤ 0.853004 < 0.875`。结束后[回收节点和指针表](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L777)，Thrust 容器在退出函数时释放所管理的坐标存储。
+
+**本次验证**　T400 上原例和临时跟踪版均输出 `Results: OK`。跟踪版记录 193 个节点，其中 48 个内部节点各启动一个子网格，145 个叶子。深度 3 停止的 502 个点需要复制，深度 4 停止的 522 个点已在 A。另用 CPU 按象限稳定分组，并与离线图、GPU 逐项比对 3594 次分区写入和 1024 个最终位置。这些逐点检查超出了原例自带的校验范围。
+
+**深度边界**　[分配循环](../cpp/3_CUDA_Features/cdpQuadtree/cdpQuadtree.cu#L739)只计入深度 0～7，共 21845 个槽位。按当前递归条件，如果深度 7 仍有节点多于 16 个点，还会创建深度 8 的孩子。完整预留到深度 8 需要 87381 个槽位。这是按源码计算的容量差异，本次输入最深只到 4，没有触发该边界。
 
 ## cubDeviceFind 返回哪个下标
 

@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>从 Warp 分区到双调排序 · cdpAdvancedQuicksort</title>
+<style>
+:root{--ink:#152e3f;--muted:#506675;--edge:#cfdbde;--paper:#f3f6f6;--l:#02695e;--ll:#d7f3e9;--r:#9b4107;--rr:#ffead1;--mono:"SFMono-Regular",Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+main{max-width:1160px;margin:auto;padding:24px 22px 36px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(24px,3vw,34px);line-height:1.28;margin:6px 0 7px;letter-spacing:-.015em}
+h2{font-size:17px}h3{font-size:14px}header{margin-bottom:15px}
+.eyebrow{font:700 13px var(--mono);letter-spacing:.05em;color:var(--l)}
+.row,.tools,.group{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.row{justify-content:space-between}
+small,.small,footer,.hint{font-size:13px;color:var(--muted)}
+code,.calc{font-family:var(--mono);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+code{font-size:.94em}
+a{color:#145b76;text-underline-offset:3px;font-size:13px}
+button,select{font:inherit;cursor:pointer;color:inherit;border:1px solid #bfcfd5;background:white;padding:6px 11px;border-radius:7px;max-width:100%}
+button:hover,select:hover{border-color:#315363}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #2d67d7;outline-offset:3px}
+button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+.tools{gap:10px;justify-content:space-between}
+.tools button,.tools select{font-size:14px;min-height:36px}
+.tools label,.tools .group{display:flex;align-items:center;gap:6px;font-size:14px;flex-wrap:wrap}
+section,.card{background:white;border:1px solid var(--edge);border-radius:14px;padding:16px 18px;min-width:0}
+section,.cards{margin:12px 0}
+.flow{background:#123245;color:white;display:grid;grid-template-columns:1.2fr 1fr 1.05fr 1.43fr;gap:14px;padding:16px 19px}
+.flow small{color:#c0d8e1;display:block;margin-bottom:4px}
+.flow strong{font:650 clamp(15px,1.8vw,21px) var(--mono)}
+.flow>div+div{border-left:1px solid #426072;padding-left:18px}
+.flow strong#write{color:#93f0ce}
+.note{margin-top:7px;color:var(--muted);font-size:14px}
+.left{--color:var(--l);--tint:var(--ll)}
+.right{--color:var(--r);--tint:var(--rr)}
+.key{color:var(--color);font-weight:700}
+.lanes{display:grid;grid-template-columns:repeat(32,minmax(0,1fr));gap:4px;margin:14px 0 10px}
+.cell,.slot{position:relative;padding:4px 0 5px;border-radius:6px;color:var(--color);background:var(--tint);border:1px solid transparent;text-align:center;min-width:0}
+.cell b,.slot b{font:700 18px/1.55 var(--mono);display:block}
+.cell span,.slot span{display:block;font:12px/1.35 var(--mono)}
+.cell em{font:600 11px var(--mono);font-style:normal}
+.cell.counted{box-shadow:inset 0 -4px var(--color)}
+.cell.pick,.slot.pick{outline:2px solid var(--ink);outline-offset:1px;color:white;background:var(--ink)}
+.cell.off{color:#8797a0;background:#f3f6f7}
+.cards{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
+.card{padding:15px 16px}
+.card h2{margin:5px 0 7px}
+.card .calc{font-size:14px;padding:8px 10px;background:#f3f6f8;border-radius:6px;line-height:1.7;white-space:pre-wrap}
+.explain{margin-top:8px;font-size:14px;overflow-wrap:anywhere}
+#alloc{margin:10px 0 2px}
+.track{height:19px;position:relative;background:linear-gradient(to right,var(--ll) 0 47.414634%,var(--rr) 47.414634% 100%);border-radius:5px;margin:8px 0 4px}
+.band{position:absolute;top:0;height:100%;background:var(--color);border-radius:3px;min-width:2px}
+.marker{position:absolute;top:-4px;bottom:-4px;background:var(--ink);width:3px;transform:translateX(-50%);box-shadow:0 0 0 1px white}
+.dest{display:grid;gap:10px}
+.dest h3{color:var(--color);margin:7px 0}
+.slots{display:grid;gap:4px;grid-template-columns:repeat(auto-fill,minmax(43px,1fr))}
+.slot{padding:3px 1px}
+.slot b{font-size:15px}
+#compare{margin-top:14px;padding:9px 12px;background:#edf3f8;border-radius:7px;font-size:14px}
+footer{margin:14px 2px}
+footer p{margin-top:5px}
+@media(max-width:1040px){.lanes{grid-template-columns:repeat(16,1fr);gap:6px}.cards{grid-template-columns:1fr 1fr}.card:last-child{grid-column:1/-1}.flow{grid-template-columns:1fr 1fr}.flow>div:nth-child(3){padding:0;border:0}}
+@media(max-width:640px){main{padding:16px 10px 28px}.lanes{grid-template-columns:repeat(8,1fr);gap:6px}.cards{grid-template-columns:1fr;gap:10px}section,.card{padding:13px}.flow{gap:12px 6px}.flow>div+div{padding-left:9px}.flow strong{font-size:clamp(12px,3.65vw,16px)}.tools,.tools .group{gap:6px}.tools button{font-size:13px;padding:6px 8px}.row{gap:5px 10px}.cell b{font-size:16px}.hint{font-size:12px}}
+nav{display:flex;gap:5px 16px;flex-wrap:wrap;margin:10px 0}
+section[id]{scroll-margin-top:12px}
+#dispatch h2{margin-top:7px}
+.steps,.scrub,.level,.fork,.split,#dispatch .hint,#children .hint{margin-top:12px}
+.scrub{display:flex;align-items:center;gap:12px;background:#f3f6f8;padding:10px;border-radius:10px;margin-bottom:14px}
+.scrub label{flex:1;min-width:0;text-align:center;font-size:13px;color:var(--muted)}
+.scrub input{display:block;accent-color:var(--l);width:100%;margin:5px 0;cursor:pointer}
+.scrub button{min-width:40px}button:disabled{cursor:default;opacity:.5}
+#dispatch .flow{border-radius:10px}
+.fork,.split{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.split{gap:2px;margin-top:7px}
+.split span{padding:5px;text-align:center;color:white;background:var(--color);font-size:14px;font-weight:600}
+.tile{background:var(--tint);border-radius:9px;padding:11px 14px;font-size:14px}
+.tile b{color:var(--color)}
+.tile .calc{margin:5px 0}
+.level+.level{border-left:3px solid var(--r);padding-left:12px;margin-left:6px}
+#handoff,#emptyReason{background:#ecf2f6;padding:10px 12px;border-radius:8px}
+@media(max-width:680px){.fork{grid-template-columns:1fr}.level h3 span{display:block}.flow strong{overflow-wrap:anywhere}#dispatch .flow{padding:12px}}
+#ring h2,#bitonic h2{margin-top:7px}
+.ringrow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:10px 0}
+.ringrow>div{padding:10px 6px;text-align:center;background:var(--tint,#f0f4f6);color:var(--color,var(--muted));font-size:13px;border-radius:8px;overflow-wrap:anywhere}
+.ringrow b{display:block;font-size:16px}
+.ringrow .pending{--tint:#e3e9ed;--color:#425563}
+#ringFields b{font:700 16px var(--mono);color:var(--ink);margin-bottom:3px}
+#ringFields>div{background:#fafbfc;border:1px solid var(--edge)}
+.lessonNote{margin:10px 0;background:#ecf2f6;padding:11px 13px;border-radius:9px}
+#bitPair{display:grid;grid-template-columns:auto 1fr 1fr;gap:8px;margin:10px 0}
+#bitPair>div:nth-child(3n+1){align-self:center;padding-right:5px;font-size:14px}
+.valueBox{background:#edf3f6;display:flex;align-items:center;justify-content:space-around;gap:4px;font-size:14px;padding:9px 7px;border-radius:8px}
+.valueBox b{font:700 20px var(--mono)}
+.valueBox.tracked{background:var(--ink);color:white}
+.valueBox.tracked small{color:#d7f1f7}
+#bitonic .hint,#ring .hint{margin-top:9px}
+@media(max-width:780px){.valueBox{flex-direction:column}.ringrow{gap:5px}.ringrow b,#ringFields b{font-size:14px}}
+@media(max-width:500px){#ringFields{grid-template-columns:repeat(2,minmax(0,1fr))}.ringrow>div{font-size:12px;padding:8px 2px}#bitPair{gap:6px}.valueBox small{font-size:12px}#bitPair>div:nth-child(3n+1){padding-right:0}}
+</style>
+</head>
+<body>
+<main>
+<header id="partition">
+  <div class="row"><div class="eyebrow">CUDA 03 / cdpAdvancedQuicksort</div><a href="cdpAdvancedQuicksort.cu#L156">打开 qsort_warp · 第 156 行</a></div>
+  <nav><a href="#partition">① 分配下标</a><a href="#dispatch">② 计数与启动</a><a href="#children">③ 交换缓冲区</a><a href="#empty-left">④ 左侧为空的反例</a><a href="#ring">⑤ 环形记录</a><a href="#bitonic">⑥ 追踪原来的 8</a></nav>
+  <h1>一个 Warp 怎样把数据分到两边</h1>
+  <p>先看线程 518，再换一次运行。它前面有几个同组线程？哪一项改变了写入位置？</p>
+</header>
+<div class="tools">
+  <label>全局 Warp <select id="warp" aria-label="选择首轮分区的 Warp"></select></label>
+  <div class="group" aria-label="示例线程">
+    <button data-jump="518">518 · 右组</button>
+    <button data-jump="515">515 · 左组</button>
+    <button data-jump="512">512 · 等于基准</button>
+    <button data-jump="1024">1024 · 尾部</button>
+  </div>
+  <div class="group" aria-label="选择实测记录"><button data-run="0">运行 A</button><button data-run="1">运行 B</button></div>
+</div>
+<section class="flow" aria-live="polite" aria-atomic="true">
+  <div><small id="who"></small><strong id="read"></strong></div>
+  <div><small>比较基准值 4</small><strong id="side"></strong></div>
+  <div><small>起点 + 组内偏移</small><strong id="sum"></strong></div>
+  <div><small>本轮分区写入</small><strong id="write"></strong></div>
+</section>
+<section>
+  <div class="row"><h2 id="lanetitle"></h2><div class="group small"><span class="left key">L 左组</span><span class="right key">R 右组</span><a href="cdpAdvancedQuicksort.cu#L169">线程下标 · 169–190</a></div></div>
+  <p class="note">点击任一格选择线程。每格从上到下是 lane、输入值和分组。底部有色横线标出排在它前面的同组线程。</p>
+  <div id="lanes" class="lanes"></div>
+  <p id="peers" class="hint"></p>
+</section>
+<div class="cards">
+  <div class="card">
+    <a href="cdpAdvancedQuicksort.cu#L197">197–212 · ballot / __popc</a>
+    <h2>① 两边各有多少元素</h2>
+    <div id="votes" class="calc"></div>
+    <p id="rule" class="explain"></p>
+  </div>
+  <div class="card">
+    <a href="cdpAdvancedQuicksort.cu#L219">219–231 · atomicAdd / shfl</a>
+    <h2>② 这个 Warp 写哪两段</h2>
+    <div id="reserve" class="calc"></div>
+    <p id="counter" class="explain"></p>
+  </div>
+  <div class="card">
+    <a href="cdpAdvancedQuicksort.cu#L237">237–248 · %lanemask_lt / __popc</a>
+    <h2>③ 我在组内排第几</h2>
+    <div id="bits" class="calc"></div>
+    <p id="position" class="explain"></p>
+  </div>
+</div>
+<section>
+  <div class="row"><h2>首轮分区后的 scratchdata</h2><span class="small">下标从 0 开始 · 颜色较深的两段由当前 Warp 写入</span></div>
+  <div id="alloc">
+    <div class="row small"><span class="left key">左组 486 个 · 0 → 485</span><span class="right key">右组 539 个 · 486 ← 1024</span></div>
+    <div class="track" id="track" aria-hidden="true"></div>
+  </div>
+  <div class="dest" id="dest"></div>
+  <p id="compare"></p>
+</section>
+<footer>
+  <p>数据来自 T400 上同一输入的两次跟踪。记录首层各 Warp 的分配起点，按源码复算每个线程的位置。这里显示分区时的下标，后续子任务还会在各段内排序。</p>
+  <p><a href="cdpAdvancedQuicksort.cu#L438">首轮启动</a> · <a href="cdpQuicksort.h#L34">块大小与阈值</a> · <a href="../../../notes/knowledge.md#cdpadvancedquicksort-如何分配写入位置">回看推导</a>　<code>-size=1025 -seed=87 -debug</code></p>
+</footer>
+<section id="dispatch">
+  <div class="row">
+    <div class="eyebrow">第 2 讲 / qsort_warp</div>
+    <a href="cdpAdvancedQuicksort.cu#L253">计数与启动 · 253–273</a>
+  </div>
+  <h2>哪个 lane 0 接手下一轮？</h2>
+  <p class="note">切换输入，拖动滑块，按首层 <code>atomicAdd</code> 返回的旧值从小到大回放。这里是单独采集的两次记录，和上方的运行 A、B 分开看。</p>
+  <div class="tools steps">
+    <div class="group" aria-label="输入规模"><button data-size="1025">1025 个 · 两边收尾</button><button data-size="2048">2048 个 · 右边递归</button></div>
+    <div class="group"><button id="w518">定位线程 518 所在组</button><button id="lastW">最后一次</button></div>
+  </div>
+  <div class="scrub">
+    <button id="prevW" aria-label="上一次原子加">−</button>
+    <label><span id="turn"></span><input type="range" min="1" value="1" id="tick" aria-label="首层原子加的次序"></label>
+    <button id="nextW" aria-label="下一次原子加">＋</button>
+  </div>
+  <div class="flow" aria-live="polite" aria-atomic="true">
+    <div><small id="wblock"></small><strong id="wtid"></strong></div>
+    <div><small>左 + 右 = mycount</small><strong id="wcount"></strong></div>
+    <div><small>旧值 + mycount</small><strong id="wsum"></strong></div>
+    <div><small id="wchk"></small><strong id="wresult"></strong></div>
+  </div>
+  <p id="wtip" class="note"></p>
+  <p class="hint">滑块展示计数器的修改次序。原版的普通原子加只能保证计数更新的原子性。跨 Warp 传递分区数据还需要保证写入对启动子任务的线程可见。</p>
+</section>
+<section id="children">
+  <div class="row"><h2>计数到齐后，数据交给谁？</h2><div class="group"><a href="cdpAdvancedQuicksort.cu#L336">左边收尾 · 336</a><a href="cdpAdvancedQuicksort.cu#L365">右边递归 · 365</a><a href="cdpAdvancedQuicksort.cu#L380">右边收尾 · 380</a></div></div>
+  <p class="note"><b>G</b> 为原数组 <code>gpudata</code>，<b>S</b> 为临时数组 <code>scratchdata</code>。横条按元素数量绘制，两端下标都包含在内。下图始终显示这次运行的完整路径。</p>
+  <div id="branches"></div>
+  <div id="handoff" class="explain"></div>
+  <p class="hint">不同流可以分别调度。左、右两边的排列表示数组下标，与执行的先后无关。每个矩形里的宽度只算有效元素，补位线程不写回。</p>
+  <div class="group"><a href="cdpBitonicSort.cu#L101">读到共享内存 · 101</a><a href="cdpBitonicSort.cu#L165">只写回有效下标 · 165</a><a href="../../../notes/knowledge.md#cdpadvancedquicksort-谁启动下一轮">回看推导</a></div>
+</section>
+<section id="empty-left">
+  <div class="row"><h2>左侧为空，能直接返回吗？</h2><a href="cdpAdvancedQuicksort.cu#L287">原版判断 · 287</a></div>
+  <div class="tools steps">
+    <div class="group"><button data-mixed="0">全部为 4</button><button data-mixed="1">前 32 个换成 9、8 交替</button></div>
+    <a href="https://github.com/NVIDIA/cuda-samples/pull/513">上游修复 PR #513</a>
+  </div>
+  <p class="note">固定 1025 个元素，<code>pivot = input[512] = 4</code>。每个 Warp 独立判断是否要重投。</p>
+  <div class="fork" aria-live="polite">
+    <div class="tile right"><b>Warp 0 · 32 个元素</b><p id="firstValues" class="calc"></p><p id="firstVote"></p></div>
+    <div class="tile right"><b>其余 993 个元素</b><p class="calc">4 4 4 4 4 4 …</p><p>组内无人 &gt; 4，改用 ≥ 4。全部进右组。</p></div>
+  </div>
+  <p id="emptyReason" class="explain"></p>
+</section>
+<section id="ring">
+  <div class="row"><div class="eyebrow">第 3 讲 / qsortRingbuf</div>
+    <div class="group"><a href="cdpQuicksort.h#L46">两种结构体</a><a href="cdpAdvancedQuicksort.cu#L422">初始化</a><a href="cdpAdvancedQuicksort.cu#L79">申请</a><a href="cdpAdvancedQuicksort.cu#L113">归还</a></div>
+  </div>
+  <h2>编号不断增加，四个槽位轮流用</h2>
+  <p class="note">一条记录保存一个快排子区间的计数。原版有 2²⁰ 个槽位。这里在 T400 上把容量缩到 4，逐次调用源码中的申请和归还函数，用指定顺序模拟各分区的先后。每次归还完整执行后再做下一步。</p>
+  <div class="tools steps">
+    <div class="group"><button data-event="0">根任务</button><button data-event="4">先还 2</button><button data-event="6">4 绕回槽 0</button><button data-event="7">再还 1</button><button data-event="9">全部归还</button></div>
+  </div>
+  <div class="scrub">
+    <button id="prevR" aria-label="上一次申请或归还">−</button>
+    <label><span id="ringStep"></span><input type="range" id="ringPick" min="0" max="9" value="4" aria-label="环形记录操作次序"></label>
+    <button id="nextR" aria-label="下一次申请或归还">＋</button>
+  </div>
+  <div class="ringrow" id="slotState"></div>
+  <div class="ringrow" id="ringFields" aria-live="polite"></div>
+  <p class="lessonNote" id="ringWhy"></p>
+  <p class="hint">槽位 = index &amp; 3。橙色表示仍在使用，灰色表示已经归还但还没跨过回收边界，绿色表示可以重新分配。图中保留旧编号方便复盘。<code>ringbufFree</code> 只更新计数，实际显存由主机在<a href="cdpAdvancedQuicksort.cu#L474">整次任务结束时释放</a>。</p>
+</section>
+<section id="bitonic">
+  <div class="row"><div class="eyebrow">第 3 讲 / bitonicsort_kernel</div>
+    <div class="group"><a href="cdpBitonicSort.cu#L101">装入与补位</a><a href="cdpBitonicSort.cu#L119">配对</a><a href="cdpBitonicSort.cu#L134">方向</a><a href="cdpBitonicSort.cu#L152">交换</a><a href="cdpBitonicSort.cu#L165">写回</a></div>
+  </div>
+  <h2>盯住线程 36，还是跟着原来的 8 走？</h2>
+  <p class="note">沿用第 1 讲的两份分区结果，独立选择回放记录。右段从 486 开始，539 个元素补到 1024 个。给每个数附上输入下标，与数值一起交换。下标只用于观察，不参与比较。补位值显示为 MAX。</p>
+  <div class="tools steps">
+    <div class="group"><button data-trace="0">运行 A</button><button data-trace="1">运行 B</button></div>
+    <div class="group"><button data-focus="0">看固定线程 36</button><button data-focus="1">跟踪输入 518 的 8</button></div>
+  </div>
+  <div class="tools steps">
+    <div class="group"><button data-round="1">第 1 步</button><button data-round="3">第 3 步</button><button data-round="16">跨 Warp</button><button data-round="46">第 46 步</button><button data-round="55">最终写回</button></div>
+  </div>
+  <div class="scrub">
+    <button id="prevB" aria-label="上一步比较">−</button>
+    <label><span id="bitStep"></span><input type="range" id="bitPick" min="1" max="55" value="3" aria-label="选择双调排序的比较步骤"></label>
+    <button id="nextB" aria-label="下一步比较">＋</button>
+  </div>
+  <div class="row" aria-live="polite"><b class="calc" id="pairFormula"></b><strong id="pairRule"></strong></div>
+  <div id="bitPair"></div>
+  <p class="lessonNote" id="bitWhy"></p>
+  <p class="note" id="bitFollow"></p>
+  <p class="hint">每步先把自己的数和搭档的数读入局部变量。<a href="cdpBitonicSort.cu#L124">第一次块同步</a>保护本步读取。需要交换时两个线程各写对方的位置。<a href="cdpBitonicSort.cu#L157">第二次块同步</a>保护下一步读取。第 55 步后仅前 539 个线程写回。</p>
+  <p class="hint">两次回放按原例顺序复算，已逐步核对 T400 上带标签的临时构建。<a href="../../../notes/knowledge.md#cdpadvancedquicksort-怎样收尾">环形缓冲区与双调排序笔记</a> · <a href="cdpBitonicSort.cu#L182">深度到顶时的大区间版本</a></p>
+</section>
+</main>
+<script>
+'use strict';
+const record = {"inputs":["94276685312306899571212685454795","32290363686876882596812766425478","82087633792482207287504469635615","03392629765587771557511329697049","57895385950030745433668067059476","45610662292791366714324196901687","14043765682795354710961022258042","55604252099164933032864196879596","27669381293054394633386466151333","09102936087620579824888549284615","73724007973308098237232726574842","31603674608600705277516981822265","54711457655862936601870801243121","59284752501342608618548853204411","65005540873299587885275929266592","19487885639546535487359751318239","47715783291666012007614149234748","42111974080642993269332824161567","97036779597027971784004347173864","56944639801292900772715399247804","40888306610549868587862754344489","47922918316736513391931684028932","83704817996251687798005855356684","15765854729255222112463138604648","31481958342914138274025403472055","41652146785838311273747973694378","43396955823308632379769607863569","01881331786882307024932120757359","63799206086800192333684083688375","87479762542843798324177103916964","60479295625172267428392621702578","51853729192916711916934373698304","4"],"starts":[[[275,707],[455,563],[422,532],[305,670],[28,973],[390,635],[354,605],[0,1007],[61,941],[330,500],[242,746],[179,806],[146,840],[209,775],[121,872],[97,910],[437,518],[467,487],[14,955],[406,619],[317,651],[372,549],[344,583],[288,760],[40,930],[260,690],[109,726],[79,993],[194,789],[131,823],[227,855],[163,894],[null,486]],[[335,672],[422,531],[452,500],[358,565],[0,1005],[306,637],[388,607],[26,973],[97,941],[183,774],[271,745],[127,708],[212,809],[61,916],[157,878],[244,841],[434,517],[467,487],[12,955],[406,621],[322,653],[370,551],[348,585],[289,759],[40,930],[256,691],[115,725],[79,991],[197,792],[142,824],[229,861],[167,900],[null,486]]]};
+
+const el = id => document.getElementById(id);
+const show = (id,s) => { el(id).textContent=s; };
+const hex = m => '0x'+(m>>>0).toString(16).padStart(8,'0');
+const popc = m => { let n=0; for (;m;m&=m-1) n++; return n; };
+const total = 1025;
+const pivot = 4;
+const label = ['左','右'];
+const css = ['left','right'];
+let tid=518, run=0;
+
+// 保存输入和每个 Warp 的两个实测起点。掩码、每组数量和每个线程的写入位置按设备代码复算。
+const warps=record.inputs.map((digits,w)=>{
+  const values=Array.from(digits,Number);
+  const fallback=values.every(v=>v<=pivot);
+  const sides=values.map(v=>Number(fallback?v>=pivot:v>pivot));
+  const masks=[0,0];
+  sides.forEach((s,i)=>{masks[s]=(masks[s]|(1<<i))>>>0;});
+  const counts=masks.map(popc);
+  const lanes=values.map((v,i)=>{
+    const s=sides[i], lower=(2**i-1)>>>0, before=(masks[s]&lower)>>>0;
+    const rank=popc(before);
+    return {v,i,s,lower,before,rank,indices:record.starts.map(starts=>starts[w][s]+rank)};
+  });
+  return {lanes,masks,counts,fallback};
+});
+warps.forEach(({lanes},w)=>{
+  const start=w*32;
+  el('warp').add(new Option(w+'　线程 '+start+(lanes.length===1?'':'–'+(start+lanes.length-1)),w));
+});
+const range=(start,n)=>n?start+'–'+(start+n-1):'无';
+function choose(next,keepFocus=false){
+  tid=next;
+  const w=tid>>5, lane=tid%32, block=tid>>9;
+  const {lanes,masks,counts,fallback}=warps[w];
+  const {v,s,lower,before,rank,indices}=lanes[lane];
+  const starts=record.starts[run][w];
+  const myIndex=indices[run];
+  const oldRight=counts[1]?total-starts[1]-counts[1]:null;
+  el('warp').value=w;
+  document.querySelectorAll('[data-run]').forEach(btn=>btn.setAttribute('aria-pressed',Number(btn.dataset.run)===run));
+  document.querySelectorAll('[data-jump]').forEach(btn=>btn.setAttribute('aria-pressed',Number(btn.dataset.jump)===tid));
+  show('who','Block '+block+' · 线程 '+(tid%512)+' · lane '+lane);
+  show('read','in['+tid+'] = '+v);
+  show('side',v+(fallback?(s?' ≥ ':' < '):(s?' > ':' ≤ '))+'4 → '+label[s]);
+  show('sum',starts[s]+' + '+rank+' = '+myIndex);
+  show('write','out['+myIndex+'] = '+v);
+  show('lanetitle','Block '+block+' 的 Warp '+(w%16)+' · '+lanes.length+' 个有效线程');
+  const cells=el('lanes');
+  cells.replaceChildren();
+  for(let i=0;i<32;i++){
+    const item=lanes[i];
+    const b=document.createElement(item?'button':'div');
+    if(item) {
+      const picked=i===lane, counted=i<lane && s===item.s;
+      b.className='cell '+css[item.s]+(picked?' pick':'')+(counted?' counted':'');
+      b.innerHTML='<span>'+i+'</span><b>'+item.v+'</b><em>'+(item.s?'R':'L')+'</em>';
+      b.dataset.lane=i;
+      b.title='线程 '+(w*32+i)+' 的值 '+item.v+' 写入 '+item.indices[run];
+      b.setAttribute('aria-label','lane '+i+'，'+b.title+'，'+label[item.s]+'组');
+      b.setAttribute('aria-pressed',picked);
+      b.addEventListener('click',()=>choose(w*32+i,true));
+    } else {
+      b.className='cell off';
+      b.innerHTML='<span>'+i+'</span><b>–</b><em>×</em>';
+      b.title='线程越界，已在第 177 行返回';
+    }
+    cells.append(b);
+  }
+  if(keepFocus) cells.children[lane].focus({preventScroll:true});
+  const prev=lanes.filter(x=>x.s===s&&x.i<lane).map(x=>x.i);
+  show('peers','lane '+lane+' 前面，同在'+label[s]+'组的有 '+rank+' 个线程'+(rank?'，对应 lane '+prev.join('、'):'')+'。'+(lanes.length<32?' 灰格对应越界返回的线程。':''));
+  show('votes','lt_mask '+hex(masks[0])+'  → '+counts[0]+'\n'+'gt_mask '+hex(masks[1])+'  → '+counts[1]);
+  show('rule',fallback?'首次投票没有值大于 4，改用 ≥ 4 再投一次。这个组唯一的 4 进右组。':'每个有效线程投一票。大于 4 进右组，其余进左组。最低位对应 lane 0，箭头右侧是 1 的个数。');
+  show('reserve',(counts[0]?'左 '+starts[0]+' + '+counts[0]+' → '+(starts[0]+counts[0]):'左组为空，跳过申请')+'\n'+(counts[1]?'右 1025 − ('+oldRight+' + '+counts[1]+') = '+starts[1]:'右组为空，跳过申请'));
+  show('counter','左组从原子加返回的旧值开始，更新后的计数指向下一空位。右组从末端向前留位。lane 0 广播起点。');
+  show('bits','    '+hex(masks[s])+'  '+(s?'gt':'lt')+'_mask\n&   '+hex(lower)+'  lane_mask_lt\n=   '+hex(before)+'  → '+rank+' 个 1');
+  show('position','组内偏移为 '+rank+'，是'+label[s]+'组的第 '+(rank+1)+' 个。加上起点 '+starts[s]+'，写入下标 '+myIndex+'。');
+  el('track').replaceChildren();
+  const dest=el('dest');
+  dest.replaceChildren();
+  starts.forEach((base,part)=>{
+    if(base===null) return;
+    const band=document.createElement('div');
+    band.className='band '+css[part];
+    band.style.left=100*base/total+'%';
+    band.style.width=100*counts[part]/total+'%';
+    el('track').append(band);
+    const group=document.createElement('div');
+    group.className=css[part];
+    const title=document.createElement('h3');
+    title.textContent=label[part]+'组 · 下标 '+range(base,counts[part])+'，共 '+counts[part]+' 个';
+    const slots=document.createElement('div');
+    slots.className='slots';
+    lanes.filter(x=>x.s===part).forEach(x=>{
+      const slot=document.createElement('button');
+      slot.className='slot'+(x.i===lane?' pick':'');
+      slot.innerHTML='<span>'+x.indices[run]+'</span><b>'+x.v+'</b>';
+      slot.title='来自 lane '+x.i;
+      slot.setAttribute('aria-label','下标 '+x.indices[run]+'，值 '+x.v+'，'+slot.title);
+      slot.addEventListener('click',()=>choose(w*32+x.i,true));
+      slots.append(slot);
+    });
+    group.append(title,slots);
+    dest.append(group);
+  });
+  const mark=document.createElement('div');
+  mark.className='marker';
+  mark.style.left=100*(myIndex+0.5)/total+'%';
+  el('track').append(mark);
+  const pair=record.starts.map((all,i)=>(i?'B':'A')+'  '+all[w][s]+' + '+rank+' = '+indices[i]);
+  show('compare','线程 '+tid+'　'+pair.join('　│　')+'。'+(indices[0]===indices[1]?'这两次拿到了相同的起点。':'本 Warp 取得起点时，其他 Warp 已预留的数量不同。组内偏移没有变。'));
+}
+el('warp').addEventListener('change',e=>{
+  const w=Number(e.target.value);
+  choose(w*32+Math.min(tid%32,warps[w].lanes.length-1));
+});
+document.querySelectorAll('[data-run]').forEach(b=>b.addEventListener('click',()=>{run=Number(b.dataset.run);choose(tid);}));
+document.querySelectorAll('[data-jump]').forEach(b=>b.addEventListener('click',()=>choose(Number(b.dataset.jump))));
+choose(518);
+</script>
+<script>
+(()=>{
+// 原版加打印的两次独立运行。每行是全局 Warp 编号、左右数量、sorted_count 旧值。
+const recordings = {"1025":{"warps":[[28,15,17,0],[22,10,22,32],[30,15,17,64],[20,13,19,96],[29,15,17,128],[26,12,20,160],[25,15,17,192],[18,14,18,224],[16,18,14,256],[31,16,16,288],[17,19,13,320],[7,14,18,352],[27,18,14,384],[21,18,14,416],[14,10,22,448],[13,18,14,480],[24,21,11,512],[3,12,20,544],[19,16,16,576],[8,18,14,608],[10,18,14,640],[5,16,16,672],[11,15,17,704],[0,13,19,736],[6,18,14,768],[9,14,18,800],[15,12,20,832],[23,17,15,864],[4,12,20,896],[1,12,20,928],[12,17,15,960],[2,15,17,992],[32,0,1,1024]],"nodes":[[0,1025,4,486]]},"2048":{"warps":[[39,16,16,0],[38,11,21,32],[47,14,18,64],[42,10,22,96],[44,16,16,128],[37,18,14,160],[43,20,12,192],[46,19,13,224],[36,15,17,256],[45,17,15,288],[40,17,15,320],[41,16,16,352],[32,14,18,384],[33,19,13,416],[34,17,15,448],[35,19,13,480],[22,10,22,512],[30,15,17,544],[18,14,18,576],[25,15,17,608],[31,16,16,640],[26,12,20,672],[28,15,17,704],[29,15,17,736],[23,17,15,768],[24,21,11,800],[21,18,14,832],[19,16,16,864],[20,13,19,896],[17,19,13,928],[27,18,14,960],[16,18,14,992],[14,10,22,1024],[13,18,14,1056],[10,18,14,1088],[15,12,20,1120],[59,19,13,1152],[5,16,16,1184],[6,18,14,1216],[7,14,18,1248],[55,16,16,1280],[4,12,20,1312],[53,17,15,1344],[9,14,18,1376],[60,13,19,1408],[11,15,17,1440],[62,15,17,1472],[12,17,15,1504],[63,17,15,1536],[1,12,20,1568],[61,18,14,1600],[3,12,20,1632],[52,15,17,1664],[8,18,14,1696],[58,19,13,1728],[0,13,19,1760],[57,16,16,1792],[56,23,9,1824],[54,15,17,1856],[2,15,17,1888],[48,18,14,1920],[51,20,12,1952],[50,18,14,1984],[49,10,22,2016]],"nodes":[[0,2048,4,1013],[1013,1035,7,627]]}};
+let n=1025;
+const setPressed=(a,c)=>document.querySelectorAll('[data-'+a+']').forEach(btn=>btn.setAttribute('aria-pressed',String(Number(btn.dataset[a])===c)));
+const slider=el('tick');
+function report(i){
+  const rows=recordings[n].warps;
+  i=Math.max(0,Math.min(rows.length-1,i));
+  slider.value=i+1;
+  el('prevW').disabled=i===0;
+  el('nextW').disabled=i===rows.length-1;
+  const [w,l,r,old]=rows[i], count=l+r, now=old+count, start=32*w, leader=32*(w%16);
+  show('turn','第 '+(i+1)+' / '+rows.length+' 次原子加');
+  show('wblock','Block '+Math.floor(w/16)+' · 块内 Warp '+w%16);
+  show('wtid','T'+start+' · lane 0');
+  show('wcount',l+' + '+r+' = '+count);
+  show('wsum',old+' + '+count);
+  show('wchk',now+(now===n?' = ':' < ')+n);
+  show('wresult',now===n?'启动子任务':'本组结束');
+  show('wtip','本组输入下标 '+range(start,count)+'，由块内线程 '+leader+' 更新计数。'+
+    (w===16?'线程 518 是 lane 6，负责写数据，本组由线程 512 报数。':'')+
+    (now===n?(count===1?'尾组仅有 1 个活跃线程，这次恰好最后报数。':'这次接手的是全局 Warp '+w+'，编号最大的 Warp '+(rows.length-1)+' 已经报过数了。'):'距离 '+n+' 还差 '+(n-now)+' 个。这一组不用留在这里等待。'));
+}
+function tree(row){
+  const [offset,len,pivot,left]=row, right=len-left, level=offset?1:0;
+  const parent=document.createElement('div');
+  parent.className='level';
+  const which=level?'S → G':'G → S';
+  parent.innerHTML='<h3>深度 '+level+' · '+which+'　<span class="small">pivot = '+pivot+'　offset = '+offset+'　len = '+len+'　source_is_indata = '+(!level)+'</span></h3>';
+  const bar=document.createElement('div');
+  bar.className='split';
+  bar.style.gridTemplateColumns=left+'fr '+right+'fr';
+  const tiles=document.createElement('div');
+  tiles.className='fork';
+  [left,right].forEach((size,i)=>{
+    const start=offset+(i?left:0), recurse=size>1024;
+    const threads=recurse?512:2**Math.ceil(Math.log2(size));
+    const launch=recurse?'qsort_warp · '+Math.ceil(size/512)+' × 512':'bitonicsort · 1 × '+threads;
+    const buffers=recurse?'S → G':(level?'G → G':'S → G');
+    const title=(i?'右':'左')+' '+size+' 个';
+    const part=document.createElement('span');
+    part.className=css[i];
+    part.textContent=title;
+    bar.append(part);
+    const tile=document.createElement('div');
+    tile.className='tile '+css[i];
+    tile.innerHTML='<b>'+title+'　['+range(start,size)+']</b><p class="calc">'+launch+'　'+buffers+'</p><p>'+
+      (recurse?'超过 1024，交换参数进入下一层。最后一个块有 '+(size%512||512)+' 个有效线程。':
+        '用 '+(threads-size)+' 个最大值补位，写回 '+size+' 个结果。')+'</p>';
+    tiles.append(tile);
+  });
+  parent.append(bar,tiles);
+  el('branches').append(parent);
+}
+function change(size){
+  n=size;
+  setPressed('size',n);
+  const record=recordings[n];
+  slider.max=record.warps.length;
+  report(record.warps.length-1);
+  el('branches').replaceChildren();
+  record.nodes.forEach(tree);
+  show('handoff',n===1025?'接上方运行 A 的例子。S[522] = 8 属于右段，新线程 36 从 S[486 + 36] 读它。排序后 G[522] = 5，所有 8 位于 G[813–921]，无法区分相同的 8。':'右段从 1013 开始。第二轮的线程 0 读 S[1013]，中间值读取 S[1013 + 517] = 7。分区写到 G，随后两个小段分别经共享内存排序，原地写回 G。');
+}
+function counterexample(mixed){
+  setPressed('mixed',mixed);
+  show('firstValues',mixed?'9 8 9 8 9 8 …':'4 4 4 4 4 4 …');
+  show('firstVote',mixed?'全部 > 4，第一次投票就全进右组。':'无人 > 4，改用 ≥ 4。全进右组。');
+  show('emptyReason','左 0，右 1025。'+(mixed?'原版直接返回，Warp 0 内相邻的 9、8 仍是逆序。各 Warp 申请地址的先后只会改变逆序出现的位置。修复版让右段继续排序。':'这组输入确实已经有序，两个数组里对应的值都是 4，可以直接结束。'));
+}
+slider.oninput=()=>report(Number(slider.value)-1);
+el('prevW').onclick=()=>report(Number(slider.value)-2);
+el('nextW').onclick=()=>report(Number(slider.value));
+el('lastW').onclick=()=>report(recordings[n].warps.length-1);
+el('w518').onclick=()=>report(recordings[n].warps.findIndex(row=>row[0]===16));
+document.querySelectorAll('[data-size]').forEach(b=>b.onclick=()=>change(Number(b.dataset.size)));
+document.querySelectorAll('[data-mixed]').forEach(b=>b.onclick=()=>counterexample(Number(b.dataset.mixed)));
+change(1025);
+counterexample(1);
+})();
+</script>
+<script>
+(()=>{
+  const setActive=(name,n)=>document.querySelectorAll('[data-'+name+']').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset[name]===n)));
+  const onChoice=(name,f)=>document.querySelectorAll('[data-'+name+']').forEach(b=>b.addEventListener('click',()=>f(+b.dataset[name])));
+  const rangeButtons=(key,id,display)=>{
+    const slider=el(id);
+    slider.oninput=()=>display(+slider.value);
+    el('prev'+key).onclick=()=>display(+slider.value-1);
+    el('next'+key).onclick=()=>display(+slider.value+1);
+    return n=>{
+      slider.value=n;
+      el('prev'+key).disabled=+slider.min===n;
+      el('next'+key).disabled=+slider.max===n;
+    };
+  };
+
+  // 指定先后，让每一步完整结束后再进行下一步。正数分配，非正数归还，第一步是主机预留。
+  const events=[null,0,1,2,-2,3,4,-1,-4,-3];
+  const ringTips=[
+    '主机给根任务预留编号 0，下一次分配从 1 开始。4 个槽位这里只存计数记录，元素数据始终留在 G 和 S。',
+    '归还编号 0，count = 1，max = 0 + 1 = 1。回收边界前进到 1。',
+    '取 head 的旧值 1。编号 1 使用槽 1。head 前进到 2。',
+    '取 head 的旧值 2。编号 1、2 各存一个子区间的计数，互不覆盖。',
+    '已归还 {0, 2}。count = 2，max = 2 + 1 = 3。编号 1 仍在用，tail 停在 1，槽 2 暂时不能复用。',
+    '下一条记录编号 3，使用槽 3。head 已经到 4，下次会绕回槽 0。',
+    '编号 4 使用槽 4 & 3 = 0。记录保存完整编号 4。head − tail = 4，暂时没有可分配的位置。',
+    '已归还 {0, 1, 2}。count 追到 max = 3，tail 从 1 直接到 3。编号 3、4 仍在用。',
+    '归还编号 4，max 记为 5，count 只有 4。物理槽是 0，计算 max 用的却是完整编号 4。',
+    '归还编号 3，已归还 {0, 1, 2, 3, 4}。count = max = 5，tail 前进到 5，和 head 相等。'
+  ];
+  const fields=['head','tail','count','max'], meanings=['下个编号','回收边界','累计归还数','最大归还编号 + 1'];
+  const ringSlide=rangeButtons('R','ringPick',ringDraw);
+  function ringDraw(step){
+    let head=1,tail=0,total=0,high=0;
+    const slots=[0,null,null,null],free=new Set();
+    for(const event of events.slice(1,step+1)){
+      if(event>0){slots[head&3]=head;head++;}
+      else{
+        free.add(-event);
+        total++;
+        high=Math.max(high,-event+1);
+        if(high===total)tail=Math.max(tail,total);
+      }
+    }
+    setActive('event',step);
+    ringSlide(step);
+    const e=events[step];
+    show('ringStep','步骤 '+step+' / 9　'+(step===0?'预留 0':e>0?'申请 '+e:'归还 '+(-e)));
+    el('slotState').innerHTML=slots.map((id,i)=>{
+      const state=id===null||id<tail?'left':free.has(id)?'pending':'right';
+      const label=state==='left'?'可分配':state==='pending'?'待回收':'使用中';
+      return '<div class="'+state+'"><span>槽 '+i+'</span><b>'+(id===null?'空':id<tail?'曾用 '+id:'编号 '+id)+'</b>'+label+'</div>';
+    }).join('');
+    el('ringFields').innerHTML=[head,tail,total,high].map((x,i)=>'<div><b>'+fields[i]+' = '+x+'</b>'+meanings[i]+'</div>').join('');
+    show('ringWhy',ringTips[step]);
+  }
+  onChoice('event',ringDraw);
+  ringDraw(4);
+
+  // 从第 1 讲分区下标重建 S[486..1024]。原始下标是观察标签，比较时只看数值。
+  const replay=which=>{
+    const data=Array(1024).fill(null);
+    for(const [w,warp] of warps.entries())for(const lane of warp.lanes){
+      const p=lane.indices[which]-486;
+      if(p>=0)data[p]={src:w*32+lane.i,value:lane.v};
+    }
+    const value=x=>x===null?0xffffffff:x.value;
+    const frames=[{cells:data.slice()}];
+    for(let k=2;k<=1024;k*=2){
+      for(let j=k/2;j>=1;j/=2){
+        // 每对只模拟一次，同时交换两格，效果与原例两线程分别写对方的位置相同。
+        for(let i=0;i<1024;i++){
+          const p=i^j;
+          if(p<=i)continue;
+          const a=value(data[i]),b=value(data[p]);
+          if((i&k)===0?a>b:a<b)[data[i],data[p]]=[data[p],data[i]];
+        }
+        frames.push({k,j,cells:data.slice()});
+      }
+    }
+    return frames;
+  };
+  const histories=[replay(0),replay(1)];
+  const findTag=cells=>cells.findIndex(x=>x&&x.src===518);
+  const num=x=>x===null?'MAX':x.value;
+  const pairCell=(i,x)=>'<div class="valueBox'+(x&&x.src===518?' tracked':'')+'"><small>sortbuf['+i+']</small><b>'+num(x)+'</b><span>'+(x?'输入 '+x.src:'补位')+'</span></div>';
+  let which=0,follow=0;
+  const bitSlide=rangeButtons('B','bitPick',bitDraw);
+  function bitDraw(step){
+    const frames=histories[which];
+    const before=frames[step-1].cells,{k,j,cells:after}=frames[step];
+    const oldTag=findTag(before),newTag=findTag(after);
+    const tid=follow?oldTag:36,partner=tid^j;
+    const lo=Math.min(tid,partner),hi=Math.max(tid,partner);
+    const asc=(tid&k)===0,swap=before[tid]!==after[tid];
+    setActive('trace',which);
+    setActive('focus',follow);
+    setActive('round',step);
+    bitSlide(step);
+    show('bitStep','第 '+step+' / 55 步　k = '+k+'，j = '+j);
+    show('pairFormula','线程 '+tid+'　'+tid+' ^ '+j+' = '+partner);
+    show('pairRule',tid+' & '+k+' = '+(tid&k)+'　'+(asc?'小值在左':'大值在左'));
+    el('bitPair').innerHTML='<div>读取</div>'+pairCell(lo,before[lo])+pairCell(hi,before[hi])+'<div>'+(swap?'交换后':'保持')+'</div>'+pairCell(lo,after[lo])+pairCell(hi,after[hi]);
+    show('bitWhy',swap?
+      '线程 '+lo+' 把 '+num(before[lo])+' 写到格 '+hi+'，线程 '+hi+' 把 '+num(before[hi])+' 写到格 '+lo+'。':
+      (num(before[lo])===num(before[hi])?'两值相等，源码只在严格大于或小于时交换。':'这对数已经满足本步方向。')+' 两个线程都不写。');
+    show('bitFollow','本步结束，格 36 中的值为 '+num(after[36])+'。输入 518 的那个 8 '+(oldTag===newTag?'留在格 '+newTag:'从格 '+oldTag+' 移到格 '+newTag)+'。'+
+      (step===55?'线程 36 写 G[522] = '+num(after[36])+'，线程 '+newTag+' 把原来的 8 写到下标 486 + '+newTag+'，即 G['+(486+newTag)+']。':'深色格标出输入 518。只有最后一步结束后才写回全局内存。'));
+  }
+  onChoice('trace',n=>{which=n;bitDraw(+el('bitPick').value);});
+  onChoice('focus',n=>{follow=n;bitDraw(+el('bitPick').value);});
+  onChoice('round',bitDraw);
+  bitDraw(3);
+})();
+</script>
+</body>
+</html>

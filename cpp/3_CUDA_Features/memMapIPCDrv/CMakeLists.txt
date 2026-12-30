@@ -25,6 +25,7 @@ target_include_directories(memMapIPCDrv PRIVATE
     ${CUDAToolkit_INCLUDE_DIRS}
 )
 
+# 主机端调用 cuModuleLoadDataEx、cuLaunchKernel 和 VMM 接口，由 CUDA Driver API 提供。
 target_link_libraries(memMapIPCDrv PUBLIC
     CUDA::cuda_driver
 )
@@ -37,6 +38,7 @@ if(${CMAKE_SYSTEM_NAME} STREQUAL "QNX")
     target_link_libraries(memMapIPCDrv PUBLIC socket)
 endif()
 
+# 核函数单独生成 PTX，主程序运行时按文件名查找。只复制主程序而遗漏模块会在查找阶段失败。
 set(CUDA_PTX_FILE "${CMAKE_CURRENT_BINARY_DIR}/memMapIpc_kernel64.ptx")
 set(CUDA_KERNEL_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/memMapIpc_kernel.cu")
 
@@ -50,6 +52,7 @@ if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
     endforeach()
 endif()
 
+# 这里直接调用 nvcc 生成文本 PTX。交叉编译时还需把上面整理的目标工具包头文件路径传入命令。
 add_custom_command(
     OUTPUT ${CUDA_PTX_FILE}
     COMMAND ${CMAKE_CUDA_COMPILER} ${INCLUDES} -Wno-deprecated-gpu-targets -o ${CUDA_PTX_FILE} -ptx ${CUDA_KERNEL_SOURCE}
@@ -61,6 +64,7 @@ add_custom_command(
 add_custom_target(generate_memMapIpc_ptx ALL DEPENDS ${CUDA_PTX_FILE})
 
 # Ensure memMapIPCDrv depends on the fatbin
+# 保证构建主程序前先产出对应的 PTX，下面的依赖名也与 PTX 目标一致。
 add_dependencies(memMapIPCDrv generate_memMapIpc_ptx)
 
 include(InstallSamples)

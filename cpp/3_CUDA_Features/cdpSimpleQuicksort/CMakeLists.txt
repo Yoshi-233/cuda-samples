@@ -31,6 +31,7 @@ target_compile_options(cdpSimpleQuicksort PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--e
 
 target_compile_features(cdpSimpleQuicksort PRIVATE cxx_std_17 cuda_std_17)
 
+# 分区函数在设备上递归启动子网格。可分离编译使构建过程包含设备链接步骤。
 set_target_properties(cdpSimpleQuicksort PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
 
 include(InstallSamples)

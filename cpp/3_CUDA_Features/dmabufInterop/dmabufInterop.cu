@@ -54,6 +54,8 @@
 
 #include "dmabufInterop_helpers.h"
 
+// 先到 main 区分同进程、跨进程、跨进程且跨 GPU 三条路径。再沿 exportHostAllocAsDmabuf → importDmabuf
+// → verifyPatternKernel 追一格数据。跨进程传 fd 的细节在 dmabufInterop_helpers.h。
 #define NUM_ELEMENTS  4096
 #define BLOCK_SIZE    256
 #define PATTERN_BASE  0x1000
@@ -61,6 +63,8 @@
 /* Kernel: writes ptr[i] = base + i. */
 __global__ void writePatternKernel(int *ptr, int base, int count)
 {
+    // 4096 个 int 分给 16 个块，每块 256 个线程。块 2 的线程 6 得到下标 518，字节偏移 2072，
+    // 写入 0x1000 + 518 = 4614。消费者用自己的地址读取同一偏移，两个进程的指针数值不必一致。
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx < count) {
         ptr[idx] = base + idx;
@@ -72,6 +76,7 @@ __global__ void verifyPatternKernel(int *ptr, int base, int count, int *errors)
 {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx < count) {
+        // 多线程可能同时发现错误，atomicAdd 保留全部错误计数。CPU 先等核函数结束，再读取锁页内存中的计数。
         if (ptr[idx] != base + idx) {
             atomicAdd(errors, 1);
         }
@@ -79,6 +84,7 @@ __global__ void verifyPatternKernel(int *ptr, int base, int count, int *errors)
 }
 
 /* Align v up to the next multiple of a. */
+// 向上取整时长度和起点都要满足页边界。已经对齐时直接返回，避免额外跳过一页。
 static size_t alignUp(size_t v, size_t a)
 {
     size_t r = v % a;
@@ -88,6 +94,7 @@ static size_t alignUp(size_t v, size_t a)
 /* Result of a producer-side export: the allocation base (for cuMemFreeHost),
  * the page-aligned pointer usable as both host and device pointer, the
  * dma-buf fd, and the aligned size. */
+// allocBase 是释放凭据，alignedPtr 供生产者访问，fd 表示可共享的底层对象。三者各有用途。
 struct DmabufExport
 {
     void  *allocBase;
@@ -104,11 +111,15 @@ static DmabufExport exportHostAllocAsDmabuf(size_t size)
     long pageSize = sysconf(_SC_PAGESIZE);
 
     DmabufExport e = {};
+    // 数据区共 4096×4=16384 字节。若系统页长为 4096，向上取整后仍是 16 KiB。
     e.size = alignUp(size, (size_t)pageSize);
 
+    // 这里申请锁页主机内存。多申请一页，为起点向上对齐预留空间，实际导出的长度仍为 e.size。
     cuMemAllocHost(&e.allocBase, e.size + (size_t)pageSize);
     e.alignedPtr = (void *)alignUp((size_t)e.allocBase, (size_t)pageSize);
 
+    // 按地址范围导出 DMA-BUF 文件描述符。类比 DRM PRIME 的导出端，跨进程分享的是内存引用，
+    // 图像的格式、行跨度和各平面偏移仍需另外约定。本例两端直接共用相同的元素数、类型和填充公式。
     cuMemGetHandleForAddressRange(&e.fd,
                                   (CUdeviceptr)e.alignedPtr,
                                   e.size,
@@ -121,12 +132,15 @@ static DmabufExport exportHostAllocAsDmabuf(size_t size)
  * that kernels can read and write. */
 static void importDmabuf(int fd, size_t size, CUexternalMemory *outExtMem, CUdeviceptr *outDevPtr)
 {
+    // 对照 drmPrimeFDToHandle，导入只建立本地对象。下面的 cuImportExternalMemory 得到 CUexternalMemory，
+    // 还要用 cuExternalMemoryGetMappedBuffer 得到当前上下文可用的设备地址，才能交给消费者核函数。
     CUDA_EXTERNAL_MEMORY_HANDLE_DESC memDesc = {};
     memDesc.type      = CU_EXTERNAL_MEMORY_HANDLE_TYPE_DMABUF_FD;
     memDesc.handle.fd = fd;
     memDesc.size      = size;
     cuImportExternalMemory(outExtMem, &memDesc);
 
+    // bufDesc 零初始化，offset 为 0。这里从对象开头映射 size 字节，没有再复制 4096 个 int。
     CUDA_EXTERNAL_MEMORY_BUFFER_DESC bufDesc = {};
     bufDesc.size = size;
     cuExternalMemoryGetMappedBuffer(outDevPtr, *outExtMem, &bufDesc);
@@ -135,6 +149,7 @@ static void importDmabuf(int fd, size_t size, CUexternalMemory *outExtMem, CUdev
 /* Same-process round-trip: one context exports a host allocation as a
  * dma-buf fd and imports it back. Producer writes the pattern; consumer
  * reads via the imported mapping and verifies. */
+// 同进程基线省去了套接字，依然经历导出、写数据、导入、映射和核对。区分外部内存 API 与 IPC 传输。
 static int runSameProcess(int device)
 {
     cudaSetDevice(device);
@@ -144,6 +159,7 @@ static int runSameProcess(int device)
 
     int blocks = (NUM_ELEMENTS + BLOCK_SIZE - 1) / BLOCK_SIZE;
     writePatternKernel<<<blocks, BLOCK_SIZE>>>((int *)e.alignedPtr, PATTERN_BASE, NUM_ELEMENTS);
+    // CPU 在此等本设备之前的工作完成，确保后面的消费者能读到写好的模式。fd 本身不报告 GPU 写入进度。
     cudaDeviceSynchronize();
     printf("  producer: wrote pattern\n");
 
@@ -152,6 +168,7 @@ static int runSameProcess(int device)
     importDmabuf(e.fd, e.size, &extMem, &importedPtr);
     printf("  consumer: imported dma-buf as device pointer\n");
 
+    // errors 是单独的锁页计数器，供 GPU 发现不匹配时累加。它与被共享的模式缓冲区各自管理。
     int *errors = NULL;
     cudaMallocHost(&errors, sizeof(int));
     *errors = 0;
@@ -164,6 +181,8 @@ static int runSameProcess(int device)
 
     /* Free up resources. */
     cudaFreeHost(errors);
+    // 资源复习：成功映射的 importedPtr 用完应先 cuMemFree，再销毁外部内存对象。原例三条清理路径均漏了这一步。
+    // 原始主机分配最后交给 cuMemFreeHost，传 allocBase，不能用可能经过偏移的 alignedPtr 代替。
     cuDestroyExternalMemory(extMem);
     close(e.fd);
     cuMemFreeHost(e.allocBase);
@@ -179,6 +198,7 @@ static int runSameProcess(int device)
  * demo and the two cross-process demos. If the parent closes the socket
  * without writing (because some upstream gate failed), the child exits
  * cleanly. */
+// 单卡 IPC 中，子进程充当生产者。它在自己的进程内初始化 CUDA，收到父进程的 G 后才分配数据区。
 static int runCrossProcessChild(int device, int sock)
 {
     cuInit(0);
@@ -195,10 +215,12 @@ static int runCrossProcessChild(int device, int sock)
     cudaDeviceSynchronize();
     printf("  child:  wrote pattern\n");
 
+    // 上面的同步保护生产者写入。sendFd 将内核中的文件引用交给对端，不能只把本进程的 fd 整数写到 socket。
     sendFd(sock, e.fd);
     printf("  child:  sent fd to parent\n");
 
     char ack = 0;
+    // 生产者等到读端的确认再回收。这里示例只发起 read，实际项目还应检查返回字节数和确认内容。
     [[maybe_unused]] ssize_t r = read(sock, &ack, 1);
 
     /* Free up resources. */
@@ -210,6 +232,7 @@ static int runCrossProcessChild(int device, int sock)
 /* Cross-process parent: consumer. Signals the child to start producing,
  * receives the fd, imports it, verifies the pattern, and acks the child so
  * it can clean up. */
+// 父进程在消费者一侧。G 表示开始，带 SCM_RIGHTS 的消息交接内存，A 表示消费端 GPU 已经读完。
 static int runCrossProcessParent(int device, int sock)
 {
     cudaSetDevice(device);
@@ -220,6 +243,7 @@ static int runCrossProcessParent(int device, int sock)
     /* fd is the dma-buf that the producer child just wrote to; it refers to
      * the same underlying memory the child exported, just a different fd
      * number in this process. */
+    // 父进程只使用 recvFd 返回的本地描述符。子进程发送的 fd 号在父进程中可能已指向其他文件。
     int fd = recvFd(sock);
     printf("  parent: received dma-buf fd %d from child\n", fd);
 
@@ -236,6 +260,7 @@ static int runCrossProcessParent(int device, int sock)
     int blocks = (NUM_ELEMENTS + BLOCK_SIZE - 1) / BLOCK_SIZE;
     verifyPatternKernel<<<blocks, BLOCK_SIZE>>>(
         (int *)importedPtr, PATTERN_BASE, NUM_ELEMENTS, errors);
+    // 等消费者读取结束，才能查看 errors 并通知生产者。即使发现不匹配也会回 A，通过 rc 另行报告校验结果。
     cudaDeviceSynchronize();
 
     int rc = (*errors == 0) ? 0 : -1;
@@ -255,6 +280,7 @@ static int runCrossProcessParent(int device, int sock)
  * calls cuInit: the CUDA driver does not survive fork-after-init, so child
  * and parent each initialise CUDA independently after the fork. main()
  * spawns the child here and drives the parent side later. */
+// socketpair 建立两个相连的 Unix 域套接字。fork 之后父、子进程分别关闭自己不用的那一端。
 static pid_t spawnCrossProcessChild(int device, int *outParentSocket)
 {
     int sockets[2];
@@ -294,6 +320,7 @@ static pid_t spawnCrossProcessChild(int device, int *outParentSocket)
  * is device-order so the result is deterministic -- child and parent each
  * call this independently after the fork and arrive at the same (producer,
  * consumer) pair. Both outputs are -1 if no qualifying pair is present. */
+// 跨卡时分别查询生产者能否导出主机分配、另一张卡能否导入。支持普通显存导出不代表支持本例的主机分配。
 static void findCrossGpuPair(int *outProducer, int *outConsumer)
 {
     *outProducer = -1;
@@ -323,6 +350,7 @@ static void findCrossGpuPair(int *outProducer, int *outConsumer)
  * findCrossGpuPair. The parent is the arbiter for skip decisions: child
  * waits for a "go" byte from the parent (or an EOF if the parent decided
  * to skip the demo) before allocating anything. */
+// 生产者在选出的设备写同一份主机缓冲区。跨 GPU 改变的是参与者，数据依然来自 cuMemAllocHost。
 static int runCrossProcCrossGpuChild(int sock)
 {
     cuInit(0);
@@ -361,6 +389,7 @@ static int runCrossProcCrossGpuChild(int sock)
  * Decides whether the demo proceeds: signals "go" to the child if a
  * qualifying pair exists, otherwise prints a skip message and returns
  * (closing the socket without writing, which the child sees as EOF). */
+// 接收方要先选定消费设备，再在自己的上下文中导入。若找不到配对设备，这个分支会跳过。
 static int runCrossProcCrossGpuParent(int sock)
 {
     int producer = -1, consumer = -1;
@@ -399,6 +428,7 @@ static int runCrossProcCrossGpuParent(int sock)
     int rc = (*errors == 0) ? 0 : -1;
     printf("  parent: %s (%d mismatches)\n", rc == 0 ? "verified" : "Error", *errors);
 
+    // 同样先等 GPU 完成读取再回 A。发送标志、确认读完、比较数据内容是三件不同的事。
     char ack = 'A';
     [[maybe_unused]] ssize_t r_ack = write(sock, &ack, 1);
 
@@ -457,6 +487,7 @@ int main()
      * a producer-side role and blocks waiting for its parent to drive the
      * import. fork() must precede cuInit -- the CUDA driver does not survive
      * fork-after-init, so each child does its own cuInit independently. */
+    // 父进程在 cuInit 之前创建两条 IPC 路径的子进程，避免把已初始化的 CUDA 运行状态直接带进 fork 子进程。
     int   sockIpc = -1, sockCrossGpu = -1;
     pid_t childIpcPid      = spawnCrossProcessChild(device, &sockIpc);
     if (childIpcPid < 0) return 1;
@@ -470,6 +501,8 @@ int main()
     cuInit(0);
 
     int dmabufExportSupported = 0;
+    // T400 上主机内存导出能力查询为 0，原例在这里跳过。另用设备显存测试过 fd 传递，
+    // 导入时返回 801，所以可确认传递机制，不能把该对照当成三条路径全部运行成功。
     cuDeviceGetAttribute(&dmabufExportSupported,
                          CU_DEVICE_ATTRIBUTE_HOST_ALLOC_DMA_BUF_SUPPORTED, device);
     if (!dmabufExportSupported) {
@@ -488,6 +521,7 @@ int main()
            device, props.name, props.major, props.minor);
 
     printf("Same-process round-trip\n");
+    // 前一轮失败时不再启动下一轮消费。关闭套接字会让等待读取的子进程看到对端关闭，父进程随后回收子进程。
     int rc = runSameProcess(device);
 
     printf("\nCross-process IPC (fork + SCM_RIGHTS)\n");

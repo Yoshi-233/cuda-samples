@@ -35,6 +35,7 @@ target_compile_options(cdpQuadtree PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended
 
 target_compile_features(cdpQuadtree PRIVATE cxx_std_17 cuda_std_17)
 
+# 设备线程要启动下一层四个块，开启可分离编译，后续由设备链接处理这些调用。
 set_target_properties(cdpQuadtree PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
 
 include(InstallSamples)

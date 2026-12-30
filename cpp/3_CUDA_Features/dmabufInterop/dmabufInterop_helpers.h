@@ -48,29 +48,36 @@
 #include <unistd.h>
 
 /* Send a file descriptor over a UNIX domain socket using SCM_RIGHTS. */
+// 调用处在 dmabufInterop.cu。sendmsg 一次提交普通载荷和辅助数据，两者职责不同。
 static inline void sendFd(int sock, int fd)
 {
     struct msghdr msg = {};
+    // iovec 里的 F 占一个普通字节。真正要共享的 fd 位于控制消息中，F 不携带内存内容或文件编号。
     char dummy = 'F';
     struct iovec iov = { &dummy, 1 };
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1;
 
+    // CMSG_SPACE 为消息头、一个 int 和对齐填充留空间。cmsg_len 用 CMSG_LEN 标明这一条记录的有效长度。
     char cbuf[CMSG_SPACE(sizeof(int))] = {};
     msg.msg_control = cbuf;
     msg.msg_controllen = sizeof(cbuf);
 
     struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
     cmsg->cmsg_level = SOL_SOCKET;
+    // SOL_SOCKET + SCM_RIGHTS 由内核解释。发送一次文件引用，属于两个进程的本地 fd 编号可以不同。
     cmsg->cmsg_type  = SCM_RIGHTS;
     cmsg->cmsg_len   = CMSG_LEN(sizeof(int));
     memcpy(CMSG_DATA(cmsg), &fd, sizeof(int));
 
+    // 示例省略了收发返回值的完整检查。实际交接还要处理失败、对端提前退出和控制消息被截断等情况。
     (void)sendmsg(sock, &msg, 0);
 }
 
 /* Receive a file descriptor from a UNIX domain socket. Returns -1 if no
  * valid single-fd SCM_RIGHTS control message was received. */
+// 普通 write/read 只传数字。对照中整数 39 在接收进程无效，改用 SCM_RIGHTS 得到本地 fd 3，
+// 提前占住 3 后又得到 5。是否引用同一对象不能靠两端打印的整数是否相同来判断。
 static inline int recvFd(int sock)
 {
     struct msghdr msg = {};
@@ -83,12 +90,14 @@ static inline int recvFd(int sock)
     msg.msg_control = cbuf;
     msg.msg_controllen = sizeof(cbuf);
 
+    // recvmsg 同时取普通字节与控制记录。返回后再用 CMSG_FIRSTHDR 找第一条辅助消息。
     (void)recvmsg(sock, &msg, 0);
 
     struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
     /* Validate that recvmsg actually delivered a single-fd SCM_RIGHTS control
      * message before dereferencing -- a truncated or absent ancillary buffer
      * would otherwise crash on the memcpy below. */
+    // 此处只检查头指针和长度。复用时还应检查 recvmsg 的结果、MSG_CTRUNC、cmsg_level 和 cmsg_type。
     if (cmsg == NULL || cmsg->cmsg_len != CMSG_LEN(sizeof(int))) return -1;
     int fd = -1;
     memcpy(&fd, CMSG_DATA(cmsg), sizeof(int));
@@ -97,6 +106,7 @@ static inline int recvFd(int sock)
 
 /* Wait for a child process to exit and return 0 iff it exited cleanly with
  * status 0. */
+// waitpid 回收指定子进程。确认字节解决何时能回收缓冲区，退出状态解决子进程最终是否成功。
 static inline int reapCrossProcessChild(pid_t pid)
 {
     int status = 0;

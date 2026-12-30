@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 
 # The fabric.try_put instructions and the mbarrier layout::v1 form used by this
 # sample require __CUDA_ARCH__ >= 1000 (Blackwell and later).
+# 编译目标架构先过筛，运行时还会验证端点和 Fabric 能力。普通单卡 MPI 通信不能验证这些设备指令。
 set(SAMPLE_DISALLOW_ARCHS 75 80 86 87 89 90)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/DetectCudaArch.cmake")
@@ -16,6 +17,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/CudaSampleCommon.cmake")
 
 find_package(CUDAToolkit REQUIRED)
 
+# MPI 用于组织进程、交换端点句柄和汇总状态。示例的数据区由 GPU 核函数执行 Fabric 写入。
 find_package(MPI)
 
 if(${MPI_FOUND})

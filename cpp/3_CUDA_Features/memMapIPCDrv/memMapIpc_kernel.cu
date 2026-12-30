@@ -27,11 +27,15 @@
 
 
 // Device code
+// extern "C" 保持符号名 memMapIpc_kernel，便于主机端的 cuModuleGetFunction 按名字查找。
 extern "C" __global__ void memMapIpc_kernel(char *ptr, int sz, char val)
 {
     // Dummy kernel
+    // T400 对照中 gridDim.x=48、blockDim.x=128。块 4 线程 6 首次访问 518，随后为 6662、12806……
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    // 这里 ptr 是 char*，下标 518 代表 518 字节。每次跨 6144 个字节，直到写完整个 4 MiB 区间。
     for (; idx < sz; idx += (gridDim.x * blockDim.x)) {
+        // 同一轮的 val 对应当前工作进程 id。其他进程要等这次写入完成及主机进程屏障放行，才可重用该区间。
         ptr[idx] = val;
     }
 }

@@ -25,12 +25,14 @@ find_package(CUDAToolkit REQUIRED)
 
 include_directories(../../../Common)
 
+# 主文件负责选择子任务，另一个翻译单元实现两种双调排序，阅读时从启动语句跳到对应的 __global__ 入口。
 add_executable(cdpAdvancedQuicksort cdpAdvancedQuicksort.cu cdpBitonicSort.cu)
 
 target_compile_options(cdpAdvancedQuicksort PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
 
 target_compile_features(cdpAdvancedQuicksort PRIVATE cxx_std_17 cuda_std_17)
 
+# 可分离编译和设备链接把跨文件的设备端启动及其目标函数连起来。
 set_target_properties(cdpAdvancedQuicksort PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
 
 include(InstallSamples)

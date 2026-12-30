@@ -41,8 +41,11 @@ namespace cg = cooperative_groups;
 ////////////////////////////////////////////////////////////////////////////////
 // A structure of 2D points (structure of arrays).
 ////////////////////////////////////////////////////////////////////////////////
+// 【阅读顺序】先看主机 cdpQuadtree 创建根节点，再跟 build_quadtree_kernel 里的输入 582。
+// 同目录 HTML 可以查看每次投票、共享表的变化和逐层去向。后面称两对坐标数组为 A 和 B。
 class Points
 {
+    // 一个 Points 对象只保存两个设备指针。A[582] 表示由 x_d0[582]、y_d0[582] 组成的一个点。
     float *m_x;
     float *m_y;
 
@@ -65,6 +68,7 @@ public:
     __host__ __device__ __forceinline__ float2 get_point(int idx) const { return make_float2(m_x[idx], m_y[idx]); }
 
     // Set a point.
+    // 重排时 x、y 一起写到同一目标下标。点的空间坐标没变，它在数组里的位置会变。
     __host__ __device__ __forceinline__ void set_point(int idx, const float2 &p)
     {
         m_x[idx] = p.x;
@@ -90,6 +94,7 @@ class Bounding_box
 
 public:
     // Constructor. Create a unit box.
+    // 根区域覆盖 [0, 1) × [0, 1)，中心是 (0.5, 0.5)。后续每个孩子都要用自己的边界重新算中心。
     __host__ __device__ Bounding_box()
     {
         m_p_min = make_float2(0.0f, 0.0f);
@@ -111,6 +116,7 @@ public:
     // Does a box contain a point.
     __host__ __device__ bool contains(const float2 &p) const
     {
+        // 每个维度都包含下界、排除上界。恰好压在垂直或水平中线上的点分别归右边、上边。
         return p.x >= m_p_min.x && p.x < m_p_max.x && p.y >= m_p_min.y && p.y < m_p_max.y;
     }
 
@@ -130,10 +136,12 @@ public:
 class Quadtree_node
 {
     // The identifier of the node.
+    // id 是本层从 0 开始的编号。底层一组四兄弟在各自启动的网格里，blockIdx.x 总从 0 重新开始。
     int m_id;
     // The bounding box of the tree.
     Bounding_box m_bounding_box;
     // The range of points.
+    // 一个节点只记连续区间 [m_begin, m_end)，点的实际数据存在两对坐标数组中。
     int m_begin, m_end;
 
 public:
@@ -182,8 +190,10 @@ public:
 struct Parameters
 {
     // Choose the right set of points to use as in/out.
+    // 0 表示本层读 A 写 B，1 表示本层读 B 写 A。最终希望主机只需取回 A。
     int point_selector;
     // The number of nodes at a given level (2^k for level k).
+    // 这一项用来定位下一层的首地址，存的是整层预留槽数。某个分支提前停止也不改变其他节点的编号。
     int num_nodes_at_this_level;
     // The recursion depth.
     int depth;
@@ -203,7 +213,9 @@ struct Parameters
     }
 
     // Copy constructor. Changes the values for next iteration.
+    // 调用 Parameters(params, true) 时进入这个构造函数。第二个参数只区分重载，函数体不根据其值分支。
     __host__ __device__ Parameters(const Parameters &params, bool)
+        // 切换读写方向，层容量乘 4，深度加 1。传给四个子块的是新的参数副本。
         : point_selector((params.point_selector + 1) % 2)
         , num_nodes_at_this_level(4 * params.num_nodes_at_this_level)
         , depth(params.depth + 1)
@@ -263,6 +275,7 @@ struct Parameters
 // The block launches four new blocks: One per children. Each of the four blocks
 // will apply the same algorithm.
 ////////////////////////////////////////////////////////////////////////////////
+// 【第一遍计数，第二遍搬点，最后启动四个孩子】每个块负责一个节点，只有根网格只含一个块。
 template <int NUM_THREADS_PER_BLOCK>
 __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Parameters params)
 {
@@ -272,24 +285,30 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
     const int NUM_WARPS_PER_BLOCK = NUM_THREADS_PER_BLOCK / warpSize;
 
     // Shared memory to store the number of points.
+    // 动态共享内存有 4 象限 × 4 Warp = 16 个 int。先存点数，随后改存起点，最后存下一个可写位置。
     extern __shared__ int smem[];
 
     // s_num_pts[4][NUM_WARPS_PER_BLOCK];
     // Addresses of shared memory.
+    // 每个线程各有四个指针，指向同一块共享内存的四行。行号是象限，列号是处理原始输入的 Warp。
     volatile int *s_num_pts[4];
 
     for (int i = 0; i < 4; ++i)
+        // 以右上角为例，s_num_pts[1][2] 对应 smem[1 × 4 + 2]，即 smem[6]。
         s_num_pts[i] = (volatile int *)&smem[i * NUM_WARPS_PER_BLOCK];
 
     // Compute the coordinates of the threads in the block.
+    // 跟踪块内线程 70。它属于 Warp 2，在组内编号为 6。
     const int warp_id = threadIdx.x / warpSize;
     const int lane_id = threadIdx.x % warpSize;
 
     // Mask for compaction.
     // Same as: asm( "mov.u32 %0, %%lanemask_lt;" : "=r"(lane_mask_lt) );
+    // 只看编号比自己小的 lane。lane 6 对应 (1 << 6) - 1 = 0x3f，后面用来算组内写入次序。
     int lane_mask_lt = (1 << lane_id) - 1;
 
     // The current node.
+    // nodes 指向本次子网格负责的四兄弟中的第一个。根网格从整棵树的第 0 个槽开始。
     Quadtree_node &node = nodes[blockIdx.x];
 
     // The number of points in the node.
@@ -303,10 +322,13 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
     //
 
     // Stop the recursion here. Make sure points[0] contains all the points.
+    // 【叶子】只要深度到上限或点数不超过 16 就停止。整个块都在处理同一节点，判断结果一致。
     if (params.depth >= params.max_depth || num_points <= params.min_points_per_node) {
+        // 停在奇数深度时最新数据在 B，需复制回 A。偶数深度的数据已在 A，可直接返回。
         if (params.point_selector == 1) {
             int it = node.points_begin(), end = node.points_end();
 
+            // 对跟踪点的叶子 [279, 295)，线程 9 将 B[279 + 9] 原位复制到 A[288]，不再重排。
             for (it += threadIdx.x; it < end; it += NUM_THREADS_PER_BLOCK)
                 if (it < end)
                     points[0].set_point(it, points[1].get_point(it));
@@ -321,11 +343,14 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
     bbox.compute_center(center);
 
     // Find how many points to give to each warp.
+    // 【按输入区间分工】根节点有 1024 个点，每个 Warp 分 256 个，四个 Warp 均会遇到所有象限。
     int num_points_per_warp = max(warpSize, (num_points + NUM_WARPS_PER_BLOCK - 1) / NUM_WARPS_PER_BLOCK);
 
     // Each warp of threads will compute the number of points to move to each
     // quadrant.
+    // Warp 2 处理 [512, 768)。线程 70 第三次读 512 + 6 + 2 × 32 = 582。
     range_begin = node.points_begin() + warp_id * num_points_per_warp;
+    // 小节点每组至少分配 32 个候选位置。最后一组可能只剩部分有效点，有些组甚至没有数据。
     range_end   = min(range_begin + num_points_per_warp, node.points_end());
 
     //
@@ -337,18 +362,22 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
 
     cg::thread_block_tile<32> tile32 = cg::tiled_partition<32>(cta);
     // Compute the number of points.
+    // tile32.any 让组内线程一起判断本轮是否继续。即使只剩几个点，其他 lane 也一起执行投票。
     for (int range_it = range_begin + tile32.thread_rank(); tile32.any(range_it < range_end); range_it += warpSize) {
         // Is it still an active thread?
         bool is_active = range_it < range_end;
 
         // Load the coordinates of the point.
+        // 无效 lane 不读越界的点。临时填入的 (0, 0) 还要靠 is_active 排除，否则会被算进左下区。
         float2 p = is_active ? in_points.get_point(range_it) : make_float2(0.0f, 0.0f);
 
         // Count top-left points.
+        // ballot 把 32 个谓词打包成位图，__popc 统计置位数量。各 lane 累积相同的四项局部计数。
         int num_pts = __popc(tile32.ballot(is_active && p.x < center.x && p.y >= center.y));
         warp_cnts[0] += tile32.shfl(num_pts, 0);
 
         // Count top-right points.
+        // A[582] ≈ (0.607401, 0.853004)，在根中心的右上方，对应表的第 1 行。
         num_pts = __popc(tile32.ballot(is_active && p.x >= center.x && p.y >= center.y));
         warp_cnts[1] += tile32.shfl(num_pts, 0);
 
@@ -361,6 +390,7 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
         warp_cnts[3] += tile32.shfl(num_pts, 0);
     }
 
+    // 只有每个 Warp 的 lane 0 写一列。右上一行四个数为 69、53、62、52，其中 62 来自 Warp 2。
     if (tile32.thread_rank() == 0) {
         s_num_pts[0][warp_id] = warp_cnts[0];
         s_num_pts[1][warp_id] = warp_cnts[1];
@@ -369,6 +399,7 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
     }
 
     // Make sure warps have finished counting.
+    // 等四列都写好才可以按行读取。写表时每组管一列，下一步每组管一行。
     cg::sync(cta);
 
     //
@@ -376,10 +407,13 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
     //
 
     // First 4 warps scan the numbers of points per child (inclusive scan).
+    // 【计数变起点】Warp 1 取右上一行，前 4 个 lane 分别代表刚才处理输入的 4 个 Warp。
     if (warp_id < 4) {
         int num_pts = tile32.thread_rank() < NUM_WARPS_PER_BLOCK ? s_num_pts[warp_id][tile32.thread_rank()] : 0;
 #pragma unroll
 
+        // 先按距离 1 取左邻居，再按距离 2。右上行从 [69,53,62,52] 变成 [69,122,115,114]，
+        // 再变成 [69,122,184,236]。这是包含自己的前缀和，最后一格 236 是整个右上区的点数。
         for (int offset = 1; offset < NUM_WARPS_PER_BLOCK; offset *= 2) {
             int n = tile32.shfl_up(num_pts, offset);
 
@@ -391,14 +425,18 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
             s_num_pts[warp_id][tile32.thread_rank()] = num_pts;
     }
 
+    // 等四行均计算完成，Warp 0 才能读取其他组写好的行尾。
     cg::sync(cta);
 
     // Compute global offsets.
+    // 左上共 256 个，给右上整行加 256 得 [325,378,440,492]。它们是各段的结束位置，右端不包含。
     if (warp_id == 0) {
         int sum = s_num_pts[0][NUM_WARPS_PER_BLOCK - 1];
 
         for (int row = 1; row < 4; ++row) {
+            // 先保存当前象限原来的总数，下一行需要在累计量中加上它。
             int tmp = s_num_pts[row][NUM_WARPS_PER_BLOCK - 1];
+            // 让同组线程先读完旧行尾再修改。第二次组内同步把修改和下一轮隔开。
             cg::sync(tile32);
 
             if (tile32.thread_rank() < NUM_WARPS_PER_BLOCK)
@@ -412,18 +450,22 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
     cg::sync(cta);
 
     // Make the scan exclusive.
+    // 把 16 格当成一维表整体向右移一格，首格补 0，再加上当前节点在整个点数组中的起始下标。
     int val = 0;
     if (threadIdx.x < 4 * NUM_WARPS_PER_BLOCK) {
+        // 右上一行于是变成 [256,325,378,440]。根节点 Warp 2 负责把自己的 62 个右上点放进 [378,440)。
         val = threadIdx.x == 0 ? 0 : smem[threadIdx.x - 1];
         val += node.points_begin();
     }
 
+    // 所有参与线程先把前一格旧值保存在各自的 val。若过早覆盖，后一个线程就会读到新值。
     cg::sync(cta);
 
     if (threadIdx.x < 4 * NUM_WARPS_PER_BLOCK) {
         smem[threadIdx.x] = val;
     }
 
+    // 等新的起点全部写好，全块再按列读取。
     cg::sync(cta);
 
     //
@@ -431,8 +473,10 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
     //
     if (!(params.depth >= params.max_depth || num_points <= params.min_points_per_node)) {
         // Output points.
+        // 【再次遍历同一批点】从另一对数组写出，避免把还没读到的输入提前覆盖。
         Points &out_points = points[(params.point_selector + 1) % 2];
 
+        // 现在 warp_cnts 是本组在四个象限中的下一写入位置。每处理 32 个候选点就按各自命中数推进。
         warp_cnts[0] = s_num_pts[0][warp_id];
         warp_cnts[1] = s_num_pts[1][warp_id];
         warp_cnts[2] = s_num_pts[2][warp_id];
@@ -451,6 +495,7 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
             // Count top-left points.
             bool pred = is_active && p.x < center.x && p.y >= center.y;
             int  vote = tile32.ballot(pred);
+            // 对每个象限都算一次编号。只有 pred 为真的线程写入，四个互斥条件保证有效点只写一次。
             int  dest = warp_cnts[0] + __popc(vote & lane_mask_lt);
 
             if (pred)
@@ -459,13 +504,17 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
             warp_cnts[0] += tile32.shfl(__popc(vote), 0);
 
             // Count top-right points.
+            // 第三轮读 576～607。前两轮 Warp 2 在右上分别写了 5、8 个，本轮起点为 378 + 5 + 8 = 391。
             pred = is_active && p.x >= center.x && p.y >= center.y;
             vote = tile32.ballot(pred);
+            // 这轮右上位图为 0x2000c26d。lane 6 之前有 0、2、3、5 命中，__popc(vote & 0x3f) = 4。
             dest = warp_cnts[1] + __popc(vote & lane_mask_lt);
 
             if (pred)
+                // 线程 70 把 A[582] 写到 B[391 + 4]，即 x_d1[395] 和 y_d1[395]。
                 out_points.set_point(dest, p);
 
+            // 本轮 9 个命中，所以全组下次从 391 + 9 = 400 开始写右上区，当前点的组内序号只用一次。
             warp_cnts[1] += tile32.shfl(__popc(vote), 0);
 
             // Count bottom-left points.
@@ -490,8 +539,10 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
         }
     }
 
+    // 等全块搬完所有点、用完起点，才允许各组把共享表改成新的结束位置。
     cg::sync(cta);
 
+    // 每组的 lane 0 写回自己的列。根节点最后一列为 256、492、754、1024。
     if (tile32.thread_rank() == 0) {
         s_num_pts[0][warp_id] = warp_cnts[0];
         s_num_pts[1][warp_id] = warp_cnts[1];
@@ -499,6 +550,7 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
         s_num_pts[3][warp_id] = warp_cnts[3];
     }
 
+    // 等最后一列的写入也完成，下面的启动线程才会读出四个子区间的边界。
     cg::sync(cta);
 
     //
@@ -506,11 +558,16 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
     //
     if (!(params.depth >= params.max_depth || num_points <= params.min_points_per_node)) {
         // The last thread launches new blocks.
+        // 【创建孩子】用固定编号 127 来启动。它是 Warp 3 的 lane 31，写本列的 lane 0 是线程 96。
         if (threadIdx.x == NUM_THREADS_PER_BLOCK - 1) {
             // The children.
+            // 记整个节点数组为 tree。当前 nodes 指向本组兄弟之首，id & ~3 抹去低两位，得到组首的层内编号。
+            // 先减去组首编号回到本层开头，再跳过整层容量。children 此时指向下一整层的开头。
             Quadtree_node *children = &nodes[params.num_nodes_at_this_level - (node.id() & ~3)];
 
             // The offsets of the children at their level.
+            // 深度 2 的节点 4 收到 nodes = tree + 9。本层有 16 个槽，children = tree + 9 + 16 - 4 = tree + 21。
+            // child_offset = 4 × 4 = 16，于是该节点四个孩子的首地址为 tree + 37。
             int child_offset = 4 * node.id();
 
             // Set IDs.
@@ -525,6 +582,7 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
             const float2 &p_max = bbox.get_max();
 
             // Set the bounding boxes of the children.
+            // 由本节点中心切成左上、右上、左下、右下。每个孩子只是改包围盒和区间，没有重复分配点数组。
             children[child_offset + 0].set_bounding_box(p_min.x, center.y, center.x,
                                                         p_max.y); // Top-left.
             children[child_offset + 1].set_bounding_box(center.x, center.y, p_max.x,
@@ -536,12 +594,16 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
 
             // Set the ranges of the children.
 
+            // 根节点四段依次是 [0,256)、[256,492)、[492,754)、[754,1024)。B[395] 交给第 1 个子块。
             children[child_offset + 0].set_range(node.points_begin(), s_num_pts[0][warp_id]);
             children[child_offset + 1].set_range(s_num_pts[0][warp_id], s_num_pts[1][warp_id]);
             children[child_offset + 2].set_range(s_num_pts[1][warp_id], s_num_pts[2][warp_id]);
             children[child_offset + 3].set_range(s_num_pts[2][warp_id], s_num_pts[3][warp_id]);
 
             // Launch 4 children.
+            // 一个父块发出一次 <<<4,128,64>>>，子网格四个块分别接手一个孩子，每块都有独立的共享表。
+            // 深度 1 的右上节点以 (0.75,0.75) 为中心。线程 85 读 B[395]，这次点在左上，写 A[256 + 25 + 7]。
+            // 深度 2 的线程 32 把 A[288] 写到 B[288]，深度 3 有 16 个点，按叶子逻辑由线程 9 复制回来。
             build_quadtree_kernel<NUM_THREADS_PER_BLOCK>
                 <<<4, NUM_THREADS_PER_BLOCK, 4 * NUM_WARPS_PER_BLOCK * sizeof(int)>>>(
                     &children[child_offset], points, Parameters(params, true));
@@ -552,6 +614,7 @@ __global__ void build_quadtree_kernel(Quadtree_node *nodes, Points *points, Para
 ////////////////////////////////////////////////////////////////////////////////
 // Make sure a Quadtree is properly defined.
 ////////////////////////////////////////////////////////////////////////////////
+// 【主机验证】此处 nodes 指向一整层的起点，idx 用层内编号。注意与 GPU 收到的兄弟组首区分。
 bool check_quadtree(const Quadtree_node *nodes, int idx, int num_pts, Points *pts, Parameters params)
 {
     const Quadtree_node &node       = nodes[idx];
@@ -560,6 +623,7 @@ bool check_quadtree(const Quadtree_node *nodes, int idx, int num_pts, Points *pt
     if (!(params.depth == params.max_depth || num_points <= params.min_points_per_node)) {
         int num_points_in_children = 0;
 
+        // 内部节点将四个孩子的点数相加，检查是否等于父节点点数。再转到下一层递归。
         num_points_in_children += nodes[params.num_nodes_at_this_level + 4 * idx + 0].num_points();
         num_points_in_children += nodes[params.num_nodes_at_this_level + 4 * idx + 1].num_points();
         num_points_in_children += nodes[params.num_nodes_at_this_level + 4 * idx + 2].num_points();
@@ -580,6 +644,7 @@ bool check_quadtree(const Quadtree_node *nodes, int idx, int num_pts, Points *pt
 
     const Bounding_box &bbox = node.bounding_box();
 
+    // 叶子逐点检查下标上界和包围盒。原版没有逐个追踪输入编号，图里给出的路径来自额外跟踪。
     for (int it = node.points_begin(); it < node.points_end(); ++it) {
         if (it >= num_pts)
             return false;
@@ -618,6 +683,7 @@ struct Random_generator
     __host__ __device__ __forceinline__ cuda::std::tuple<float, float> operator()()
     {
 #ifdef __CUDA_ARCH__
+        // 依照线程全局编号与当前计数取种子，借助 Thrust 生成一对坐标。
         unsigned seed = hash(blockIdx.x * blockDim.x + threadIdx.x + count);
         // thrust::generate may call operator() more than once per thread.
         // Hence, increment count by grid size to ensure uniqueness of seed
@@ -637,11 +703,13 @@ struct Random_generator
 bool cdpQuadtree(int warp_size)
 {
     // Constants to control the algorithm.
+    // 【主机入口】输入 1024 个点，最多递归到深度 8，节点至多 16 个点时提前停止。
     const int num_points          = 1024;
     const int max_depth           = 8;
     const int min_points_per_node = 16;
 
     // Allocate memory for points.
+    // 这四个 device_vector 拥有坐标存储，离开作用域时释放。用两对数组轮流读写，供各层重排。
     thrust::device_vector<float> x_d0(num_points);
     thrust::device_vector<float> x_d1(num_points);
     thrust::device_vector<float> y_d0(num_points);
@@ -659,17 +727,21 @@ bool cdpQuadtree(int warp_size)
 
     // Allocate memory to store points.
     Points *points;
+    // 这里只复制两个 Points 描述对象，里面保存设备指针，没有再复制 1024 个点。
     checkCudaErrors(cudaMalloc((void **)&points, 2 * sizeof(Points)));
     checkCudaErrors(cudaMemcpy(points, points_init, 2 * sizeof(Points), cudaMemcpyHostToDevice));
 
     // We could use a close form...
     int max_nodes = 0;
 
+    // 本循环预留深度 0～7，共 21845 个槽。若深度 7 仍有节点超过 16 个点，还会创建深度 8 的孩子，
+    // 完整预留到深度 8 需要 87381 个槽。这次实测最深到 4，没有触发这一边界。
     for (int i = 0, num_nodes_at_level = 1; i < max_depth; ++i, num_nodes_at_level *= 4)
         max_nodes += num_nodes_at_level;
 
     // Allocate memory to store the tree.
     Quadtree_node root;
+    // 根节点起初负责完整的 [0, 1024)，之后孩子只在分给自己的子区间里调整顺序。
     root.set_range(0, num_points);
     Quadtree_node *nodes;
     checkCudaErrors(cudaMalloc((void **)&nodes, max_nodes * sizeof(Quadtree_node)));
@@ -680,11 +752,14 @@ bool cdpQuadtree(int warp_size)
     std::cout << "Launching CDP kernel to build the quadtree" << std::endl;
     const int    NUM_THREADS_PER_BLOCK = 128; // Do not use less than 128 threads.
     const int    NUM_WARPS_PER_BLOCK   = NUM_THREADS_PER_BLOCK / warp_size;
+    // 动态共享内存按块计算。4 个象限 × (128 / 32) 个 Warp × 4 字节 = 64 字节。
     const size_t smem_size             = 4 * NUM_WARPS_PER_BLOCK * sizeof(int);
+    // 主机只启动根网格，后续子网格由需要继续细分的块启动。实测 48 个内部节点、145 个叶子。
     build_quadtree_kernel<NUM_THREADS_PER_BLOCK><<<1, NUM_THREADS_PER_BLOCK, smem_size>>>(nodes, points, params);
     checkCudaErrors(cudaGetLastError());
 
     // Copy points to CPU.
+    // 最终只取 A。奇数深度停止的 502 个点由叶子从 B 复制回来，其余 522 个点已经在 A。
     thrust::host_vector<float> x_h(x_d0);
     thrust::host_vector<float> y_h(y_d0);
     Points                     host_points;
@@ -702,6 +777,7 @@ bool cdpQuadtree(int warp_size)
     delete[] host_nodes;
 
     // Free memory.
+    // 这里释放节点和两个 Points 描述对象。坐标缓冲区仍归上面的 device_vector 管理。
     checkCudaErrors(cudaFree(nodes));
     checkCudaErrors(cudaFree(points));
 
