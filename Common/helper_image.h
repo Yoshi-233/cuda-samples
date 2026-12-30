@@ -777,7 +777,7 @@ inline bool sdkCompareBin2BinFloat(const char *src_file, const char *ref_file,
       fsize = fread(ref_buffer, sizeof(float), nelements, ref_fp);
       printf("   ref_file <%s>, size=%d bytes\n", ref_file_path,
              static_cast<int>(fsize * sizeof(float)));
-
+      // oceanFFT 的坡度每点是两个 float，nelements 要乘 2。阈值若大于参考数组的最大绝对值，全零输出也能通过。
       // 两个模板参数都为 float。做 RGBA 检查时应让源和参考都保留字节类型，并使用相同的图片选择布局。
       if (!compareDataAsFloatThreshold<float, float>(
               ref_buffer, src_buffer, nelements, epsilon, threshold)) {

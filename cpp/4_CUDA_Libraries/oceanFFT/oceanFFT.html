@@ -1,0 +1,643 @@
+<!doctype html>
+<html lang="zh-CN">
+<!--
+Adapted from NVIDIA CUDA Samples oceanFFT, based on original code by Yury Uralsky and Calvin Lin.
+/* Copyright (c) 2022, NVIDIA CORPORATION. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *  * Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ *  * Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *  * Neither the name of NVIDIA CORPORATION nor the names of its
+ *    contributors may be used to endorse or promote products derived
+ *    from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+-->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>oceanFFT · 一片海是怎样画出来的</title>
+<style>
+:root{--ink:#14353d;--dim:#4b636f;--line:#d3e1e3;--paper:#f1f6f7;--sea:#006b61;--pale:#ddf5ee;--navy:#10353e;--gold:#ffdda4;--brown:#773d00;--mono:Consolas,ui-monospace,"Liberation Mono",monospace}
+*{box-sizing:border-box}body{background:var(--paper);color:var(--ink);margin:0;font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1120px;padding:22px clamp(11px,3vw,33px) 36px;margin:auto}section{background:white;border-radius:15px;border:1px solid var(--line);margin-top:18px;padding:clamp(12px,2vw,23px);scroll-margin-top:12px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,4vw,35px);line-height:1.3;letter-spacing:-.03em;margin:15px 0 9px}h2{font-size:19px;line-height:1.4}h3{font-size:15px}p{margin:7px 0;overflow-wrap:anywhere}a{color:var(--sea);text-underline-offset:3px;overflow-wrap:anywhere}small,.sub,footer{font-size:13px;color:var(--dim)}code,.mono,b{font-family:var(--mono);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+button,input{font:inherit}button{border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink);padding:7px 11px;line-height:1.5;cursor:pointer;touch-action:manipulation}button:hover:enabled{border-color:var(--sea)}button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true]{background:var(--sea);color:white;border-color:var(--sea)}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #bc6d11;outline-offset:2px}
+.tag{font:700 12px var(--mono);letter-spacing:.1em;color:var(--sea)}.bar,nav,.row,.inputs,.links{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.bar{justify-content:space-between}nav,.links{font-size:13px;gap:15px}.anchors{margin:14px 0 8px}nav a{font-weight:600}
+.card,.explain{border-radius:10px;background:var(--navy);color:#fff;padding:clamp(12px,2vw,19px);overflow-wrap:anywhere;margin-top:15px}.card .tag,.card a,.explain a,.explain .tag{color:#a3ebd7}.card strong,.explain strong{display:block;font-size:clamp(16px,2vw,20px);margin:5px 0;font-weight:650}.card p,.explain p{color:#deeff1;font-size:14px;margin:3px 0}
+[hidden]{display:none!important}
+body{background:#eef4f6}
+header>p{color:var(--dim);max-width:900px}
+header{padding:5px 2px 2px}
+input[type=range],input[type=checkbox]{accent-color:var(--sea);cursor:pointer;min-width:0}
+input[type=range]{width:100%;margin:0}
+input[type=checkbox]{vertical-align:-1px;margin:0 3px 0 0}
+output{color:var(--sea);font:bold 14px var(--mono);font-variant-numeric:tabular-nums}
+.stage{isolation:isolate;position:relative;overflow:hidden;border-radius:12px;background:linear-gradient(163deg,#143642,#061525 65%,#051525);margin-top:14px}
+.stage canvas{width:100%;height:clamp(285px,39vw,440px);display:block;touch-action:none;cursor:grab}
+#view:active{cursor:grabbing}
+#flat{image-rendering:pixelated;object-fit:contain;cursor:crosshair}
+.overlay,.legend,#target{position:absolute;pointer-events:none}
+.overlay{display:flex;gap:8px;justify-content:space-between;left:14px;right:14px;top:12px}
+.overlay span,.legend{color:#e5faf9;font:13px/1.4 var(--mono);background:#06202cdd;padding:6px 9px;border-radius:6px}
+.legend{left:14px;bottom:12px;display:flex;gap:7px;align-items:center}
+.key,#target{border-radius:50%;background:#ffbb42}
+.key{width:9px;height:9px}
+#target{width:11px;height:11px;box-shadow:0 0 0 2px #132b38,0 0 0 4px #fff;transform:translate(-50%,-50%)}
+.rail,.coords{display:grid;align-items:center;gap:12px;font-size:14px;margin-top:14px}
+.rail{grid-template-columns:68px auto 1fr 58px auto}
+.rail button:first-child{background:var(--sea);color:#fff;border-color:var(--sea)}
+.options,.pixel,.pair{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:19px}
+.options{grid-template-columns:auto auto;justify-content:space-between;gap:10px;padding:12px 0;border-bottom:1px solid var(--line);font-size:14px}
+.options .row{gap:13px}.options label{cursor:pointer}
+#tilt{width:110px;flex:1 1 70px;max-width:150px}#angle{width:30px}
+#hint{margin:12px 0 3px}
+.coords{grid-template-columns:auto 1fr 3ch auto 1fr 3ch;background:var(--paper);padding:12px 14px;border-radius:9px}
+.pair{align-items:stretch;margin-top:12px;gap:15px}
+.pane{border:1px solid var(--line);border-radius:12px;padding:15px;min-width:0;display:flex;flex-direction:column}
+.pane:last-child{border-color:#acdace;background:#f0faf7}
+.pane h3{font-size:17px;margin:7px 0 0}
+.pane p{font-size:14px;margin:3px 0}
+.pane p:last-child,.readouts p:last-child{font-size:13px;margin:9px 0 0}
+.pane p:last-child{margin-top:auto;padding-top:10px}
+#contrast{font-size:14px;color:var(--dim);margin:10px 0 15px}
+.graph{background:var(--paper);border-radius:10px;padding:12px 16px 10px}
+#curve{display:block;width:100%;height:135px;cursor:crosshair;touch-action:pan-y}
+.readouts{font-size:14px;gap:24px;margin:20px 0 9px}
+.readouts h3{font-size:17px;margin-bottom:10px}
+.readouts .mono{font-size:13px;color:var(--sea);font-weight:bold}
+.cross{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;text-align:center;font-size:12px}
+.cross>div{background:#eff5f6;color:var(--dim);display:grid;padding:7px 2px;border-radius:6px}
+.cross b{font-size:13px;color:var(--ink)}
+#up,#down{grid-column:2}
+#left{grid-column:1}
+#center{background:var(--navy);color:#d7f7ef}#center b{color:white}
+.pixel{grid-template-columns:minmax(285px, .8fr) 1.15fr;gap:30px;margin-top:12px;font-size:14px}
+.pixel svg{display:block;width:100%;max-width:420px;margin:auto;background:#f3f8fa;border-radius:10px}
+.swatch{display:flex;justify-content:space-between;align-items:center;background:#000d32;color:white;padding:11px 16px;border-radius:8px}
+details{background:#eff6f7;padding:12px 15px;border-radius:9px;margin:12px 0}
+summary{cursor:pointer;font-weight:650;color:var(--sea)}
+a code{font:inherit}
+footer{padding:12px 1px}
+@media(max-width:885px){
+ .options{grid-template-columns:1fr}.options .row{gap:10px}
+ .pair,.pixel{grid-template-columns:1fr;gap:14px}
+ .readouts{gap:22px}
+ .pixel{gap:18px}
+ .pane{padding:12px}
+}
+@media(max-width:570px){
+ body{font-size:14px}nav{gap:12px}
+ .bar{gap:10px}h2{font-size:17px}button{font-size:13px;padding:6px 9px}
+ .stage canvas{height:265px}
+ .overlay span,.legend{font-size:11px}.legend{bottom:8px;left:8px}
+ .overlay{left:8px;right:8px;top:8px}
+ .rail{grid-template-columns:auto 1fr auto auto;gap:7px}.rail label{position:absolute;left:-5000px}
+ .rail output{font-size:12px}
+ .coords{grid-template-columns:auto 1fr 3ch}.coords,.graph{padding:10px}
+ .cross b{font-size:12px}#curve{height:110px}
+ #camera,#camera button,.opts{font-size:12px}.options .row{gap:9px}#tilt{max-width:100px}
+ .card{padding:14px}.links{gap:10px}
+}
+@media(max-width:360px){.opts{font-size:11px}.cross b{font-size:11px}#tilt{max-width:65px}.graph .sub{font-size:11px}}
+
+.map{display:grid;grid-template-columns:minmax(112px,46%) 1fr;gap:14px;align-items:center;margin:8px 0 14px;font-size:13px}
+.map canvas{width:100%;aspect-ratio:1/1;height:auto;display:block;border-radius:6px;cursor:crosshair}
+.map button{font-size:13px;margin-top:6px}
+.map span{display:block;margin-top:4px;color:var(--dim)}
+.map small,.map button{font-family:inherit}
+.card small{color:#b9eedf}
+@media(max-width:400px){.map{gap:9px;font-size:12px}.map button{padding:4px 6px}}
+@media(min-width:886px){#mirror,#sign{min-height:3.4em}}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="bar"><span class="tag">CUDA SAMPLES　/　04　/　oceanFFT</span><nav><a href="#ocean">海面</a><a href="#trace">线程</a><a href="#pixel">像素</a><a href="#check">验证</a><a href="../../../notes/knowledge.md#从频谱到海面像素">笔记</a></nav></div>
+ <h1>从一对频率，看到整片海</h1>
+ <p>先只留一对波，沿一行看高度怎样起伏。再恢复全部频率，观察同一顶点怎样被不同的波一起抬高、压低。</p>
+</header>
+<section id="ocean">
+ <div class="bar"><h2>01　频谱怎样变成起伏</h2>
+ <div class="row" role="group" aria-label="保留哪些波"><button id="all" aria-pressed="true">完整海面</button><button id="one" aria-pressed="false">只留一对波</button></div></div>
+ <div class="stage">
+  <canvas id="view" aria-label="用鼠标或触摸拖动海面来旋转视角。也可使用下方的视角控件。"></canvas>
+  <canvas id="flat" hidden aria-label="二维高度图"></canvas>
+  <div class="overlay"><span id="badge">256 × 256</span><span id="timeLabel">t = 0.00 s</span></div>
+  <div id="target" aria-hidden="true"></div>
+  <div class="legend"><span class="key"></span><span id="loc"></span></div>
+ </div>
+ <div class="rail">
+  <button id="play" aria-pressed="false">播放</button>
+  <label for="time">经过时间</label><input id="time" type="range" min="0" max="8" step="0.01" value="0">
+  <output id="elapsed" for="time">0.00 s</output>
+  <button id="reset">回到首帧</button>
+ </div>
+ <div class="options">
+  <div class="row" id="camera"><label for="tilt">俯角</label><input id="tilt" type="range" min="8" max="90" value="20"><output id="angle" for="tilt">20°</output><button id="top">俯视</button><button id="home">复位视角</button></div>
+  <div class="row opts"><label><input type="checkbox" id="normals"> 显示法线</label><label><input type="checkbox" id="imag"> 改取虚部</label><label><input type="checkbox" id="raw"> 关闭奇偶修正</label></div>
+ </div>
+ <p id="hint"></p>
+ <p class="sub" id="engine"></p>
+ <noscript>打开 JavaScript 可操作海面。下方保留了固定首帧的实测算例。</noscript>
+</section>
+<section id="trace">
+ <div class="bar"><h2>02　同一个下标，先后存了什么</h2><button id="focus">回到 (129,128)</button></div>
+ <div class="coords">
+  <label for="x">列 x</label><input type="range" min="0" max="255" value="129" id="x"><output id="cx" for="x"></output>
+  <label for="y">行 y</label><input type="range" min="0" max="255" value="128" id="y"><output id="cy" for="y"></output>
+ </div>
+ <p class="sub" id="thread"></p>
+ <div class="pair">
+  <article class="pane"><span class="tag">A　/　逆变换前　·　频域</span><h3 id="bin">波矢</h3>
+  <p class="mono" id="before"></p><p id="mirror"></p>
+  <div class="map"><canvas id="freqMap" aria-label="频谱幅值图，可点选频点"></canvas><div>系数的模越大，颜色越亮。按对数显示。<span id="limits"></span><button id="zoom" aria-pressed="false">放大中心</button></div></div>
+  <p><a href="oceanFFT.cpp#L429" title="oceanFFT.cpp L429">初始谱 <small>L429</small></a>　<a href="oceanFFT_kernel.cu#L70" title="oceanFFT_kernel.cu L70">镜像地址 <small>L70</small></a>　<a href="oceanFFT_kernel.cu#L95" title="oceanFFT_kernel.cu L95">相位叠加 <small>L95</small></a></p></article>
+  <article class="pane"><span class="tag">B　/　逆变换后　·　空间域</span><h3 id="sample">空间样本</h3>
+  <p class="mono" id="after"></p><p id="sign"></p>
+  <div class="map"><canvas id="worldMap" aria-label="空间高度图，可点选顶点"></canvas><div>颜色越亮，顶点越高。单对波时增强对比。<span>两图均从左上角 (0,0) 开始，行号向下增加。点按可选坐标。</span></div></div>
+  <p><a href="oceanFFT.cpp#L471" title="oceanFFT.cpp L471">原地逆变换 <small>L471</small></a>　<a href="oceanFFT_kernel.cu#L115" title="oceanFFT_kernel.cu L115">奇偶修正 <small>L115</small></a>　<a href="oceanFFT_kernel.cu#L182" title="oceanFFT_kernel.cu L182">选择分量 <small>L182</small></a></p></article>
+ </div>
+ <p id="contrast"></p>
+ <div class="graph">
+  <div class="bar"><h3 id="rowTitle">一行海面</h3><span class="sub" id="scale"></span></div>
+  <canvas id="curve" aria-label="选中行的高度曲线，单击移动选中列"></canvas>
+  <div class="bar sub"><span>x = 0</span><span>点按曲线选列，纵轴自动缩放</span><span>x = 255</span></div>
+ </div>
+ <div class="pair readouts">
+  <article><h3>从四个邻居读高度</h3>
+   <div class="cross"><div id="up"></div><div id="left"></div><div id="center"></div><div id="right"></div><div id="down"></div></div>
+   <p id="diff"></p><p><a href="oceanFFT_kernel.cu#L149" title="oceanFFT_kernel.cu L149">列差 <small>L149</small></a>　<a href="oceanFFT_kernel.cu#L151" title="oceanFFT_kernel.cu L151">行差 <small>L151</small></a>　<a href="oceanFFT.cpp#L488" title="oceanFFT.cpp L488">写入坡度 VBO <small>L488</small></a></p></article>
+  <article><h3>从两个 VBO 取同一顶点</h3>
+   <p id="vbo"></p><p class="mono" id="position"></p><p class="mono" id="normal"></p>
+   <p>GL 的两组纹理坐标数组在这里传数值。GPU 用两条切线的叉积求法线，视角变化时位置和法线随视图矩阵一起变换。</p>
+   <p><a href="oceanFFT.cpp#L593" title="oceanFFT.cpp L593">属性 0 <small>L593</small></a>　<a href="oceanFFT.cpp#L599" title="oceanFFT.cpp L599">属性 1 <small>L599</small></a>　<a href="data/ocean.vert#L24" title="data/ocean.vert L24">叉乘 <small>L24</small></a>　<a href="data/ocean.vert#L30" title="data/ocean.vert L30">位移 <small>L30</small></a></p></article>
+ </div>
+ <div class="card"><span class="tag">CUDA　→　OpenGL</span>
+ <strong>先写完高度，读完邻居，再交给 GL。</strong>
+ <p>两份 GL 缓冲区只需<a href="oceanFFT.cpp#L336" title="oceanFFT.cpp L336">注册一次 <small>L336</small></a>。本帧<a href="oceanFFT.cpp#L475" title="oceanFFT.cpp L475">映射高度 <small>L475</small></a>并写入后，保持它可读，再<a href="oceanFFT.cpp#L484" title="oceanFFT.cpp L484">映射坡度 <small>L484</small></a>。坡度核函数用完两份缓冲区才<a href="oceanFFT.cpp#L492" title="oceanFFT.cpp L492">解除映射 <small>L492</small></a>，随后 GL 可以<a href="oceanFFT.cpp#L650" title="oceanFFT.cpp L650">按索引绘制 <small>L650</small></a>。下一帧重新取得指针。</p>
+ </div>
+</section>
+<section id="pixel">
+ <div class="bar"><h2>03　三个顶点怎样合成一个像素</h2><span class="tag">T400　/　固定首帧　/　512 × 512</span></div>
+ <p>以下是原着色器的离屏实测和按顶点反算的数据，固定在 t = 0、俯角 20°。窗口坐标原点在左下，放大图中每个虚线方格是一个像素。</p>
+ <div class="pixel">
+  <svg viewBox="0 0 385 288" role="img" aria-label="顶点 33152、32897、33153 围成三角形，像素中心 258.5、256.5 位于其中">
+   <g stroke="#afc5c9" stroke-dasharray="3 4" fill="none"><path d="M42 17V257M146 17V257M250 17V257M354 17V257M35 31H362M35 135H362M35 239H362"/></g>
+   <g fill="#55717b" font-size="12"><text x="32" y="276">256</text><text x="136" y="276">257</text><text x="240" y="276">258</text><text x="344" y="276">259</text><text x="5" y="35">257</text><text x="5" y="139">256</text><text x="5" y="243">255</text></g>
+   <path d="M132.98 149.68L314.01 48.39L314.75 237.43Z" fill="#96ded2" fill-opacity=".64" stroke="#007461" stroke-width="2"/>
+   <g fill="#006b61"><circle cx="132.98" cy="149.68" r="5"/><circle cx="314.01" cy="48.39" r="5"/><circle cx="314.75" cy="237.43" r="5"/></g>
+   <g font-size="14" font-weight="bold" fill="#123f44"><text x="46" y="174">33152</text><text x="266" y="22">32897</text><text x="258" y="256">33153</text></g>
+   <path d="M302 83L216 66H186" stroke="#9d4f00" fill="none"/><circle cx="302" cy="83" r="5" fill="#dc7200" stroke="#fff" stroke-width="2"/>
+   <text fill="#924700" x="56" y="70" font-size="13">(258.5, 256.5)</text>
+  </svg>
+  <article><h3>像素 (258,256) 的中心落在三角形内</h3>
+   <p>顶点 32897 投影到 (258.62,256.83)。按图中 33152、32897、33153 的顺序，透视校正后的插值权重约为 6.71%、78.53%、14.75%。</p>
+   <p><a href="data/ocean.frag#L17" title="data/ocean.frag L17">片元重新归一化 <small>L17</small></a>后，世界法线约为 (0.56984, 0.48631, 0.66241)。从上方照明，漫反射强度取中间的 0.48631。</p>
+   <p><a href="data/ocean.frag#L21" title="data/ocean.frag L21">视线与法线点积 <small>L21</small></a>约为 0.78530。白色天空的系数 (1 − 0.78530)⁵ ≈ 0.000456。<a href="data/ocean.frag#L40" title="data/ocean.frag L40">叠加两项 <small>L40</small></a>后乘 255，再取整。</p>
+   <div class="swatch"><span>首帧实测 RGB</span><b>(0, 13, 50)</b></div>
+  </article>
+ </div>
+</section>
+<section id="check">
+ <h2>04　有了 OK，为什么还要看画面</h2>
+ <p><a href="oceanFFT.cpp#L510" title="oceanFFT.cpp L510">无窗口测试 <small>L510</small></a>取虚部，<a href="oceanFFT.cpp#L480" title="oceanFFT.cpp L480">图形路径 <small>L480</small></a>取实部。试试只保留一对波，再勾选“改取虚部”，高度会接近零。图中这个开关只模拟分量选择，原程序的测试路径没有绘制。</p>
+ <p>两个参考文件的峰值绝对值分别约为 0.09819、0.03284，均小于<a href="oceanFFT.cpp#L79" title="oceanFFT.cpp L79">单元素容差 0.10 <small>L79</small></a>。用全零数据调用相同比较函数，两次都通过。再换一个能手算的输入就能识别这种错误。</p>
+ <details><summary>用四个数检查高度、符号和坡度</summary>
+  <p>独立对照实验只在初始谱 (192,64) 设置 0.5 − 0.25i。t = 0 时它和镜像组合成一对波。令 a = (x − y)π/2，修正后的高度为 cos(a) + 0.5 sin(a)。</p>
+  <p>当 (x − y) 除以 4 的非负余数是 0、1、2、3 时，高度依次为 1、0.5、−1、−0.5。内部点 (129,128) 高 0.5，列差为 −1 − 1 = −2，行差为 1 − (−1) = 2。最外圈两个差值都取 0。这个实验与上方完整海面的随机输入分开。见独立的 <a href="https://github.com/NVIDIA/cuda-samples/pull/517">PR #517</a>。</p>
+ </details>
+ <p class="links"><a href="oceanFFT.cpp#L460" title="oceanFFT.cpp L460">一帧入口 <small>L460</small></a> <a href="oceanFFT.cpp#L282" title="oceanFFT.cpp L282">初始化 <small>L282</small></a> <a href="oceanFFT.cpp#L567" title="oceanFFT.cpp L567">绘制 <small>L567</small></a> <a href="CMakeLists.txt#L53" title="CMakeLists.txt L53">运行时数据 <small>L53</small></a> <a href="../../../notes/questions.md#一个频率对应一个顶点吗">自测</a></p>
+</section>
+<footer><p>上半页在浏览器中重建初始频谱，按未归一化的约定做两次一维逆变换。CPU 执行 JavaScript，WebGL 2 绘制网格。默认相机方向与原例相同，视口随页面调整。橙色标记会透过遮挡显示。浏览器的采样和舍入可能让 RGB 末位有差异。下半页的固定算例来自 T400 上原 CUDA 核函数、cuFFT、VBO 和 GLSL 的离屏读回。</p></footer>
+</main>
+<script>
+'use strict';
+// 以本次 Linux 运行的初始随机序列重算频谱。对照用的坐标按 (列, 行) 写。
+const N=256, M=N*N, pitch=260, tau=2*Math.PI, f=Math.fround;
+const h0=new Float32Array(pitch*257*2),omega=new Float64Array(M),re=new Float64Array(M),im=new Float64Array(M);
+const sea=new Float32Array(M),slope=new Float32Array(M*2);
+function makeH0(){
+ const ring=new Uint32Array(344);
+ ring[0]=1;
+ for(let i=1;i<31;i++)ring[i]=(16807*ring[i-1])%2147483647;
+ for(let i=31;i<34;i++)ring[i]=ring[i-31];
+ for(let i=34;i<344;i++)ring[i]=ring[i-31]+ring[i-3];
+ let k=344;
+ function rand(){
+  const j=k%344;
+  ring[j]=ring[(k-31)%344]+ring[(k-3)%344];k++;
+  return f((ring[j]>>>1)/2147483648);
+ }
+ function gauss(){
+  const u=Math.max(rand(),f(1e-6)),a=f(f(tau)*rand());
+  return f(f(Math.sqrt(-2*f(Math.log(u))))*f(Math.cos(a)));
+ }
+ const dk=f(f(tau)/100),phi=f(f(Math.PI)/3),nx=f(Math.cos(phi)),ny=f(Math.sin(phi)),L=f(10000/f(9.81));
+ for(let y=0;y<=N;++y){
+  const v=f((y-128)*dk);
+  for(let x=0;x<=N;++x){
+   const u=f((x-128)*dk),k2=f(f(u*u)+f(v*v)),len=f(Math.sqrt(k2));
+   let amp=0;
+   if(k2!==0){
+    const alignment=f(f(f(u/len)*nx)+f(f(v/len)*ny));
+    let p=f(f(f(f(f(1e-7)*f(Math.exp(f(-1/f(f(k2*L)*L)))))/f(k2*k2))*alignment)*alignment);
+    if(alignment<0)p=f(p*f(.07));
+    amp=f(Math.sqrt(p));
+   }
+   const j=2*(y*pitch+x);
+   h0[j]=f(f(gauss()*amp)*f(Math.SQRT1_2));
+   h0[j+1]=f(f(gauss()*amp)*f(Math.SQRT1_2));
+   if(x<N&&y<N)omega[y*N+x]=f(Math.sqrt(f(f(9.81)*len)));
+  }
+ }
+}
+makeH0();
+// 逆变换使用正相位，每一维各做 8 级蝶形，遵循 cuFFT 的未归一化约定。
+const rev=new Uint16Array(N),cs=new Float64Array(N),sn=new Float64Array(N);
+for(let i=0;i<N;++i){
+ for(let p=0;p<8;++p)rev[i]=(rev[i]<<1)|((i>>p)&1);
+ cs[i]=Math.cos(tau*i/N);sn[i]=Math.sin(tau*i/N);
+}
+function axis(start,stride){
+ for(let i=0;i<N;++i){
+  if(rev[i]>i){
+   const a=start+i*stride,b=start+rev[i]*stride,ar=re[a],ai=im[a];
+   re[a]=re[b];im[a]=im[b];re[b]=ar;im[b]=ai;
+  }
+ }
+ for(let s=2;s<=N;s*=2){
+  const half=s>>1,step=N/s;
+  for(let m=0;m<N;m+=s){
+   for(let j=0;j<half;++j){
+    const a=start+(m+j)*stride,b=a+half*stride,k=j*step;
+    const r=cs[k]*re[b]-sn[k]*im[b],v=sn[k]*re[b]+cs[k]*im[b];
+    re[b]=re[a]-r;im[b]=im[a]-v;re[a]+=r;im[a]+=v;
+   }
+  }
+ }
+}
+function propagate(t,band){
+ // band = 0 保留全部。正整数只留中心两侧同一对频率，从而只显示一个方向的波。
+ for(let y=0;y<N;++y){
+  for(let x=0;x<N;++x){
+   const i=y*N+x;
+   if(band&&(y!==128||Math.abs(x-128)!==band)){re[i]=im[i]=0;continue}
+   const a=2*(y*pitch+x),b=2*((256-y)*pitch+256-x);
+   const phi=f(omega[i]*f(t)),c=f(Math.cos(phi)),s=f(Math.sin(phi));
+   re[i]=f(f(f(h0[a]*c)-f(h0[a+1]*s))+f(f(h0[b]*c)-f(h0[b+1]*s)));
+   im[i]=f(f(f(h0[a]*s)+f(h0[a+1]*c))-f(f(h0[b]*s)+f(h0[b+1]*c)));
+  }
+ }
+}
+function transform(channel='real',centered=true){
+ for(let i=0;i<N;++i)axis(i*N,1);
+ for(let i=0;i<N;++i)axis(i,N);
+ for(let y=0;y<N;++y){
+  for(let x=0;x<N;++x){
+   const i=y*N+x;
+   sea[i]=(centered&&((x+y)&1)?-1:1)*(channel==='real'?re[i]:im[i]);
+  }
+ }
+ for(let y=1;y<N-1;++y){
+  for(let x=1;x<N-1;++x){
+   const i=y*N+x;
+   slope[2*i]=sea[i+1]-sea[i-1];slope[2*i+1]=sea[i+N]-sea[i-N];
+  }
+ }
+}
+const el=id=>document.getElementById(id);
+const text=(id,s)=>{el(id).textContent=s};
+const V=el('view'),flat=el('flat'),curve=el('curve'),pin=el('target');
+let tilt=20,yaw=0,x=129,y=128,time=0,band=0,playing=false,last=0;
+const positions=new Float32Array(4*M);
+const indices=new Uint32Array((2*N+2)*(N-1));
+for(let j=0,p=0;j<N;++j){
+ for(let i=0;i<N;++i){
+  const k=j*N+i;
+  positions[4*k]=f(i/255)*2-1;positions[4*k+2]=f(j/255)*2-1;positions[4*k+3]=1;
+  if(j<N-1){indices[p++]=k;indices[p++]=k+N}
+ }
+ if(j<N-1){indices[p++]=(j+2)*N-1;indices[p++]=(j+1)*N}
+}
+function fit(canvas){
+ const ratio=Math.min(2,window.devicePixelRatio||1);
+ const w=Math.round(canvas.clientWidth*ratio),h=Math.round(canvas.clientHeight*ratio);
+ if(canvas.width!==w)canvas.width=w;
+ if(canvas.height!==h)canvas.height=h;
+}
+function setupGL(gl){
+ // 将原例的兼容管线属性换成显式顶点属性。相机平移与旋转沿用 display 的 T × Rx × Ry。
+ const vs=`#version 300 es
+ layout(location=0) in vec4 base;
+ layout(location=1) in float height;
+ layout(location=2) in vec2 slopes;
+ uniform vec4 rot;
+ uniform float aspect;
+ out vec3 eyePos,eyeN,worldN;
+ vec3 rotateVec(vec3 p){
+   vec3 q=vec3(rot.z*p.x+rot.w*p.z,p.y,rot.z*p.z-rot.w*p.x);
+   return vec3(q.x,rot.x*q.y-rot.y*q.z,rot.y*q.y+rot.x*q.z);
+ }
+ void main(){
+   vec3 dz=vec3(0.,slopes.y*0.5,2./256.);
+   vec3 dx=vec3(2./256.,slopes.x*0.5,0.);
+   worldN=normalize(cross(dz,dx));
+   eyeN=rotateVec(worldN);
+   eyePos=rotateVec(vec3(base.x,height*0.5,base.z))+vec3(0.,0.,-2.);
+   gl_Position=vec4(1.7320508*eyePos.x/aspect,1.7320508*eyePos.y,
+                    -1.02020202*eyePos.z-0.20202020,-eyePos.z);
+ }`;
+ const fs=`#version 300 es
+ precision highp float;
+ in vec3 eyePos,eyeN,worldN;
+ uniform bool showNormals;
+ out vec4 color;
+ void main(){
+   vec3 n=normalize(worldN);
+   float facing=clamp(dot(normalize(eyeN),-normalize(eyePos)),0.,1.);
+   float fresnel=pow(1.-facing,5.);
+   float diffuse=max(0.,n.y);
+   vec3 rgb=vec3(0.,0.1,0.4)*diffuse+vec3(fresnel);
+   color=vec4(showNormals?0.5+0.5*n:rgb,1.);
+ }`;
+ const program=gl.createProgram();
+ for(const [kind,source] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){
+  const sh=gl.createShader(kind);
+  gl.shaderSource(sh,source);gl.compileShader(sh);
+  if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));
+  gl.attachShader(program,sh);gl.deleteShader(sh);
+ }
+ gl.linkProgram(program);
+ if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+ gl.useProgram(program);gl.enable(gl.DEPTH_TEST);gl.clearColor(0,0,0,0);
+ const buffers=[positions,sea,slope].map((a,i)=>{
+  const b=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,a,i?gl.DYNAMIC_DRAW:gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,[4,1,2][i],gl.FLOAT,false,0,0);
+  return b;
+ });
+ gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());
+ gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.STATIC_DRAW);
+ const uniform=name=>gl.getUniformLocation(program,name);
+ const a=uniform('aspect'),r=uniform('rot'),n=uniform('showNormals');
+ return function render(dirty){
+  fit(V);
+  if(!V.width||!V.height)return;
+  const aspect=V.width/V.height,u=tilt*tau/360,v=yaw*tau/360;
+  const ca=Math.cos(u),sa=Math.sin(u),cb=Math.cos(v),sb=Math.sin(v);
+  gl.viewport(0,0,V.width,V.height);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  if(dirty){
+   gl.bindBuffer(gl.ARRAY_BUFFER,buffers[1]);gl.bufferSubData(gl.ARRAY_BUFFER,0,sea);
+   gl.bindBuffer(gl.ARRAY_BUFFER,buffers[2]);gl.bufferSubData(gl.ARRAY_BUFFER,0,slope);
+  }
+  gl.uniform1f(a,aspect);gl.uniform4f(r,ca,sa,cb,sb);gl.uniform1i(n,el('normals').checked?1:0);
+  gl.drawElements(gl.TRIANGLE_STRIP,indices.length,gl.UNSIGNED_INT,0);
+  const i=y*N+x,px=positions[4*i],pz=positions[4*i+2],h=sea[i]*.5;
+  const rx=cb*px+sb*pz,rz=cb*pz-sb*px,w=2-sa*h-ca*rz;
+  place(.5+Math.sqrt(3)*rx/(2*aspect*w),.5-Math.sqrt(3)*(ca*h-sa*rz)/(2*w));
+ };
+}
+function place(u,v){
+ pin.hidden=u<0||u>1||v<0||v>1;
+ pin.style.left=(100*u)+'%';pin.style.top=(100*v)+'%';
+}
+function drawFlat(){
+ const c=flat.getContext('2d'),px=c.createImageData(N,N);
+ for(let i=0;i<M;++i){
+  const h=Math.max(0,Math.min(1,.5+sea[i]*1.8));
+  px.data.set([30+160*h,65+185*h,100+145*h,255],4*i);
+ }
+ c.putImageData(px,0,0);
+ const w=flat.clientWidth,h=flat.clientHeight,side=Math.min(w,h);
+ place(.5+((x+.5)/N-.5)*side/w,.5+((y+.5)/N-.5)*side/h);
+}
+function fallback(){
+ V.hidden=true;flat.hidden=false;flat.width=flat.height=N;
+ el('camera').hidden=true;el('normals').closest('label').hidden=true;
+ text('engine','当前浏览器未启用 WebGL 2，改为二维高度图。颜色越亮，海面越高。点按图像可选点。');
+ draw=drawFlat;
+}
+let draw;
+try{
+ const gl=V.getContext('webgl2',{alpha:true,antialias:true,preserveDrawingBuffer:true});
+ if(!gl)fallback();
+ else{
+  draw=setupGL(gl);
+  text('engine','拖动旋转视角。浏览器用 JavaScript 重算 256 × 256 的逆 FFT，用 WebGL 2 绘制。下方有 T400 首帧实测。');
+ }
+}catch(e){console.warn(e);fallback()}
+V.addEventListener('webglcontextlost',e=>{e.preventDefault();fallback();draw()});
+// 左边画系数的模，右边画带符号的高度。两个坐标轴都用数组下标，行号向下增大。
+let zoom=false;
+const heat=Array.from({length:2},()=>{const c=document.createElement('canvas');c.width=c.height=N;return c});
+function updateMaps(){
+ for(let m=0;m<2;++m){
+  const c=heat[m].getContext('2d'),frame=c.createImageData(N,N);
+  for(let i=0;i<M;++i){
+   const v=m?Math.min(1,Math.max(0,.5+sea[i]*(band?16:1.8))):
+    Math.min(1,Math.log1p(1e5*Math.hypot(specR[i],specI[i]))/8.25);
+   const k=4*i;
+   frame.data[k]=9+(m?199*v:226*v*v);
+   frame.data[k+1]=28+211*v;frame.data[k+2]=53+182*v;frame.data[k+3]=255;
+  }
+  c.putImageData(frame,0,0);
+ }
+}
+function mapView(m){
+ const canvas=el(m?'worldMap':'freqMap');
+ const zoomed=zoom&&!m;
+ const side=zoomed?17:256,lo=zoomed?120:0;
+ fit(canvas);
+ const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height;
+ ctx.imageSmoothingEnabled=false;
+ ctx.drawImage(heat[m],lo,lo,side,side,0,0,w,h);
+ if(zoomed){
+  ctx.strokeStyle='#183a51';ctx.lineWidth=1;
+  ctx.beginPath();
+  for(let i=1;i<side;++i){
+   ctx.moveTo(0,i*h/side);ctx.lineTo(w,i*h/side);ctx.moveTo(i*w/side,0);ctx.lineTo(i*w/side,h);
+  }
+  ctx.stroke();
+ }
+ const u=(x-lo+.5)*w/side,v=(y-lo+.5)*h/side;
+ if(x>=lo&&x<lo+side&&y>=lo&&y<lo+side){
+  ctx.beginPath();ctx.arc(u,v,Math.max(4*devicePixelRatio,w/(side*2)),0,tau);
+  ctx.strokeStyle='#071a28';ctx.lineWidth=4*devicePixelRatio;ctx.stroke();
+  ctx.lineWidth=2*devicePixelRatio;ctx.strokeStyle='#ffbf58';ctx.stroke();
+ }
+}
+['freqMap','worldMap'].forEach((id,m)=>{
+ const canvas=el(id);
+ canvas.onclick=e=>{
+  const z=zoom&&!m,side=z?17:256,lo=z?120:0;
+  select(lo+Math.floor(e.offsetX*side/canvas.clientWidth),lo+Math.floor(e.offsetY*side/canvas.clientHeight));
+ };
+});
+function magnify(z){
+ zoom=z;el('zoom').setAttribute('aria-pressed',String(zoom));
+ text('zoom',zoom?'整个频谱':'放大中心');
+}
+el('zoom').onclick=()=>{magnify(!zoom);inspect()};
+function maps(dirty){
+ if(dirty)updateMaps();
+ mapView(0);mapView(1);
+ text('limits',zoom?'两轴 120～136，中心 (128,128)':'频谱全部 256 × 256 个点');
+}
+// 每次提交都在变换前保留一份频谱快照，便于拖动探针时逐项对照两个时刻的 d_ht。
+const specR=new Float32Array(M),specI=new Float32Array(M);
+const fixed=(v,n=7)=>Math.abs(v)<.5*10**(-n)?(0).toFixed(n):v.toFixed(n);
+const complex=(r,i)=>fixed(r)+(i<0?' − ':' + ')+fixed(Math.abs(i))+'i';
+const real=()=>!el('imag').checked;
+const corrected=()=>!el('raw').checked;
+function update(){
+ propagate(-time,band);
+ specR.set(re);specI.set(im);
+ transform(real()?'real':'imag',corrected());
+ inspect(true);
+}
+function profile(){
+ fit(curve);
+ const c=curve.getContext('2d'),w=curve.width,h=curve.height;
+ const row=sea.subarray(y*N,(y+1)*N);
+ let a=0;
+ for(const v of row)a=Math.max(a,Math.abs(v));
+ const scale=Math.max(a,1e-8);
+ const X=q=>5+(w-10)*q/255,Y=q=>h*(.5-.405*row[q]/scale);
+ c.clearRect(0,0,w,h);
+ c.strokeStyle='#bfced6';c.lineWidth=1.2;
+ c.beginPath();
+ for(let i=0;i<5;++i){const u=X(255*i/4);c.moveTo(u,0);c.lineTo(u,h)}
+ c.moveTo(0,h/2);c.lineTo(w,h/2);c.stroke();
+ c.beginPath();c.moveTo(X(0),Y(0));
+ for(let j=1;j<N;++j)c.lineTo(X(j),Y(j));
+ c.strokeStyle='#00705f';c.lineWidth=2* Math.min(2,devicePixelRatio||1);c.stroke();
+ c.lineTo(X(255),h/2);c.lineTo(X(0),h/2);c.closePath();
+ c.fillStyle='rgba(0,149,122,.12)';c.fill();
+ c.beginPath();c.moveTo(X(x),0);c.lineTo(X(x),h);c.strokeStyle='#9f4f03';c.lineWidth=1.6;c.stroke();
+ c.beginPath();c.arc(X(x),Y(x),4*Math.min(2,devicePixelRatio||1),0,tau);
+ c.strokeStyle='white';c.fillStyle='#b85b00';c.fill();c.stroke();
+ text('rowTitle','第 '+y+' 行　·　高度 h');
+ text('scale','最大 |h| = '+fixed(a,7));
+}
+function neighbor(id,title,i,inside){
+ const d=el(id),v=document.createElement('b');
+ v.textContent=inside?fixed(sea[i],6):'越界';
+ d.replaceChildren(title,v);
+}
+function inspect(dirty=false){
+ const k=y*N+x,l=y*pitch+x,m=(N-y)*pitch+N-x;
+ const sx=slope[2*k],sy=slope[2*k+1],h=sea[k],a=x-128,b=y-128;
+ text('cx',x);text('cy',y);
+ text('timeLabel','t = '+fixed(-time,2)+' s');text('elapsed',time.toFixed(2)+' s');
+ text('badge',(band?'一对波':'完整海面')+' · '+(real()?'实部':'虚部')+(corrected()?'':' · 未修正'));
+ text('loc','('+x+', '+y+')　h = '+fixed(h,6));
+ text('thread','blockIdx = ('+(x>>3)+', '+(y>>3)+')，threadIdx = ('+(x%8)+', '+(y%8)+')。每块 8 × 8，i = '+y+' × 256 + '+x+' = '+k+'。');
+ text('bin','偏离中心 ('+a+', '+b+') 格');
+ text('before','d_ht['+k+'] = '+complex(specR[k],specI[k]));
+ const skip=band&&(b!==0||Math.abs(a)!==band);
+ text('mirror','行距 260，读取 d_h0['+l+'] 和镜像 ('+(N-x)+', '+(N-y)+') 的 d_h0['+m+']。'+
+  (skip?'单对波实验将这一项清零。':a||b?'当前波的角频率约为 '+omega[k].toFixed(4)+' rad/s。':'这里是直流分量，原例将它置零。'));
+ text('sample','顶点 ('+x+', '+y+')');
+ text('after','d_ht['+k+'] = '+complex(re[k],im[k]));
+ const flip=(x+y)&1;
+ text('sign','取'+(real()?'实部 .x':'虚部 .y')+'，'+(corrected()?'x + y = '+(x+y)+'，乘 '+(flip?'−1':'1'):'忽略奇偶修正')+'，高度为 '+fixed(h)+'。');
+ text('contrast',band?(skip?'左边这个频点已清零，右边的顶点仍可能有高度，因为保留的两个频点会影响每个空间样本。':'此刻只保留中心左右两格。将 x 调到 128，左图中心系数为零，右图同坐标的高度却可非零。'):'cuFFT 原地改写整个数组。左边是一个频率分量，右边是所有频率在这一点的叠加，不能把左右两项单独配对计算。');
+ neighbor('up','行 − 1',k-N,y>0);neighbor('left','列 − 1',k-1,x>0);
+ neighbor('center','中心',k,true);neighbor('right','列 + 1',k+1,x<255);neighbor('down','行 + 1',k+N,y<255);
+ text('diff',x===0||x===255||y===0||y===255?'这里位于最外圈。原核函数保留初值 (0,0)，两个分量都不做差分。':
+  '列差 = 右 − 左 ≈ '+fixed(sx)+'。行差 = 下一行 − 上一行 ≈ '+fixed(sy)+'。');
+ text('vbo','高度地址偏移 '+4*k+' B，坡度地址偏移 '+8*k+' B。高度乘 0.5 就是顶点的 Y。');
+ text('position','位置 ≈ ('+[positions[k*4],h*.5,positions[k*4+2]].map(v=>fixed(v,6)).join(', ')+')');
+ const length=Math.hypot(-64*sx,1,-64*sy);
+ text('normal','法线 ≈ ('+[-64*sx,1,-64*sy].map(v=>fixed(v/length,5)).join(', ')+')');
+ let msg=band?'只留下 (129,128) 和 (127,128) 两个频点。横向恰好一个周期，其他行重复同一条曲线。':'默认使用完整频谱。切到“只留一对波”，再沿列移动橙点，观察频域大量清零时空间域还剩下什么。';
+ if(!real())msg=band?'这对共轭波相加时虚部抵消，高度接近零。还原到实部可恢复波峰。':'现在模拟 -qatest 取 .y。内部共轭频点的虚部相互抵消，端点还会留下小残差。观察下方曲线的量级。';
+ if(!corrected())msg+=' 已关闭修正，奇数格与正确高度反号。观察下方折线。';
+ if(el('normals').checked&&!V.hidden)msg+=' 法线模式用 RGB 显示方向，平地接近浅绿色。';
+ text('hint',msg);
+ maps(dirty);profile();draw(dirty);
+}
+function select(i,j){
+ x=Math.max(0,Math.min(255,i));y=Math.max(0,Math.min(255,j));el('x').value=x;el('y').value=y;inspect();
+}
+function choose(b){
+ band=b;magnify(!!b);el('one').setAttribute('aria-pressed',String(!!b));el('all').setAttribute('aria-pressed',String(!b));update();
+}
+function view(u,v){
+ tilt=Math.max(8,Math.min(90,Math.round(u)));yaw=v;
+ el('tilt').value=tilt;text('angle',tilt+'°');draw(false);
+}
+function pause(){
+ playing=false;el('play').setAttribute('aria-pressed','false');text('play','播放');
+}
+function tick(now){
+ if(!playing)return;
+ if(now-last>=32){
+  time=Math.min(8,time+Math.min(.25,(now-last)/1000));last=now;
+  el('time').value=time;update();if(time>=8){pause();return}
+ }
+ tickId=requestAnimationFrame(tick);
+}
+let tickId;
+el('play').onclick=()=>{
+ if(playing){pause();return}
+ if(time>=8)time=0;
+ cancelAnimationFrame(tickId);last=performance.now();playing=true;text('play','暂停');
+ el('play').setAttribute('aria-pressed','true');tickId=requestAnimationFrame(tick);
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+el('time').oninput=e=>{pause();time=+e.target.value;update()};
+el('x').oninput=e=>select(+e.target.value,y);el('y').oninput=e=>select(x,+e.target.value);
+el('all').onclick=()=>choose(0);el('one').onclick=()=>choose(1);
+el('focus').onclick=()=>select(129,128);
+el('imag').onchange=el('raw').onchange=el('normals').onchange=update;
+el('tilt').oninput=e=>view(+e.target.value,yaw);
+el('top').onclick=()=>view(90,0);el('home').onclick=()=>view(20,0);
+el('reset').onclick=()=>{
+ pause();time=0;el('time').value=0;
+ for(const id of ['imag','raw','normals'])el(id).checked=false;
+ select(129,128);view(20,0);choose(0);
+};
+let drag;
+V.onpointerdown=e=>{
+ V.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,a:tilt,b:yaw};
+};
+V.onpointermove=e=>{
+ if(drag)view(drag.a+(e.clientY-drag.y)*.4,drag.b+(e.clientX-drag.x)*.4);
+};
+V.onlostpointercapture=()=>{drag=null};
+flat.onclick=e=>{
+ const w=flat.clientWidth,h=flat.clientHeight,side=Math.min(w,h);
+ select(Math.floor(((e.offsetX-w/2)/side+.5)*N),Math.floor(((e.offsetY-h/2)/side+.5)*N));
+};
+function pick(e){
+ const r=curve.getBoundingClientRect(),px=(e.clientX-r.left)*curve.width/r.width;
+ select(Math.round((px-5)*255/(curve.width-10)),y);
+}
+curve.onpointerdown=e=>{curve.setPointerCapture(e.pointerId);pick(e)};
+curve.onpointermove=e=>{if(curve.hasPointerCapture(e.pointerId))pick(e)};
+window.addEventListener('resize',()=>inspect(true));
+update();
+</script>
+</body>
+</html>

@@ -7,6 +7,7 @@ if(SAMPLE_SKIP_BUILD)
     return()
 endif()
 
+# oceanFFT.cpp 负责 CPU 初始化、cuFFT 调用和 OpenGL 绘制，oceanFFT_kernel.cu 提供三个可从主机调用的包装函数。
 project(oceanFFT LANGUAGES CUDA CXX)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/CudaSampleCommon.cmake")
@@ -26,6 +27,7 @@ if(WIN32)
     endif()
 endif()
 
+# -qatest 在运行时跳过窗口。构建时两个分支仍在同一可执行文件中，需要同时找到 OpenGL 和 GLUT。
 find_package(OpenGL)
 find_package(GLUT)
 
@@ -39,12 +41,15 @@ if(${OpenGL_FOUND})
             ${CUDAToolkit_INCLUDE_DIRS}
             ${GLUT_INCLUDE_DIRS}
         )
+        # cuFFT 由 CUDA::cufft 提供。逆变换接收前一个 CUDA 核函数写的显存地址，结果留在 GPU 上继续处理。
         target_link_libraries(oceanFFT
             ${OPENGL_LIBRARIES}
             ${GLUT_LIBRARIES}
             CUDA::cufft
         )
         # Copy data files to the output directory
+        # 构建后将 data 复制到构建目录。图形路径在运行时读两个 GLSL 源文件，测试路径则找两个参考二进制文件。
+        # 只改着色器时留意实际运行目录中的副本。它们在 GL 上下文创建后由驱动编译，不参与 nvcc 编译。
         add_custom_command(TARGET oceanFFT POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_CURRENT_SOURCE_DIR}/data

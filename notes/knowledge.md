@@ -6128,3 +6128,105 @@ nvcc -O3 -std=c++17 -arch=sm_75 -ICommon --extended-lambda "$probe/test.cu" -o "
 此环境下，原例报告 `Test failed!`。测量副本显示 367 和 380 号点的仰角都是 0.197315142 弧度，只有 380 的标记不同。独立修复版通过。若换设备后没出现并列，也可保留默认尺寸，在填充高度图后、上传前插入 `height[1] = 2.0f; height[2] = 2.0f;`，前两点仰角全为 0，第二个点即可复现。
 
 **修复范围**　固定输入角度的独立 GPU 测试覆盖 17 种长度、6 种角度序列，含负仰角、反复并列、跨块追平和尾块，修复版 102 组均与严格规则一致。另一次 3737 × 109 地形测试里，CPU 计算的 367 与 380 号角相等，GPU 算出的两个角相差一个 `float` 间隔。此时严格比较仍有一项不同。PR 只处理相同角度下判定规则的分歧，没有引入新的浮点容差。
+
+## 从频谱到海面像素
+
+[离线操控海面](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.html#ocean) · [频谱与高度图](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.html#trace) · [三角形与像素](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.html#pixel) · [自测](questions.md#一个频率对应一个顶点吗)
+
+**建议投入 90%，一讲。** 已经学过傅里叶和 OpenGL，可以略读随机数公式、窗口输入。重点精读 [runCuda](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L460)，它把 CUDA 核函数、cuFFT 和两份 GL 缓冲区串成一帧。这个例子适合看大范围、随风变化的水面。船体推水、浪花飞溅和近岸破碎还需要额外建模，当前代码没有求解这些交互。
+
+[main](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L203) 默认进入 [runGraphicsTest](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L282)。[initGL](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L787) 创建窗口并在运行时[编译](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L950)、[链接](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L994)两段 GLSL。CPU 生成初始频谱，主机代码创建 cuFFT 计划、分配显存并准备 GL 网格。第一次 [runCuda](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L351) 完成后注册回调。[timerEvent](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L676) 按经过的毫秒数推进 `animTime`，申请重绘。[display](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L567) 每帧先更新 GPU 数据，再提交画图命令。暂停后可复用最近一帧的缓冲区。
+
+| 什么时候 | 谁准备了什么 | 下一步谁使用 |
+| --- | --- | --- |
+| 一次 | CPU 为 [h_h0](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L321) 填 257 × 257 个有效复数，物理行距 260。上传至 `d_h0` | 频谱核函数读取正向项和镜像项 |
+| 一次 | [cufftPlan2d](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L314) 成功后通过输出参数写入 256 × 256、单精度复数到复数的计划句柄 | [cufftExecC2C](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L471) 每帧执行同一计划，方向为逆变换 |
+| 一次 | GL 生成[水平网格](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L911)和[连接顺序](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L879)，为高度和坡度分配并[注册两份 VBO](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L336) | 网格与索引固定，CUDA 逐帧更新两份动态属性 |
+| 每帧 | [更新频谱](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L466)后在 `d_ht` 原地逆变换 | 高度核函数读实部并修正符号，坡度核函数再读四邻域 |
+| 每帧 | CUDA [解除映射](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L492)后 GL 才使用更新的缓冲区 | [顶点程序](../cpp/4_CUDA_Libraries/oceanFFT/data/ocean.vert#L15)负责位移与法线，[片元程序](../cpp/4_CUDA_Libraries/oceanFFT/data/ocean.frag#L40)负责颜色 |
+| 退出 | Esc 进入 [cleanup](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L686) | 先注销互操作资源再删除 VBO，普通显存和 CPU 数组分别回收，[销毁计划](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L702) |
+
+### 同一个下标跨过逆变换
+
+先看[单对波](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.html#ocean)。海面上的一个波峰可能横跨整片区域，因此一个频率能影响许多顶点。反过来，每个顶点的高度都由许多频率共同决定。
+
+[初始谱](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L423)中，横纵轴的 128 对应零波数。模拟区域边长为 100，向右一格就是一个横跨整个区域的周期。沿行号方向移动，相位不变。[Phillips 谱](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L389)给不同波长、方向分配功率，开方之后再由[高斯随机数](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L441)确定复系数。风向为 60°，对逆风项再乘 0.07 的是功率。[Tessendorf 的海面模拟讲义](https://people.computing.clemson.edu/~jtessen/reports/papers_files/coursenotes2002.pdf)讨论了这种用一组波合成海面的方法。
+
+**完整海面，首帧 t = 0。** 下标从 0 开始，坐标顺序为 (列 x, 行 y)。每个[自写核函数](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT_kernel.cu#L169)用 8 × 8 个线程一块，256 × 256 个点刚好覆盖 32 × 32 个块。按同一组逻辑坐标追踪三次独立启动，cuFFT 内部的线程布局由库决定。
+
+| [频谱线程](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT_kernel.cu#L64)的任务 | 代入 blockIdx = (16,16)、threadIdx = (1,0) |
+| --- | --- |
+| 定位频点 | x = 16 × 8 + 1 = 129，y = 16 × 8 = 128，波矢为 (2π/100, 0) |
+| [取正向初值](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT_kernel.cu#L67) | `128 × 260 + 129 = 33409`，约 0.01055110 − 0.01857240i |
+| [取镜像初值](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT_kernel.cu#L70) | (256−129, 256−128) = (127,128)，下标 33407，约 −0.00381055 − 0.01381570i |
+| [组合当前谱](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT_kernel.cu#L95) | 两项的时间相位因子均为 1。第二个数先取共轭，所以和约为 0.00674055 − 0.00475670i |
+| [写紧排频谱](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT_kernel.cu#L72) | `128 × 256 + 129 = 32897`。每个复数占 8 字节，这里的 260、256 都以元素计 |
+
+这里镜像用 `256−x`，因为围绕 **128** 对称。若 x=0，会读第 256 列，所以初始谱在 [CPU 循环](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L426)里填到下标 256。每行分配 260 项，最后三项没有参与变换。角频率随波矢长度变化，本例约 0.7851 弧度/秒。经过 250 毫秒，时间参数变为 −0.25，重新转动两项的相位，无需重新随机。
+
+```cpp
+checkCudaErrors(cufftExecC2C(fftPlan, d_ht, d_ht, CUFFT_INVERSE));
+```
+
+输入输出指针相同，原先的频谱被空间样本覆盖。这个例子使用 [cuFFT 的未归一化逆变换](https://docs.nvidia.com/cuda/archive/13.2.0/cufft/index.html)。用默认的 `numpy.fft.ifft2` 复核原始复数时要乘回 `256 × 256`。随后再单独检查[符号修正](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT_kernel.cu#L115)，二者用途不同。
+
+- **修正符号。** 源码把零频放在中心，两轴相对 FFT 的常规次序各平移了半个频带，变回空间域时就带了 `(−1)^(x+y)`。再乘同样的符号消除棋盘交替。可以想象只给中心频点设一个实数 1，修正前是正负交错，修正后整张表为 1。
+- **跟踪完整海面。** 实测逆变换后 `d_ht[32897] ≈ −0.010827862 + 0.000003467i`。图形分支取实部，129 + 128 = 257 是奇数，最终 `h[32897] ≈ 0.010827862`。不能从同下标一个频率直接推算这个高度。
+- **换成单对波。** 独立副本只保留初始谱 (127,128)、(129,128)，让原核函数和 cuFFT 继续执行。此时频谱中心 (128,128) 的系数为 0。对于空间列 x=128，两项的空间相位因子却都为 −1。相加后虚部抵消，中心高度为 `−2 × 0.006740547 ≈ −0.013481094`，与 T400 读回一致。全图各行完全相同，沿 x 方向有一个周期。
+
+### 一份高度要留到什么时候
+
+GL 的缓冲区名字、注册给 CUDA 的资源句柄、本次映射的设备指针分别用于绑定、映射、读写。注册只做一次。每帧 [map](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L475) 后重新[取指针和字节数](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L477)，因为下一轮映射地址可能改变。注册时的写丢弃提示表示允许覆盖旧数据，本轮写完的高度仍要保留给坡度线程读。
+
+1. 本例没有给计划或核函数另设流。默认流内依次生成频谱、执行逆变换、[写高度](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L480)、[算坡度](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L488)。当坡度线程开始读邻居时，整张高度图已经写好，邻居可以位于另一个 block。
+2. 两份缓冲区在算坡度时都要处于映射状态。先把高度解除映射会让 `g_hptr` 失去访问资格。GL 也不能在 CUDA 映射期间使用该缓冲区。
+3. [解除映射](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L492)保证先前提交到指定流的 CUDA 工作完成后，后续图形操作再使用资源。不同 API 之间通过映射和解除映射交接，主机不必逐帧回读两张表。参见 [CUDA 图形互操作的同步语义](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-runtime-api/group__CUDART__INTEROP.html)。
+
+完整海面首帧的 [32897 号坡度线程](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT_kernel.cu#L138)读取下面四个位置。实际数组是连续存储的一维 `float`。
+
+| 两个分量 | 前一个邻居 | 后一个邻居 | 后减前 |
+| --- | --- | --- | --- |
+| 沿列，对应世界 X | 32896，0.01964049 | 32898，0.00026819 | −0.01937230 |
+| 沿行，对应世界 Z | 32641，0.02121871 | 33153，−0.00083982 | −0.02205853 |
+
+最外圈保留 (0,0)。内点写出的两项是**高度差**。一个顶点的高度只占 4 字节，坡度占 8 字节，所以两份 VBO 中同一编号的字节偏移为 131588、263176。[display](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L593) 用 0、1 两组[顶点纹理坐标数组](https://docs.gl/gl2/glTexCoordPointer)送入 `gl_MultiTexCoord0.x` 和 `gl_MultiTexCoord1.xy`。两次 `glTexCoordPointer` 描述当前绑定缓冲区的格式，着色器无需采样纹理。
+
+### 从顶点到一个真实像素
+
+[水平位置](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L911)取 `x/255 × 2 − 1`、`y/255 × 2 − 1`，竖直位移为 `0.5 × h`。编号 32897 的[顶点](../cpp/4_CUDA_Libraries/oceanFFT/data/ocean.vert#L30)约为 (0.011765, 0.005414, 0.003922)。[法线](../cpp/4_CUDA_Libraries/oceanFFT/data/ocean.vert#L24)用沿 Z 的切线叉乘沿 X 的切线。两条水平跨度均按着色器的 `2/256` 代入，得到 `normalize(−64 × slope.x, 1, −64 × slope.y)`，约为 (0.58251, 0.46983, 0.66328)。几何上两个邻居隔了两格共 `4/255`，这里按原例的着色比例还原。
+
+[索引缓冲](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L879)开头为 0、256、1、257，相邻两行交替，组成网格三角形。用[重复索引](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L887)将条带接起来，换行时多出来的三角形面积为零。一次 [glDrawElements](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L650) 读取 131070 项索引，覆盖 65536 个不同顶点和 130050 个有效三角形。
+
+**跟踪屏幕像素。** 见[放大图](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.html#pixel)。初始 [20° 俯仰](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L582)、[60° 透视投影](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L778)和 512 × 512 视口下，顶点 32897 投影到窗口坐标 (258.62,256.83)。以左下为原点，像素 (258,256) 的中心 (258.5,256.5) 落在 33152、32897、33153 三个顶点构成的三角形里。
+
+1. 用读回的矩阵和顶点反算，三个顶点的透视校正权重约为 0.06715、0.78533、0.14753。插值后[重新归一化](../cpp/4_CUDA_Libraries/oceanFFT/data/ocean.frag#L18)的世界法线约为 (0.56984,0.48631,0.66241)。
+2. [从上方照明](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L636)，漫反射系数为 0.48631。[观察空间点积](../cpp/4_CUDA_Libraries/oceanFFT/data/ocean.frag#L21)约为 0.78530，天空项的权重约为 `(1 − 0.78530)⁵ = 0.000456`。越接近掠射，水面越显天空颜色。
+3. [最终颜色](../cpp/4_CUDA_Libraries/oceanFFT/data/ocean.frag#L40)为 `(0,0.1,0.4) × 0.48631 + (1,1,1) × 0.000456`。乘 255 得 (0.12,12.52,49.72)，RGBA8 目标上 T400 实际读回的 RGB 为 **(0,13,50)**。这里没有用浅水混合、环境贴图或光线追踪。
+
+### 海面测试究竟检查了什么
+
+| 路径 | 存储及分量 | 覆盖范围 |
+| --- | --- | --- |
+| [图形帧](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L460) | VBO 映射指针，[取实部](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT_kernel.cu#L118) | 动态顶点、GLSL、绘制 |
+| [原例 -qatest](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L497) | 独立分配的 CUDA 显存，[取虚部](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT_kernel.cu#L133) | 主机读回高度和坡度，与两个文件比较 |
+| [英文 PR #517](https://github.com/NVIDIA/cuda-samples/pull/517) 的独立版本 | 保留文件测试，再送入可手算的单对波，走实部和坡度路径 | 检查所有高度、内部差分和边界，不创建窗口 |
+
+内部正负频点配对，首帧测得内部的共轭误差为 0。下标 0 对应的镜像会读取额外生成的端点 256，离散周期边界处并不完全共轭，逆变换后仍有小虚部。本次图形路径首帧高度约在 [−0.243,0.229]，测试路径高度绝对值最大约 0.0001774。
+
+[文件比较](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L519)按 [float 的绝对差](../Common/helper_image.h#L598)逐个判定，超限数量要[严格小于](../Common/helper_image.h#L622)总数量的 15%。[两个参数](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L79)中的单项容差是 0.10，两个参考文件的最大绝对值为 0.09819454、0.03284409。给[比较函数](../Common/helper_image.h#L782)直接传两组全零输出也得到两个 `OK`。
+
+[独立对照](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.html#check)将初始谱清零，只设 (192,64) 的系数为 `0.5 − 0.25i`。此时首帧高度沿 `(x−y) mod 4` 循环取 1、0.5、−1、−0.5。对 (129,128)，高度为 0.5，两个方向高度差分别为 −2、2。原版和独立版正常运行时，两个输出文件逐字节一致。另在七份临时核函数中分别注入高度全零、误用虚部、去掉符号修正、坡度全零、交换坡度方向、漏取共轭和实部高度写 NaN，原例均通过，独立检查全部报错退出。学习分支保留官方计算与测试逻辑。
+
+**从仓库根目录运行。** [构建规则](../cpp/4_CUDA_Libraries/oceanFFT/CMakeLists.txt#L31)需要 cuFFT、OpenGL、GLU 和 GLUT 开发文件。下面按完整 Toolkit 和 T400 写，其他卡按实际计算能力调整。已构建时仅运行最后一行即可，输出文件生成在构建目录。
+
+```bash
+cmake -S cpp/4_CUDA_Libraries/oceanFFT -B build/oceanFFT -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=Release
+cmake --build build/oceanFFT --target oceanFFT
+(cd build/oceanFFT && ./oceanFFT -qatest)
+```
+
+在支持 CUDA 与 GL 互操作的图形会话中，去掉 `-qatest` 进入交互路径。空格暂停，w 切换线框，p 切换点，Esc 退出。[运行时着色器](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.cpp#L797)和参考数据由 [POST_BUILD](../cpp/4_CUDA_Libraries/oceanFFT/CMakeLists.txt#L53) 复制到构建目录的 `data` 下。
+
+**本次验证边界。** Linux T400、CUDA 13.2.51、cuFFT 12.2.0.37。原程序的两项文件比较通过。另用临时 EGL 离屏副本替代 GLUT 窗口与回调调度，保留原核函数、VBO、着色器、矩阵与绘制。未实际操作 GLUT 窗口。对 `t = 0、−0.25、−0.5、−1、−2、−4、−8` 七帧，映射期间从 CUDA 读出的高度和坡度与解除映射后 GL 读出的缓冲区逐字节一致。用同一份变换前数据做 CPU 逆变换并乘回 65536，复数最大绝对误差小于 8 × 10⁻⁸。
+
+[离线页](../cpp/4_CUDA_Libraries/oceanFFT/oceanFFT.html#ocean)用 JavaScript 重建本次 Linux 随机序列，WebGL 2 绘制，缺少 WebGL 时显示二维高度图。与上述七帧比较，高度和坡度的最大绝对误差均约 7.45 × 10⁻⁸。浏览器侧的视口、抗锯齿和舍入会影响像素。本次将浏览器画布设为 512 × 512 时，选中像素 RGB 为 (0,13,49)，与 T400 的蓝通道差 1。跨平台的主机随机序列也可能不同。
