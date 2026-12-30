@@ -5630,3 +5630,51 @@ cmake --build build/cubDeviceFind --parallel 2
 
 - [循环出口](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L582)检查的是递增后的 k。四行临时副本将 `max_iter` 设为 2，第 2 轮收敛后 k 已为 3，实际退出码为 1。默认上限 10000 的原例没有触发此边界。
 - [清理部分](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L542)销毁执行实例、图、流、库句柄和描述符。原例没有显式释放六个设备标量、工作区 `buffer` 和旧式 `descr`。重复调用时应在相关工作结束后分别配对 `cudaFree` 与 `cusparseDestroyMatDescr`。学习分支保留官方可执行代码。
+
+## 多块协作如何完成共轭梯度
+
+[从初始点积开始](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.html#dot) · [第 511 行的跨块读取](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.html#edge) · [每轮六次同步](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.html#sync) · [自测](questions.md#点积已经用了原子加还要等谁)
+
+从[上一例的主机循环](../cpp/4_CUDA_Libraries/conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.cu#L458)切换到[本例的 GPU 循环](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L347)。主机只发起一次[协作启动](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L556)。八轮循环里调用的 `gpuSpMV`、`gpuSaxpy`、`gpuDotProduct` 都是同一个核函数里的设备函数。每个线程有自己的 `k`、`r0`、`r1`、`a`、`b`。各线程读到相同的全网格点积，按同样的条件继续或退出。CPU [在启动后等待完成](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L559)，随后读取托管内存并验算。
+
+**为什么只用 12 个块**　[查询可驻留块数](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L547)要代入真实核函数、512 线程和每块 136 字节动态共享内存。本次 T400 有 6 个 SM，每个 SM 最多同时驻留 2 块，所以本例取 12 块，共 6144 线程。[协作启动的网格限制](https://docs.nvidia.com/cuda/archive/12.1.1/cuda-c-programming-guide/index.html#grid-synchronization)让各块能够共同参加全网格屏障。要覆盖更多元素就让每个线程循环处理多个下标。[初始化与上一例相同](#共轭梯度的第一轮)，CSR 矩阵有 1,048,576 行。所有编号从 0 开始。
+
+**第一次 r · r**　此时 r 全为 1。因此能用输入位置数核对每一层的和。`1048576 = 6144 × 170 + 4096`，前 4096 个全局线程各多读一个数。
+
+| 观察位置 | 块 0 的线程 2 | 块 8 的线程 2 |
+| --- | --- | --- |
+| [全局编号和网格步长](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L246) | 全局 2，取 2、6146、12290、…、1044482 | 全局 4098，取 4098、10242、16386、…、1042434 |
+| 线程私有累加 | 171 | 170 |
+| [Warp 0 的归约](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L255) | 32 × 171 = 5472 | 32 × 170 = 5440 |
+| [本块第二次归约](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L270) | 16 × 5472 = 87552 | 16 × 5440 = 87040 |
+
+- 512 个线程切成 16 个 Warp。每组 lane 0 将结果写进自己的 `tmp[warpId]`。主机[申请](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L542) 17 个 double 共 136 字节，代码实际只访问了前 16 个，即 128 字节。
+- [块内同步](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L263)等本块的 16 次写入。随后只有 Warp 0 继续归约，lane 0～15 各读一格，lane 16～31 提供 0。块内线程 2 先给 Warp 0 贡献自己的部分和，第二阶段又负责读 Warp 2 的 `tmp[2]`。这里的两级分工也见[块内归约和网格同步](#块内归约和网格同步)。
+- [块内线程 0](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L275)各做一次全局原子加，`8 × 87552 + 4 × 87040 = 1048576`。原子加保证并发更新不会丢失，[网格屏障](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L340)保证各线程读总和之前所有块都加完。四行对照仅线程 0～3 读到了向量，其他线程以 0 参与，仍要遵守[组内集体操作的参与要求](https://docs.nvidia.com/cuda/archive/12.1.1/cuda-c-programming-guide/index.html#group-collectives)。
+
+**第 2 轮的线程 2**　[一次循环完成缩放与相加](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L295)。上一例先做 `p = b × p`，再做 `p = r + p`。这里直接写 `p[i] = r[i] + b × p[i]`，省掉中间向量的一次写回和重读。四行手算例仍是 `−1/23 + 1/529 = −22/529`。原规模本次 `b ≈ 0.001888414`，线程 2 写 `p[2] ≈ −0.03547284 + 0.001888414 × 1 ≈ −0.03358443`。它从 [CSR 第 2 行](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L205)取下标 5、6、7，读取更新后的 `p[1]、p[2]、p[3]`，得到 `Ax[2] ≈ −0.39423087`。本轮 `a ≈ 0.09250715`，更新后 `x[2] ≈ 0.08385190`、`r[2] ≈ 0.00099634`。
+
+**在两个块的交界处观察**　原例第 2 轮，块 0 的线程 511 计算矩阵第 511 行，存储区间是 `[1532,1535)`。第一轮 p 全是 1，这次三项都要用新值。
+
+| 矩阵系数 | 本轮输入 | 谁写入 p |
+| --- | --- | --- |
+| `val[1532] ≈ 0.98664367` | `p[510] ≈ −0.10031410` | 块 0，线程 510 |
+| `val[1533] ≈ 10.52126122` | `p[511] ≈ −0.02354464` | 块 0，线程 511 |
+| `val[1534] ≈ 0.28427994` | `p[512] ≈ 0.06067678` | 块 1，线程 0 |
+
+本次实测 `Ax[511] ≈ −0.32944435`。如果仅把第三项换成旧值 1，按给定系数推算得到约 `−0.06241361`。这组假设只用于说明依赖，没有执行去掉屏障的程序。
+
+**每轮六个网格屏障**　`dot_result` 只有 8 字节，在两个阶段之间复用。每个块对同一个地址原子累加两次，分属两次不同的点积。两次清零只由整个网格的线程 0 执行。
+
+| 屏障位置 | 它保护的读写 |
+| --- | --- |
+| [1 · 写完方向](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L360) | 等各块把 p 写完再跨块读邻居。此时所有线程也已取走上次的残差平方和。 |
+| [2 · 清零后](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L370) | 确保 Ax 和初值 0 已就绪，才累加 `p·Ax`。 |
+| [3 · 求步长前](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L376) | 先等所有块加完，再读完整的分母。 |
+| [4 · 再次清零前](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L391) | 等所有线程用完分母，完成 x 与 r 的更新，允许线程 0 清零。 |
+| [5 · 再次清零后](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L397) | 确认清零完成，防止覆盖接下来 `r·r` 的部分和。 |
+| [6 · 判断收敛前](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L403) | 等 `r·r` 汇总完成，所有线程据此判断要不要进入下一轮。 |
+
+**核对结果**　在 T400 上以 CUDA 12.1.1 编译并运行 `./build/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG`，原例输出 `PASSED`，残差范数 `1.600115e-06`。用临时跟踪副本核对全部 6144 个线程的首次部分和、192 个 Warp 的和、12 个块的和。原规模执行 8 轮，按控制流每个线程经过 `3 + 8 × 6 = 51` 次网格屏障，整网格共求 `1 + 8 × 2 = 17` 次点积。四行对照执行 2 轮，残差范数约 `1.174552e-08`。两种规模分别比较，加设备跟踪前后的最终向量逐字节一致。
+
+本例先用 float 算乘积，再用 double 做局部累加和全局原子加，回到线程的 `r1` 时转为 float。上一例调用 `cublasSdot`，两版的舍入与归约路径有差异。CPU 另算的最大绝对误差本次约为 `3.58 × 10⁻⁷`。[通过条件](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L613)检查残差二范数。原例事件计时可能包含托管内存迁移，单次结果不适合给两种实现排快慢。

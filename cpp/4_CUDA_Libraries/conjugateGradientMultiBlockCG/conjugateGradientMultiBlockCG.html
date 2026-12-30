@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>一个核函数，十二个块  ·  共轭梯度 / CUDA 04</title>
+<style>
+:root{--ink:#14353d;--dim:#4b636f;--line:#d3e1e3;--paper:#f1f6f7;--sea:#006b61;--pale:#ddf5ee;--navy:#10353e;--gold:#ffdda4;--brown:#773d00;--mono:Consolas,ui-monospace,"Liberation Mono",monospace}
+*{box-sizing:border-box}body{background:var(--paper);color:var(--ink);margin:0;font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1120px;padding:22px clamp(11px,3vw,33px) 36px;margin:auto}section{background:white;border-radius:15px;border:1px solid var(--line);margin-top:18px;padding:clamp(12px,2vw,23px);scroll-margin-top:12px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,4vw,35px);line-height:1.3;letter-spacing:-.03em;margin:15px 0 9px}h2{font-size:19px;line-height:1.4}h3{font-size:15px}p{margin:7px 0;overflow-wrap:anywhere}a{color:var(--sea);text-underline-offset:3px;overflow-wrap:anywhere}small,.sub,footer{font-size:13px;color:var(--dim)}code,.mono,b{font-family:var(--mono);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+button,input{font:inherit}button{border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink);padding:7px 11px;line-height:1.5;cursor:pointer;touch-action:manipulation}button:hover:enabled{border-color:var(--sea)}button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true]{background:var(--sea);color:white;border-color:var(--sea)}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #bc6d11;outline-offset:2px}
+.tag{font:700 12px var(--mono);letter-spacing:.1em;color:var(--sea)}.bar,nav,.row,.inputs,.links{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.bar{justify-content:space-between}nav,.links{font-size:13px;gap:15px}.anchors{margin:14px 0 8px}nav a{font-weight:600}
+.card,.explain{border-radius:10px;background:var(--navy);color:#fff;padding:clamp(12px,2vw,19px);overflow-wrap:anywhere;margin-top:15px}.card .tag,.card a,.explain a,.explain .tag{color:#a3ebd7}.card strong,.explain strong{display:block;font-size:clamp(16px,2vw,20px);margin:5px 0;font-weight:650}.card p,.explain p{color:#deeff1;font-size:14px;margin:3px 0}
+.tight,button{font-size:14px}.controls{margin:14px 0 11px}.choices,.stats,.cross,.segments,#levels{display:grid;gap:7px}.choices button,.segments button{padding:8px 3px;min-width:0}
+.choices small,.segments small{display:block;color:inherit;opacity:.95;font-size:12px}.segments button b,.choices button b{font:600 15px var(--mono)}
+#blocks{grid-template-columns:repeat(12,minmax(0,1fr))}#levels{grid-template-columns:repeat(16,minmax(0,1fr));gap:4px;margin:8px 0 11px}
+#levels button{font-size:13px;border-radius:6px;padding:6px 1px;min-width:0;color:var(--sea);background:#edfaf6}
+#levels button[aria-pressed=true]{color:var(--brown);background:var(--gold);border-color:#bf8232}#levels button small{display:block;font:12px var(--mono);color:inherit}
+.stats{grid-template-columns:repeat(4,minmax(0,1fr));margin:13px 0}.stat,.box{border:1px solid var(--line);background:#f8fafb;border-radius:9px;min-width:0;padding:11px 13px}
+.stat b{display:block;font-size:clamp(14px,1.5vw,18px);line-height:1.5}.stat.hot,.box.hot{background:var(--pale);border-color:#91caba;color:#034d47}
+.inputs{margin-top:14px}.inputs input[type=range]{accent-color:var(--sea);flex:1;min-width:85px}.inputs input[type=number]{width:74px;border:1px solid #b6cbce;color:var(--ink);padding:6px 5px;border-radius:7px}
+#indices,.math{font:15px/1.7 var(--mono);overflow-wrap:anywhere}
+#indices{padding:8px 10px;margin-top:9px;background:var(--paper);border-radius:8px}
+.cross{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:12px}.box b{display:block}.box small{display:block}.box .mono{font-size:14px}
+.box.risk{background:#fff4df;color:var(--brown);border-color:#ce9b58}
+#rounds{display:flex;gap:5px;flex-wrap:wrap;margin:8px 0}#rounds button{min-width:36px;padding:5px 8px;flex:1 0 34px}
+#barriers{grid-template-columns:repeat(6,minmax(0,1fr));margin-top:12px}
+#barriers button{padding:9px 4px}
+#formula{display:block;margin-top:10px;color:var(--sea);font-weight:600}
+.hint{padding:11px 13px;background:var(--pale);font-size:14px;border-radius:9px;overflow-wrap:anywhere}
+#flow{color:var(--sea);font-size:14px;margin:10px 0}.lite{margin-top:13px}footer{margin-top:15px}
+@media(max-width:855px){#blocks{grid-template-columns:repeat(6,minmax(0,1fr))}#levels{grid-template-columns:repeat(8,minmax(0,1fr))}.box{padding:8px}.stat{padding:8px}#barriers{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:655px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.cross{grid-template-columns:1fr}.cross .box{display:flex;gap:6px 13px;align-items:baseline;flex-wrap:wrap}.box small{flex-basis:100%}.box b{font-size:14px}button{padding:7px 9px}h2{font-size:17px}.links,nav{gap:8px}.bar{gap:7px}.choices{gap:4px}#levels button{font-size:12px}}
+@media(max-width:415px){main{padding-top:15px}#levels{grid-template-columns:repeat(4,minmax(0,1fr))}.choices button b{font-size:13px}.segments button{font-size:13px}#blocks small{font-size:11px}#barriers button{padding:7px 1px}.stat small{font-size:12px}.inputs{gap:6px}.inputs input[type=number]{width:62px}.math,#indices{font-size:13px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="bar"><span class="tag">CUDA 04　/　MULTI-BLOCK CG</span><nav><a href="conjugateGradientMultiBlockCG.cu#L302">核函数 · 302</a><a href="../../../notes/knowledge.md#多块协作如何完成共轭梯度">笔记</a><a href="../../../notes/questions.md#点积已经用了原子加还要等谁">自测</a></nav></div>
+ <h1>一个核函数，十二个块</h1>
+ <p>同样求解 Ax = b。这次由 GPU 自己判断是否继续迭代。沿着一份点积、一个跨块的读操作和每轮的六次等待，看看各块如何协作。</p>
+ <nav class="anchors"><a href="#dot">01　点积归约</a><a href="#edge">02　第 511 行</a><a href="#sync">03　六次同步</a><a href="../conjugateGradientCudaGraphs/conjugateGradientCudaGraphs.html#replay">上一例的图回放 ↗</a></nav>
+</header>
+<section id="dot">
+ <div class="bar"><h2>01　一个线程的部分和，怎样汇入全网格？</h2><div class="links"><a href="conjugateGradientMultiBlockCG.cu#L233">gpuDotProduct · 233</a><a href="conjugateGradientMultiBlockCG.cu#L542">启动配置 · 542</a></div></div>
+ <p class="sub">只看第一次 r · r，此时 r 全为 1。6 个 SM × 2 块 × 512 线程，共 6144 个线程。点选任一块，查看每个线程读了几项。</p>
+ <div class="bar controls"><div class="row"><button id="big">原例 · 1,048,576 项</button><button id="tiny">对照 · 4 项</button></div><span class="sub">上方是块号，下方是该块的部分和</span></div>
+ <div class="choices" id="blocks" aria-label="选择线程块"></div>
+ <div class="inputs"><label for="tid">块内线程</label><input id="tid" type="number" min="0" max="511" step="1" value="2"><input type="range" id="slider" min="0" max="511" value="2" aria-label="块内线程编号"><button id="reset">回到线程 2</button></div>
+ <div id="indices" aria-live="polite"></div>
+ <div class="stats" id="values"></div>
+ <div class="bar"><h3>共享内存 tmp[0…15]</h3><span class="sub">点格子切换 Warp，橙色格子接收所选 Warp 的和</span></div>
+ <div id="levels" aria-label="选择块内 Warp"></div>
+ <div class="sub" id="relay"></div>
+ <div class="card" aria-live="polite"><div class="bar"><span class="tag">WARP 0　→　ATOMICADD</span><a href="conjugateGradientMultiBlockCG.cu#L275">原子加 · 275</a></div><strong id="sum"></strong><p id="total"></p></div>
+</section>
+<section id="edge">
+ <div class="bar"><h2>02　块 0 的第 511 行，为什么要等块 1？</h2><div class="links"><a href="conjugateGradientMultiBlockCG.cu#L360">方向就绪 · 360</a><a href="conjugateGradientMultiBlockCG.cu#L216">矩阵乘法 · 216</a></div></div>
+ <p>这一节固定看原例第 2 轮。块 0 的线程 511 计算 Ax[511]，用的三个系数存放在 val[1532…1534]。</p>
+ <div class="row controls"><button id="protected">同步后读取</button><button id="old">假设读到旧 p[512]</button></div>
+ <div class="cross" id="neighbors"></div>
+ <div class="card" aria-live="polite"><div class="bar"><span class="tag" id="kind"></span><span id="reader" class="tag">BLOCK 0　/　THREAD 511</span></div><strong class="math" id="expr"></strong><p id="edgeHint"></p></div>
+</section>
+<section id="sync">
+ <div class="bar"><h2>03　同一份 dot_result，每轮怎样复用？</h2><a class="sub" href="conjugateGradientMultiBlockCG.cu#L347">GPU 的 while · 347</a></div>
+ <p class="sub">选择一次迭代，再点六个屏障。主机在启动后统一等待，下面所有屏障都发生在 GPU 内部。点积框列出这一轮用过的值。</p>
+ <div class="bar controls"><div class="row"><button id="real">原例 · 8 轮</button><button id="four">四行 · 2 轮</button></div><span id="roundName" class="sub"></span></div>
+ <div id="rounds" aria-label="选择迭代编号"></div>
+ <div class="stats" id="dotTrack"></div>
+ <div class="segments" id="barriers" aria-label="选择网格同步点"></div>
+ <div class="explain" aria-live="polite">
+  <div class="bar"><span class="tag" id="station"></span><div id="refs" class="links"></div></div>
+  <strong id="protect"></strong><p id="why"></p>
+ </div>
+ <h3 class="lite">这一轮的线程 2</h3><div id="formula" class="math"></div><div id="thread" class="math"></div>
+ <div id="flow"></div><div class="hint" id="stop"></div>
+</section>
+<footer>记录来自 T400、CUDA 12.1.1 的独立跟踪副本。下标从 0 开始。部分和与各轮分量已按原始输入核对，页面显示舍入值。假设的旧读数仅用于说明数据依赖。<a href="#dot">回到顶部 ↑</a></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const raw=[{"N":1048576,"blocks":[87552,87552,87552,87552,87552,87552,87552,87552,87040,87040,87040,87040],"steps":[{"pprev":0.0,"rprev":1.0,"xprev":0.0,"b":0.0,"p":1.0,"q":11.9076395,"den":12058322.2850323,"a":0.08695869893,"r":-0.03547284007,"x":0.08695869893,"rho":1980.14509216655},{"pprev":1.0,"rprev":-0.03547284007,"xprev":0.08695869893,"b":0.001888413564,"p":-0.03358442709,"q":-0.3942308724,"den":21405.3199118603,"a":0.09250715375,"r":0.0009963358752,"x":0.08385189623,"rho":10.5314416190572},{"pprev":-0.03358442709,"rprev":0.0009963358752,"xprev":0.08385189623,"b":0.005318520125,"p":0.0008177164127,"q":0.008453056216,"den":111.445072885126,"a":0.09449894726,"r":0.0001975309569,"x":0.0839291662,"rho":0.0723728669212442},{"pprev":0.0008177164127,"rprev":0.0001975309569,"xprev":0.0839291662,"b":0.006872076076,"p":0.0002031503682,"q":0.002373607364,"den":0.759448883583952,"a":0.09529656172,"r":-2.866566319e-05,"x":0.08394852281,"rho":0.000532519876394411},{"pprev":0.0002031503682,"rprev":-2.866566319e-05,"xprev":0.08394852281,"b":0.007358004339,"p":-2.717088137e-05,"q":-0.0003059192677,"den":0.00561987977636696,"a":0.09475645423,"r":3.221618954e-07,"x":0.08394594491,"rho":3.97260669547673e-06},{"pprev":-2.717088137e-05,"rprev":3.221618954e-07,"xprev":0.08394594491,"b":0.007460016292,"p":1.194666766e-07,"q":1.860023758e-06,"den":4.16527571444707e-05,"a":0.09537440538,"r":1.447632343e-07,"x":0.08394595981,"rho":3.40842764419891e-08},{"pprev":1.194666766e-07,"rprev":1.447632343e-07,"xprev":0.08394595981,"b":0.008579825982,"p":1.457882348e-07,"q":1.600229098e-06,"den":3.56829784047903e-07,"a":0.09551970661,"r":-8.090179193e-09,"x":0.08394597471,"rho":2.86753192984522e-10},{"pprev":1.457882348e-07,"rprev":-8.090179193e-09,"xprev":0.08394597471,"b":0.008413064294,"p":-6.863653201e-09,"q":-8.712647315e-08,"den":3.0087986673222e-09,"a":0.09530488402,"r":2.133992288e-10,"x":0.08394597471,"rho":2.56036850467698e-12}],"weights":[0.986643672,10.52126122,0.2842799425],"edge":[[{"pprev":0.0,"p":1.0,"q":12.67501163,"r":-0.1022025198,"x":0.08695869893},{"pprev":0.0,"p":1.0,"q":11.79218483,"r":-0.02543305047,"x":0.08695869893},{"pprev":0.0,"p":1.0,"q":10.82366276,"r":0.05878837034,"x":0.08695869893}],[{"pprev":1.0,"p":-0.1003141031,"q":-1.07462275,"r":-0.00279222778,"x":0.07767892629},{"pprev":1.0,"p":-0.02354463749,"q":-0.3294443488,"r":0.005042908713,"x":0.08478064835},{"pprev":1.0,"p":0.06067678332,"q":0.6069249511,"r":0.002643470652,"x":0.09257173538}],[{"pprev":-0.1003141031,"p":-0.003325750353,"q":-0.02415328287,"r":-0.0005097679677,"x":0.0773646459},{"pprev":-0.02354463749,"p":0.004917685874,"q":0.04930215329,"r":0.0003839071433,"x":0.08524536341},{"pprev":0.06067678332,"p":0.002966181375,"q":0.03200753406,"r":-0.0003812076175,"x":0.09285203367}],[{"pprev":-0.003325750353,"p":-0.0005326227983,"q":-0.005008840468,"r":-3.244269465e-05,"x":0.07731388509},{"pprev":0.004917685874,"p":0.0004177018418,"q":0.003766666399,"r":2.495678564e-05,"x":0.08528517187},{"pprev":0.002966181375,"p":-0.0003608237894,"q":-0.00345909805,"r":-5.156746556e-05,"x":0.09281764925}],[{"pprev":-0.0005326227983,"p":-3.636173642e-05,"q":-0.0003663112293,"r":2.267658601e-06,"x":0.07731044292},{"pprev":0.0004177018418,"p":2.803023744e-05,"q":0.0002436230134,"r":1.871932682e-06,"x":0.08528782427},{"pprev":-0.0003608237894,"p":-5.422240793e-05,"q":-0.000543049071,"r":-1.100611229e-07,"x":0.09281250834}],[{"pprev":-3.636173642e-05,"p":1.996399533e-06,"q":2.337239675e-05,"r":3.853015684e-08,"x":0.07731063664},{"pprev":2.803023744e-05,"p":2.081038701e-06,"q":2.371860683e-05,"r":-3.90215348e-07,"x":0.08528802544},{"pprev":-5.422240793e-05,"p":-5.145611794e-07,"q":-4.225433258e-06,"r":2.929370737e-07,"x":0.09281245619}],[{"pprev":1.996399533e-06,"p":5.56589157e-08,"q":8.331436874e-08,"r":3.057199294e-08,"x":0.07731064409},{"pprev":2.081038701e-06,"p":-3.723604038e-07,"q":-3.780764246e-06,"r":-2.907785657e-08,"x":0.08528798819},{"pprev":-5.145611794e-07,"p":2.885222159e-07,"q":2.818829444e-06,"r":2.368331309e-08,"x":0.09281248599}],[{"pprev":5.56589157e-08,"p":3.104025481e-08,"q":2.99046917e-07,"r":2.071361305e-09,"x":0.07731064409},{"pprev":-3.723604038e-07,"p":-3.221054712e-08,"q":-3.008471765e-07,"r":-4.056512903e-10,"x":0.08528798819},{"pprev":2.885222159e-07,"p":2.611066918e-08,"q":2.47505227e-07,"r":9.485613683e-11,"x":0.09281248599}]]},{"N":4,"blocks":[4,0,0,0,0,0,0,0,0,0,0,0],"steps":[{"pprev":0.0,"rprev":1.0,"xprev":0.0,"b":0.0,"p":1.0,"q":12.0,"den":46.0,"a":0.08695652336,"r":-0.04347828031,"x":0.08695652336,"rho":0.00756143685430288},{"pprev":1.0,"rprev":-0.04347828031,"xprev":0.08695652336,"b":0.001890359214,"p":-0.04158792272,"q":-0.412098527,"den":0.0716692712157965,"a":0.1055045873,"r":4.704405754e-09,"x":0.08256880939,"rho":1.37957293403796e-16}]}];
+const num=n=>String(Number(n.toPrecision(8)));
+const fmt=n=>n.toLocaleString('en-US');
+const mark=(b,on)=>b.setAttribute('aria-pressed',String(on));
+const chosen=(id,flag)=>mark($(id),flag);
+const link=(l,text)=>'<a href="conjugateGradientMultiBlockCG.cu#L'+l+'">'+text+' · '+l+'</a>';
+const stat=(label,value,h=false)=>'<div class="stat'+(h?' hot':'')+'"><small>'+label+'</small><b>'+value+'</b></div>';
+function buttons(id,count,action){
+ const box=$(id);
+ return Array.from({length:count},(_,i)=>{
+  const el=document.createElement('button');el.type='button';el.onclick=()=>action(i);
+  box.appendChild(el);return el;
+ });
+}
+// 初始 r 全为 1。线程部分和可以直接用有效下标数量复算。
+let sample=0,block=0,lid=2;
+const blockKeys=buttons('blocks',12,i=>{block=i;dot()});
+const tileKeys=buttons('levels',16,i=>{lid=32*i+lid%32;dot()});
+function dot(){
+ const {N,blocks}=raw[sample],rank=block*512+lid,warp=Math.floor(lid/32),lane=lid%32;
+ const count=g=>g<N?1+Math.floor((N-1-g)/6144):0;
+ const part=count(rank);
+ const totals=Array.from({length:16},(_,i)=>Array.from({length:32},(_,j)=>count(512*block+32*i+j)).reduce((a,b)=>a+b,0));
+ $('slider').value=lid;$('tid').value=lid;chosen('big',!sample);chosen('tiny',!!sample);
+ blockKeys.forEach((el,j)=>{
+  el.innerHTML='<small>块 '+j+'</small><b>'+blocks[j]+'</b>';mark(el,j===block);
+ });
+ tileKeys.forEach((el,j)=>{
+  el.innerHTML='<small>['+j+']</small>'+totals[j];mark(el,j===warp);
+  el.title='Warp '+j+' 的 lane 0 是线程 '+(32*j)+'，写入 tmp['+j+']';
+ });
+ const route=part>3?rank+'，'+(rank+6144)+'，'+(rank+12288)+'，…，'+(rank+(part-1)*6144):part?String(rank):'没有有效下标，仍参加归约和同步';
+ $('indices').textContent='全局编号 '+block+' × 512 + '+lid+' = '+rank+'　→　'+route;
+ $('values').innerHTML=stat('线程 '+lid+' · lane '+lane,part+' 项')+stat('Warp '+warp+' 的和',totals[warp],1)+stat('块 '+block+' 的和',blocks[block])+stat('全网格 r · r',fmt(N));
+ const role=warp===0?(lane<16?'它在第二次归约时读取 tmp['+lane+'] = '+totals[lane]+'。':'它在第二次归约时贡献 0。'):'它不参加第二次 Warp 归约，仍要经过后面的网格同步。';
+ $('relay').textContent='块内线程 '+lid+' 属于 Warp '+warp+'，由线程 '+warp*32+' 写 tmp['+warp+']。块内屏障后，Warp 0 的 lane '+warp+' 读这格。再看所选线程 '+lid+'，'+role;
+ $('sum').textContent='块 '+block+' 的线程 0　→　atomicAdd(result, '+blocks[block]+')';
+ $('total').textContent=sample?'4 个有效线程各贡献 1，块 0 的和是 4，其余 11 个块各贡献 0。全部 6144 个线程仍然参加需要它们的同步。':'8 × 87552 + 4 × 87040 = 1048576。每块只加一次。网格同步通过后，所有线程都能读到总和。';
+}
+$('tid').onchange=e=>{lid=Math.max(0,Math.min(511,Math.round(Number(e.target.value)||0)));dot()};
+$('slider').oninput=e=>{lid=Number(e.target.value);dot()};
+$('reset').onclick=()=>{block=0;lid=2;dot()};
+$('big').onclick=()=>{sample=0;dot()};$('tiny').onclick=()=>{sample=1;dot()};dot();
+// 固定原例第 2 轮。只有对照模式会将 p[512] 换回上轮的值。
+function edge(stale){
+ const {weights,edge}=raw[0],v=edge[1],p=v.map((item,i)=>stale&&i===2?item.pprev:item.p);
+ const q=stale?p.reduce((s,x,j)=>s+weights[j]*x,0):v[1].q;
+ chosen('protected',!stale);chosen('old',stale);
+ $('neighbors').innerHTML=p.map((x,i)=>'<div class="box '+(i===2?(stale?'risk':'hot'):'')+'"><small>写入方 · 块 '+(i===2?1:0)+'　线程 '+(i===2?0:510+i)+'</small><b>p['+(510+i)+'] = '+num(x)+'</b><span class="mono">val['+(1532+i)+'] ≈ '+num(weights[i])+'</span></div>').join('');
+ $('kind').textContent=stale?'假设 · 仅替换一项':'T400 实测 · 第 2 轮';
+ $('expr').textContent='Ax[511] ≈ '+num(q);
+ $('edgeHint').textContent=stale?'只把最后一项换成旧值 1，另两项不变。按这组输入推算，结果和正确值相差约 '+num(q-v[1].q)+'。未运行缺少同步的程序。':'把每个 p 乘以对应的 val 再加起来。块 0 内部的屏障无法等待块 1 的线程 0，所以要在乘法之前执行 cg::sync(grid)。';
+}
+$('protected').onclick=()=>edge(false);$('old').onclick=()=>edge(true);edge(false);
+// 每次执行 while 都按同一顺序经过以下六个网格屏障。
+const barriers=[
+ ['等方向','p 已写好',360,363,'等所有线程写完新方向 p','后续每个线程计算一行，可能读取别的块刚写的 p。这个屏障也保证全体线程已经拿到旧的残差平方和。'],
+ ['等清零','准备 p · Ax',370,373,'等 Ax 写完，也等全局线程 0 把点积槽清零','Ax 在本轮表示 A × p。各块完成该行的乘法后，用同一个全局地址汇总点积，累加前必须确保它是 0。'],
+ ['等点积','步长 a',376,379,'等本次 p · Ax 的所有原子加结束','块内归约只产生一个块的和。12 个块都更新同一份 double 后，各线程才可以读取它，计算相同的步长 a。'],
+ ['等旧值','用完除数',391,393,'等所有线程用完旧除数，写完 x 和 r','即将复用同一份 dot_result。若线程 0 先清零，较慢的线程可能还没把原来的 p · Ax 读出来。'],
+ ['等清零','准备 r · r',397,400,'等全局线程 0 完成第二次清零','这个屏障明确区分旧值已用完和新一轮已经可以写入。否则晚到的清零可能覆盖其他块刚加上的部分和。'],
+ ['等点积','判断收敛',403,406,'等所有块把新的 r · r 都加完','每个线程都有私有的 r1 和 k。它们必须根据同一个总和判断是否继续，才能在下一轮一致地参加网格同步。']
+];
+let which=0,iteration=1,phase=0;
+const itKeys=buttons('rounds',8,i=>{iteration=i;view()});
+const phaseKeys=buttons('barriers',6,i=>{phase=i;view()});
+function view(){
+ const data=raw[which],k=iteration+1,steps=data.steps,tr=steps[iteration],prev=steps[iteration-1],rho=prev?prev.rho:data.N;
+ const norm=Math.sqrt(Math.fround(tr.rho)),cont=Math.fround(tr.rho)>Math.fround(Math.fround(1e-5)**2);
+ chosen('real',which===0);chosen('four',which===1);
+ $('roundName').textContent='当前为第 '+k+' 轮，共 '+steps.length+' 轮';
+ itKeys.forEach((e,j)=>{e.hidden=j>=steps.length;e.textContent=j+1;e.setAttribute('aria-label','第 '+(j+1)+' 轮');mark(e,j===iteration)});
+ phaseKeys.forEach((e,j)=>{e.innerHTML='<small>'+(j+1)+' · '+barriers[j][0]+'</small>'+barriers[j][1];mark(e,j===phase)});
+ $('dotTrack').innerHTML=stat('进入本轮 · 旧 r · r',num(rho),phase===0)+stat('两次清零各写',0,phase===1||phase===4)+stat('方向点积 p · Ax',num(tr.den),phase===2||phase===3)+stat('离开本轮 · 新 r · r',num(tr.rho),phase===5);
+ const [,,ln,next,title,why]=barriers[phase];
+ $('station').textContent='GRID SYNC　'+(phase+1)+' / 6';
+ $('refs').innerHTML=link(ln,'屏障')+link(next,'随后');
+ $('protect').textContent=title;
+ $('why').textContent=why;
+ $('formula').textContent=prev?'p[2] ≈ '+num(tr.rprev)+' + '+num(tr.b)+' × ('+num(tr.pprev)+') ≈ '+num(tr.p):'第一次直接复制，p[2] = r[2] = 1';
+ $('thread').textContent='Ax[2] ≈ '+num(tr.q)+'　·　a ≈ '+num(tr.a)+'　→　x[2] ≈ '+num(tr.x)+'　·　r[2] ≈ '+num(tr.r);
+ $('flow').textContent='截至本轮，单个线程共经过 3 + 6 × '+k+' = '+(3+6*k)+' 次网格屏障。初始化加每轮两次点积，合计 '+(1+2*k)+' 次点积。';
+ $('stop').textContent='本轮末尾的残差范数约为 '+num(norm)+(cont?'，仍大于 10⁻⁵。GPU 进入下一轮，主机无需干预。':'，已低于 10⁻⁵。全部线程退出循环，核函数结束后 CPU 可继续验算。');
+}
+$('real').onclick=()=>{which=0;view()};$('four').onclick=()=>{which=1;iteration=Math.min(1,iteration);view()};view();
+
+</script>
+</body>
+</html>

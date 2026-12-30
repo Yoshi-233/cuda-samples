@@ -2125,6 +2125,26 @@ Warp 2 的 lane 0 首先写入该 Warp 的 62 个右上点的计数。Warp 1 负
 
 </details>
 
+## 点积已经用了原子加还要等谁
+
+在[初始点积](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.html#dot)中选择块 0 的线程 2，再切到块 8。哪一项使得两个块贡献的总和相差 512？每块已经用 `atomicAdd` 提交了部分和，块 0 能否加完自己的数就直接读出全网格的结果？
+
+<details>
+<summary>核对步长、两次归约和全局结果</summary>
+
+前 4096 个线程各处理 171 个 1，后 2048 个线程各处理 170 个 1。因此块 0 的每个线程都比块 8 多一项。线程 2 在第一次归约中给 Warp 0 贡献 171，Warp 0 的 lane 0 写 `tmp[0] = 5472`。第二次归约中线程 2 读的是 Warp 2 的 `tmp[2]`。块内得到 87552，块 8 得到 87040。原子加避免并发更新丢失，但此时其他块可能尚未提交部分和。需要调用者的[网格同步](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.cu#L340)把所有更新和后续读取隔开。
+
+</details>
+
+在[同步回放](../cpp/4_CUDA_Libraries/conjugateGradientMultiBlockCG/conjugateGradientMultiBlockCG.html#sync)选择第 4、5 次屏障。为什么不能把清零前后的两次等待合并成只等清零后？
+
+<details>
+<summary>先保护旧除数，再保护新累加</summary>
+
+第 4 次确保所有线程已用完 `p·Ax`，否则线程 0 可能在某些线程做除法之前清零。第 5 次确保所有块开始 `r·r` 前，清零已完成，否则清零可能抹掉部分和。[六次等待的读写关系](knowledge.md#多块协作如何完成共轭梯度)
+
+</details>
+
 ## 已讨论的问题
 
 | 想回顾什么 | 推导和代码 |

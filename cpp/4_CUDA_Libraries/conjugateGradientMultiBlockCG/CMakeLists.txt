@@ -27,6 +27,8 @@ target_compile_options(conjugateGradientMultiBlockCG PRIVATE $<$<COMPILE_LANGUAG
 
 target_compile_features(conjugateGradientMultiBlockCG PRIVATE cxx_std_17 cuda_std_17)
 
+# 本版的目标列出了两个 CUDA 数学库，按原构建规则需提供相应目标。对照 .cu 可见实际求解使用
+# gpuSpMV、gpuDotProduct 等设备函数，未在迭代中调用上一例的 cuSPARSE 与 cuBLAS 接口。
 target_link_libraries(conjugateGradientMultiBlockCG PRIVATE
     CUDA::cublas
     CUDA::cusparse
